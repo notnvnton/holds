@@ -1,0 +1,21 @@
+# Holds: what git leaves out (2026-11-28)
+
+# Build output: Xcode, the Mac installer and SwiftPM
+build/
+.build/
+DerivedData/
+
+# Copies of files before each build and of the Obsidian plan. They stay on
+# the Mac as the undo path; git history replaces them from the first commit on.
+backups/
+
+# Xcode and SwiftPM per-user state
+xcuserdata/
+*.xcuserstate
+.swiftpm/xcode/xcuserdata/
+
+# macOS
+.DS_Store
+
+# One-off copies made by hand before a change
+*.backup-*

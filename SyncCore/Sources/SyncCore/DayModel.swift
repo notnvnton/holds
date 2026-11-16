@@ -1,0 +1,84 @@
+import Foundation
+
+public enum BlockStatus: Equatable, Sendable {
+    /// Colleagues see a placeholder at this time.
+    case blocked
+    /// Should be blocked, but the block is not in the work calendar yet.
+    case pending
+    /// Left unblocked on purpose by a skip rule (all-day, free, declined).
+    case notBlocked
+}
+
+/// One row of the "My day" list.
+public struct DayItem: Equatable, Sendable {
+    public enum Kind: Equatable, Sendable {
+        case personal(BlockStatus)
+        case work
+    }
+
+    public let kind: Kind
+    public let title: String
+    public let interval: Interval
+    public let isAllDay: Bool
+}
+
+/// Builds the merged day: each personal plan once, with the state of its
+/// block folded in, and work meetings in the same list. Blocks themselves
+/// are never shown as rows.
+public enum DayModel {
+
+    public static func items(
+        sources: [SourceEvent],
+        target: [TargetEvent],
+        settings: SyncSettings,
+        from: Date,
+        to: Date
+    ) -> [DayItem] {
+
+        let personal = sources.filter {
+            settings.visibleSourceIDs.contains($0.sourceID)
+                && !$0.hasHoldsMarker
+                && $0.interval.overlaps(start: from, end: to)
+        }
+        let personalIntervals = Set(personal.map { $0.interval })
+
+        var blockIntervals = Set<Interval>()
+        var meetingIntervals = Set<Interval>()
+        var rows: [DayItem] = []
+
+        for event in target {
+            guard event.interval.overlaps(start: from, end: to) else { continue }
+            if Marker(notes: event.notes) != nil {
+                blockIntervals.insert(event.interval)
+                continue
+            }
+            // A placeholder made by another tool (same title, same slot as a
+            // personal plan) is folded in like one of our own blocks.
+            if event.title == settings.blockTitle && personalIntervals.contains(event.interval) {
+                blockIntervals.insert(event.interval)
+                continue
+            }
+            if !event.isAllDay {
+                meetingIntervals.insert(event.interval)
+            }
+            rows.append(DayItem(kind: .work, title: event.title, interval: event.interval, isAllDay: event.isAllDay))
+        }
+
+        for event in personal {
+            let status: BlockStatus
+            if blockIntervals.contains(event.interval) || meetingIntervals.contains(event.interval) {
+                status = .blocked
+            } else if SyncPlanner.passesRules(event, settings) {
+                status = .pending
+            } else {
+                status = .notBlocked
+            }
+            rows.append(DayItem(kind: .personal(status), title: event.title, interval: event.interval, isAllDay: event.isAllDay))
+        }
+
+        return rows.sorted { a, b in
+            if a.interval != b.interval { return a.interval < b.interval }
+            return a.title < b.title
+        }
+    }
+}

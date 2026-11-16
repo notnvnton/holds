@@ -1,0 +1,40 @@
+import Foundation
+
+/// The label that makes an event a Holds block. It lives in the event notes,
+/// because notes survived every server we tested and the url field did not.
+///
+/// Example notes:
+///
+///     Placed by Holds
+///     holds:v1:home:3fa9c1
+///
+/// `sourceID` says which personal calendar the block came from. `nonce` is a
+/// random token written at creation, the same on every device, used to pick
+/// the same survivor everywhere when two devices create the same block.
+public struct Marker: Equatable, Sendable {
+    public static let prefix = "holds:v1:"
+    public static let humanLine = "Placed by Holds"
+
+    public let sourceID: String
+    public let nonce: String
+
+    public init(sourceID: String, nonce: String) {
+        self.sourceID = sourceID
+        self.nonce = nonce
+    }
+
+    public var notes: String {
+        "\(Marker.humanLine)\n\(Marker.prefix)\(sourceID):\(nonce)"
+    }
+
+    /// Finds the marker anywhere in the notes. Servers may add their own text
+    /// before or after it.
+    public init?(notes: String?) {
+        guard let notes, let range = notes.range(of: Marker.prefix) else { return nil }
+        let token = notes[range.upperBound...].prefix(while: { !$0.isWhitespace })
+        let parts = token.split(separator: ":", omittingEmptySubsequences: false)
+        guard parts.count == 2, !parts[0].isEmpty, !parts[1].isEmpty else { return nil }
+        self.sourceID = String(parts[0])
+        self.nonce = String(parts[1])
+    }
+}
