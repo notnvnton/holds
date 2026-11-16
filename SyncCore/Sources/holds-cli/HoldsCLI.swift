@@ -14,6 +14,10 @@ struct Options {
     var days = 14
     var title = "Busy 🔒"
     var allowMassDelete = false
+    /// Seconds to wait after asking the system to refresh. 0 means no refresh.
+    var refreshWait = 0
+    var timerMinutes = 15
+    var writes = false
 }
 
 func fail(_ message: String) -> Never {
@@ -24,11 +28,14 @@ func fail(_ message: String) -> Never {
 func usage() -> Never {
     print("""
     holds-cli calendars
-    holds-cli plan --source <id> [--source <id>] --target <id> [--days 14] [--title "Busy 🔒"]
+    holds-cli plan --source <id> [--source <id>] --target <id> [--days 14] [--title "Busy 🔒"] [--refresh 20]
     holds-cli run  --source <id> [--source <id>] --target <id> [--days 14] [--title "Busy 🔒"] [--allow-mass-delete]
 
-    plan  shows what would change and writes nothing.
-    run   makes the changes. Only a calendar named "\(allowedTargetTitle)" is accepted.
+    holds-cli watch --source <id> [--source <id>] --target <id> [--days 14] [--title "Busy 🔒"] [--interval 15] [--write]
+
+    plan   shows what would change and writes nothing.
+    run    makes the changes. Only a calendar named "\(allowedTargetTitle)" is accepted.
+    watch  keeps running like the app will, until Ctrl+C. Without --write it only logs.
     """)
     exit(2)
 }
@@ -54,6 +61,13 @@ func parseOptions() -> Options {
             guard let days = Int(value(for: flag)), days > 0, days <= 365 else { fail("--days must be 1 to 365") }
             options.days = days
         case "--allow-mass-delete": options.allowMassDelete = true
+        case "--refresh":
+            guard let wait = Int(value(for: flag)), wait >= 0, wait <= 120 else { fail("--refresh must be 0 to 120 seconds") }
+            options.refreshWait = wait
+        case "--interval":
+            guard let minutes = Int(value(for: flag)), minutes >= 1, minutes <= 60 else { fail("--interval must be 1 to 60 minutes") }
+            options.timerMinutes = minutes
+        case "--write": options.writes = true
         default: fail("unknown option \(flag)")
         }
     }
@@ -89,6 +103,7 @@ func printPlan(_ plan: SyncPlan, snapshot: Snapshot) {
 
 @main
 struct HoldsCLI {
+    @MainActor
     static func main() async {
         let options = parseOptions()
         let bridge = CalendarBridge()
@@ -104,9 +119,53 @@ struct HoldsCLI {
                 print("[\(calendar.source.title)] \(calendar.title)  (\(mode))  id: \(calendar.calendarIdentifier)")
             }
 
+        case "watch":
+            guard !options.sourceIDs.isEmpty, !options.targetID.isEmpty else { usage() }
+            do {
+                let target = try bridge.calendar(id: options.targetID)
+                if options.writes && target.title != allowedTargetTitle {
+                    fail("watch --write only writes to a calendar named \"\(allowedTargetTitle)\". This one is \"\(target.title)\".")
+                }
+                print("Target: \"\(target.title)\"")
+            } catch {
+                fail("\(error)")
+            }
+            let clock = DateFormatter()
+            clock.locale = Locale(identifier: "en_US_POSIX")
+            clock.dateFormat = "HH:mm:ss"
+            let engine = SyncEngine(bridge: bridge, config: EngineConfig(
+                sourceIDs: options.sourceIDs,
+                targetID: options.targetID,
+                blockTitle: options.title,
+                days: options.days,
+                timerMinutes: options.timerMinutes,
+                writes: options.writes,
+                schedulerIdentifier: "de.ahodge.holds-cli.sync"
+            ))
+            engine.onLog = { entry in
+                print("\(clock.string(from: entry.date))  \(entry.text)")
+                fflush(stdout)
+            }
+            engine.start()
+            print("Watching. Press Ctrl+C to stop.")
+            fflush(stdout)
+            while true {
+                try? await Task.sleep(nanoseconds: 3_600_000_000_000)
+            }
+
         case "plan", "run":
             guard !options.sourceIDs.isEmpty, !options.targetID.isEmpty else { usage() }
             let writing = options.command == "run"
+
+            let clock = DateFormatter()
+            clock.locale = Locale(identifier: "en_US_POSIX")
+            clock.dateFormat = "HH:mm:ss"
+            print("Time: \(clock.string(from: Date()))")
+            if options.refreshWait > 0 {
+                bridge.refresh()
+                print("Asked the system to refresh, waiting \(options.refreshWait) s")
+                try? await Task.sleep(nanoseconds: UInt64(options.refreshWait) * 1_000_000_000)
+            }
 
             let now = Date()
             let windowEnd = now.addingTimeInterval(Double(options.days) * 86_400)

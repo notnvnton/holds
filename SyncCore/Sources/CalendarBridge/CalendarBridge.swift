@@ -47,6 +47,12 @@ public final class CalendarBridge {
         do { return try await store.requestFullAccessToEvents() } catch { return false }
     }
 
+    /// Asks the system to pull fresh data from the calendar servers.
+    /// The system decides when and whether it actually does.
+    public func refresh() {
+        store.refreshSourcesIfNecessary()
+    }
+
     public func calendars() -> [EKCalendar] {
         store.calendars(for: .event).sorted {
             ($0.source.title, $0.title) < ($1.source.title, $1.title)
