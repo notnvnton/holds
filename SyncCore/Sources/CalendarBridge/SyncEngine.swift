@@ -7,12 +7,19 @@ import AppKit
 #endif
 
 public struct EngineConfig: Sendable {
+    /// Personal calendars whose events get blocks.
     public var sourceIDs: [String]
+    /// Every calendar this device can read right now, selected or not. Blocks
+    /// from a calendar in this list but not in `sourceIDs` are removed, so
+    /// unticking a calendar clears its blocks. Blocks from a calendar missing
+    /// from this list are kept, because this device cannot see it.
+    /// Nil means the same as `sourceIDs`.
+    public var visibleSourceIDs: [String]?
     public var targetID: String
     public var blockTitle: String
     /// How far ahead blocks are kept, in days.
     public var days: Int
-    /// Safety-net timer. The app offers 15, 30 or 60 minutes.
+    /// How often to ask for fresh data from other devices. The app offers 5, 15, 30 or 60 minutes.
     public var timerMinutes: Int
     /// Calendar changes often come in bursts. Wait this long after the last one.
     public var debounceSeconds: Double
@@ -26,10 +33,11 @@ public struct EngineConfig: Sendable {
 
     public init(
         sourceIDs: [String],
+        visibleSourceIDs: [String]? = nil,
         targetID: String,
         blockTitle: String = "Busy 🔒",
         days: Int = 14,
-        timerMinutes: Int = 15,
+        timerMinutes: Int = 5,
         debounceSeconds: Double = 3,
         confirmDelaySeconds: Double = 20,
         wakeDelaySeconds: Double = 10,
@@ -37,6 +45,7 @@ public struct EngineConfig: Sendable {
         schedulerIdentifier: String = "de.ahodge.holds.sync"
     ) {
         self.sourceIDs = sourceIDs
+        self.visibleSourceIDs = visibleSourceIDs
         self.targetID = targetID
         self.blockTitle = blockTitle
         self.days = days
@@ -225,8 +234,16 @@ public final class SyncEngine {
             var snapshot = first.snapshot
             var unconfirmed = 0
 
-            if !first.plan.deleteIDs.isEmpty {
-                note("\(label(reason)): \(first.plan.deleteIDs.count) deletion(s) to confirm, reading again in \(Int(config.confirmDelaySeconds)) s")
+            let pending = first.plan.pendingDeleteIDs
+            if !pending.isEmpty {
+                // New blocks, renames and removals the planner can justify from
+                // this read alone (a moved plan, a duplicate, a block under a
+                // meeting) go in right away. Plain deletions wait.
+                let immediate = first.plan.withoutPendingDeletes
+                if !immediate.isEmpty {
+                    try execute(immediate, snapshot: first.snapshot, reason: reason)
+                }
+                note("\(label(reason)): \(pending.count) deletion(s) to confirm, reading again in \(Int(config.confirmDelaySeconds)) s")
                 try? await Task.sleep(nanoseconds: UInt64(config.confirmDelaySeconds * 1_000_000_000))
                 guard isRunning, !isPaused else { return }
                 let second = try read()
@@ -243,12 +260,8 @@ public final class SyncEngine {
 
             if plan.isEmpty {
                 note("\(label(reason)): in sync")
-            } else if !config.writes {
-                note("\(label(reason)): would create \(plan.create.count), delete \(plan.deleteIDs.count), rename \(plan.renameIDs.count) (dry run)")
             } else {
-                let result = try bridge.apply(plan, snapshot: snapshot, targetID: config.targetID, blockTitle: config.blockTitle)
-                note("\(label(reason)): created \(result.created), deleted \(result.deleted), renamed \(result.renamed)")
-                for line in result.skipped { note("  skipped: \(line)") }
+                try execute(plan, snapshot: snapshot, reason: reason)
             }
 
             if unconfirmed > 0 {
@@ -259,8 +272,18 @@ public final class SyncEngine {
             lastError = nil
         } catch {
             lastError = "\(error)"
-            note("\(label(reason)): failed, \(error). Nothing was written.")
+            note("\(label(reason)): failed, \(error). No deletions were made.")
         }
+    }
+
+    private func execute(_ plan: SyncPlan, snapshot: Snapshot, reason: PassReason) throws {
+        guard config.writes else {
+            note("\(label(reason)): would create \(plan.create.count), delete \(plan.deleteIDs.count), rename \(plan.renameIDs.count) (dry run)")
+            return
+        }
+        let result = try bridge.apply(plan, snapshot: snapshot, targetID: config.targetID, blockTitle: config.blockTitle)
+        note("\(label(reason)): created \(result.created), deleted \(result.deleted), renamed \(result.renamed)")
+        for line in result.skipped { note("  skipped: \(line)") }
     }
 
     private func read() throws -> (snapshot: Snapshot, plan: SyncPlan) {
@@ -268,7 +291,7 @@ public final class SyncEngine {
         let end = now.addingTimeInterval(Double(config.days) * 86_400)
         let settings = SyncSettings(
             blockTitle: config.blockTitle,
-            visibleSourceIDs: Set(config.sourceIDs),
+            visibleSourceIDs: Set(config.visibleSourceIDs ?? config.sourceIDs),
             windowStart: now,
             windowEnd: end
         )

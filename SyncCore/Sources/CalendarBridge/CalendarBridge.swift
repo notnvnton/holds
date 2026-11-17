@@ -25,6 +25,18 @@ public struct Snapshot {
     var handles: [String: EKEvent]
 }
 
+public enum MoveError: Error, CustomStringConvertible {
+    case notFound
+    case notAllowed
+
+    public var description: String {
+        switch self {
+        case .notFound: return "The plan changed or was deleted in the meantime. Nothing was moved."
+        case .notAllowed: return "Holds can't move this plan."
+        }
+    }
+}
+
 public struct ApplyResult {
     public var created = 0
     public var deleted = 0
@@ -75,6 +87,21 @@ public final class CalendarBridge {
             let sourceCalendar = try calendar(id: sourceID)
             let predicate = store.predicateForEvents(withStart: from, end: to, calendars: [sourceCalendar])
             for event in store.events(matching: predicate) {
+                let isBlock = Marker(notes: event.notes) != nil
+                let canMove = sourceCalendar.allowsContentModifications
+                    && !event.isAllDay
+                    && !event.hasAttendees
+                    && !isBlock
+                var move: MoveInfo?
+                if canMove, let eventID = event.eventIdentifier {
+                    move = MoveInfo(
+                        eventID: eventID,
+                        calendarID: sourceID,
+                        occurrenceStart: event.startDate,
+                        occurrenceEnd: event.endDate,
+                        isRecurring: event.hasRecurrenceRules
+                    )
+                }
                 sources.append(SourceEvent(
                     sourceID: sourceID,
                     interval: Interval(start: event.startDate, end: event.endDate),
@@ -82,7 +109,8 @@ public final class CalendarBridge {
                     isAllDay: event.isAllDay,
                     isFree: event.availability == .free,
                     isDeclined: Self.isDeclinedByMe(event),
-                    hasHoldsMarker: Marker(notes: event.notes) != nil
+                    hasHoldsMarker: isBlock,
+                    move: move
                 ))
             }
         }
@@ -160,6 +188,54 @@ public final class CalendarBridge {
 
         try store.commit()
         return result
+    }
+
+    /// Finds the occurrence the person saw. Fails if it is no longer exactly
+    /// there, or if it is not a plan Holds may change.
+    private func occurrence(_ info: MoveInfo) throws -> EKEvent {
+        let calendar = try calendar(id: info.calendarID)
+        let predicate = store.predicateForEvents(
+            withStart: info.occurrenceStart.addingTimeInterval(-60),
+            end: info.occurrenceStart.addingTimeInterval(61),
+            calendars: [calendar]
+        )
+        let match = store.events(matching: predicate).first { event in
+            event.eventIdentifier == info.eventID
+                && abs(event.startDate.timeIntervalSince(info.occurrenceStart)) < 1
+                && abs(event.endDate.timeIntervalSince(info.occurrenceEnd)) < 1
+        }
+        guard let event = match else { throw MoveError.notFound }
+        guard calendar.allowsContentModifications, !event.isAllDay, !event.hasAttendees,
+              Marker(notes: event.notes) == nil else { throw MoveError.notAllowed }
+        return event
+    }
+
+    /// Moves one personal event, keeping its length.
+    public func moveEvent(_ info: MoveInfo, to newStart: Date, futureEvents: Bool) throws {
+        let event = try occurrence(info)
+        let duration = event.endDate.timeIntervalSince(event.startDate)
+        event.startDate = newStart
+        event.endDate = newStart.addingTimeInterval(duration)
+        try store.save(event, span: futureEvents ? .futureEvents : .thisEvent, commit: true)
+    }
+
+    /// Deletes one personal event, or this one and every later one in a series.
+    public func deleteEvent(_ info: MoveInfo, futureEvents: Bool) throws {
+        let event = try occurrence(info)
+        try store.remove(event, span: futureEvents ? .futureEvents : .thisEvent, commit: true)
+    }
+
+    /// Creates a plain personal event: no invitees, no alerts beyond the
+    /// calendar's defaults.
+    public func createEvent(title: String, start: Date, end: Date, calendarID: String) throws {
+        let calendar = try calendar(id: calendarID)
+        guard calendar.allowsContentModifications else { throw MoveError.notAllowed }
+        let event = EKEvent(eventStore: store)
+        event.calendar = calendar
+        event.title = title
+        event.startDate = start
+        event.endDate = end
+        try store.save(event, span: .thisEvent, commit: true)
     }
 
     static func isDeclinedByMe(_ event: EKEvent) -> Bool {

@@ -1,13 +1,14 @@
 import Foundation
 
 extension SyncPlan {
-    /// Keeps only the deletions an earlier read also asked for.
+    /// Keeps the deletions an earlier read also asked for, plus the ones this
+    /// read can justify on its own (`immediateDeleteIDs`).
     ///
-    /// A block is deleted only when two reads some seconds apart agree that its
-    /// personal plan is gone. A calendar that is half-loaded for a moment then
-    /// costs nothing: the second read disagrees and the block stays.
+    /// A plain deletion goes ahead only when two reads some seconds apart agree
+    /// that its personal plan is gone. A calendar that is half-loaded for a
+    /// moment then costs nothing: the second read disagrees and the block stays.
     public func confirmingDeletes(from earlier: SyncPlan) -> SyncPlan {
-        let agreed = Set(earlier.deleteIDs)
+        let agreed = Set(earlier.deleteIDs).union(immediateDeleteIDs)
         var confirmed = self
         confirmed.deleteIDs = deleteIDs.filter { agreed.contains($0) }
         return confirmed

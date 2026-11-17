@@ -18,7 +18,24 @@ public struct SyncPlan: Equatable, Sendable {
     public var deleteIDs: [String] = []
     /// Blocks whose title should be set to the current `blockTitle`.
     public var renameIDs: [String] = []
+    /// The part of `deleteIDs` that is safe without reading the calendars a
+    /// second time: duplicates, blocks under a real meeting, and one old block
+    /// per new block from the same personal calendar (a moved plan).
+    public var immediateDeleteIDs: [String] = []
     public var heldBack: HeldBack? = nil
+
+    /// Deletions that should wait for a second read to agree.
+    public var pendingDeleteIDs: [String] {
+        let immediate = Set(immediateDeleteIDs)
+        return deleteIDs.filter { !immediate.contains($0) }
+    }
+
+    /// This plan with the waiting deletions taken out.
+    public var withoutPendingDeletes: SyncPlan {
+        var plan = self
+        plan.deleteIDs = immediateDeleteIDs
+        return plan
+    }
 
     public var isEmpty: Bool { create.isEmpty && deleteIDs.isEmpty && renameIDs.isEmpty }
 
@@ -65,7 +82,7 @@ public enum SyncPlanner {
         }
 
         var plan = SyncPlan()
-        var orphanIDs: [String] = []
+        var orphans: [(id: String, interval: Interval, sourceID: String, underMeeting: Bool)] = []
         var keptCount = 0
 
         // 4. Walk our blocks: drop duplicates, keep what is wanted, mark orphans.
@@ -75,7 +92,9 @@ public enum SyncPlanner {
                 return a.event.id < b.event.id
             }
             guard let keeper = group.first else { continue }
-            plan.deleteIDs.append(contentsOf: group.dropFirst().map { $0.event.id })
+            let duplicates = group.dropFirst().map { $0.event.id }
+            plan.deleteIDs.append(contentsOf: duplicates)
+            plan.immediateDeleteIDs.append(contentsOf: duplicates)
             keptCount += 1
 
             if desired[interval] != nil {
@@ -85,25 +104,63 @@ public enum SyncPlanner {
                 }
             } else if settings.visibleSourceIDs.contains(keeper.marker.sourceID) {
                 // Only a device that can see the block's source may remove it.
-                orphanIDs.append(keeper.event.id)
+                orphans.append((
+                    id: keeper.event.id,
+                    interval: interval,
+                    sourceID: keeper.marker.sourceID,
+                    underMeeting: foreign.contains(interval)
+                ))
             }
         }
 
-        // 5. Brake: a pass that wants to wipe most blocks is probably looking
-        //    at a calendar that failed to load.
-        let isMassDelete = orphanIDs.count >= settings.massDeleteMinimum
-            && Double(orphanIDs.count) > settings.massDeleteLimit * Double(keptCount)
-        if isMassDelete && !allowMassDelete {
-            plan.heldBack = .massDelete(count: orphanIDs.count)
-        } else {
-            plan.deleteIDs.append(contentsOf: orphanIDs)
-        }
-
-        // 6. Create what is still missing.
+        // 5. Create what is still missing.
+        var newBlocks: [(interval: Interval, sourceID: String)] = []
         for interval in desired.keys.sorted() {
             guard let sourceID = desired[interval] else { continue }
             let marker = Marker(sourceID: sourceID, nonce: makeNonce())
             plan.create.append(BlockToCreate(interval: interval, title: settings.blockTitle, notes: marker.notes))
+            newBlocks.append((interval: interval, sourceID: sourceID))
+        }
+
+        // 6. Decide which removals need no second read.
+        //    A block under a real meeting does not depend on the personal
+        //    calendars at all. Every new block proves its personal calendar
+        //    loaded, so it may take away one old block from that calendar:
+        //    the one that starts closest to it. A calendar that came back
+        //    half empty brings no new blocks, so its removals all wait.
+        var justified: [String] = []
+        var waiting: [(id: String, interval: Interval, sourceID: String)] = []
+        for orphan in orphans {
+            if orphan.underMeeting {
+                justified.append(orphan.id)
+            } else {
+                waiting.append((id: orphan.id, interval: orphan.interval, sourceID: orphan.sourceID))
+            }
+        }
+        for newBlock in newBlocks {
+            let candidates = waiting.indices.filter { waiting[$0].sourceID == newBlock.sourceID }
+            let closest = candidates.min { a, b in
+                let distanceA = abs(waiting[a].interval.start.timeIntervalSince(newBlock.interval.start))
+                let distanceB = abs(waiting[b].interval.start.timeIntervalSince(newBlock.interval.start))
+                if distanceA != distanceB { return distanceA < distanceB }
+                return waiting[a].id < waiting[b].id
+            }
+            guard let index = closest else { continue }
+            justified.append(waiting[index].id)
+            waiting.remove(at: index)
+        }
+
+        // 7. Brake: a pass that wants to wipe most blocks is probably looking
+        //    at a calendar that failed to load. Only the removals nothing
+        //    justifies count, so moving a whole series at once is not held.
+        let unjustified = waiting.count
+        let isMassDelete = unjustified >= settings.massDeleteMinimum
+            && Double(unjustified) > settings.massDeleteLimit * Double(keptCount)
+        if isMassDelete && !allowMassDelete {
+            plan.heldBack = .massDelete(count: orphans.count)
+        } else {
+            plan.deleteIDs.append(contentsOf: orphans.map(\.id))
+            plan.immediateDeleteIDs.append(contentsOf: justified)
         }
 
         return plan

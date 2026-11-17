@@ -8,7 +8,11 @@ struct HoldsApp: App {
         MenuBarExtra {
             MenuContent(model: model)
         } label: {
-            Image(systemName: model.menuBarSymbol)
+            if let symbol = model.menuBarAlertSymbol {
+                Image(systemName: symbol)
+            } else {
+                Image(nsImage: MenuBarDateIcon.image(day: model.todayNumber))
+            }
         }
         .menuBarExtraStyle(.window)
 

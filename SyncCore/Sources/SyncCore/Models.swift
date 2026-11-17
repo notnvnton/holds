@@ -30,6 +30,25 @@ public struct Interval: Hashable, Comparable, Sendable {
 
 /// One occurrence of an event in a personal calendar. Recurring series arrive
 /// already expanded, one value per occurrence.
+/// What the day view needs to move a personal event. Set only when moving is
+/// allowed: a writable calendar, a timed event, nobody invited, not a block.
+public struct MoveInfo: Equatable, Sendable {
+    public let eventID: String
+    public let calendarID: String
+    /// Exact start and end of this occurrence, before rounding to the minute.
+    public let occurrenceStart: Date
+    public let occurrenceEnd: Date
+    public let isRecurring: Bool
+
+    public init(eventID: String, calendarID: String, occurrenceStart: Date, occurrenceEnd: Date, isRecurring: Bool) {
+        self.eventID = eventID
+        self.calendarID = calendarID
+        self.occurrenceStart = occurrenceStart
+        self.occurrenceEnd = occurrenceEnd
+        self.isRecurring = isRecurring
+    }
+}
+
 public struct SourceEvent: Sendable {
     /// Stable ID of the source calendar, taken from settings. No spaces, no colons.
     public var sourceID: String
@@ -41,6 +60,8 @@ public struct SourceEvent: Sendable {
     public var isDeclined: Bool
     /// True if the event itself is a Holds block. Such events are never mirrored.
     public var hasHoldsMarker: Bool
+    /// Present when the person may move this event from the day view.
+    public var move: MoveInfo?
 
     public init(
         sourceID: String,
@@ -49,7 +70,8 @@ public struct SourceEvent: Sendable {
         isAllDay: Bool = false,
         isFree: Bool = false,
         isDeclined: Bool = false,
-        hasHoldsMarker: Bool = false
+        hasHoldsMarker: Bool = false,
+        move: MoveInfo? = nil
     ) {
         self.sourceID = sourceID
         self.interval = interval
@@ -58,6 +80,7 @@ public struct SourceEvent: Sendable {
         self.isFree = isFree
         self.isDeclined = isDeclined
         self.hasHoldsMarker = hasHoldsMarker
+        self.move = move
     }
 }
 

@@ -46,7 +46,7 @@ struct StatusIcon: View {
             }
         }
         .frame(width: 20, height: 20)
-        .help(helpText)
+        .holdsTooltip(helpText)
         .accessibilityLabel(helpText)
     }
 
@@ -71,5 +71,75 @@ private struct SpinningArrows: View {
             .rotationEffect(.degrees(turning ? 360 : 0))
             .animation(.linear(duration: 1).repeatForever(autoreverses: false), value: turning)
             .onAppear { turning = true }
+    }
+}
+
+/// System tooltips (.help) do not appear in a menu bar window, so Holds draws
+/// its own, after a short pause like a normal tooltip.
+struct HoverTooltip: ViewModifier {
+    let text: String
+    @State private var hovering = false
+    @State private var showTip = false
+
+    func body(content: Content) -> some View {
+        content
+            .contentShape(Rectangle())
+            .onHover { inside in
+                hovering = inside
+                if inside {
+                    Task {
+                        try? await Task.sleep(nanoseconds: 400_000_000)
+                        if hovering {
+                            withAnimation(.easeOut(duration: 0.16)) { showTip = true }
+                        }
+                    }
+                } else {
+                    withAnimation(.easeIn(duration: 0.1)) { showTip = false }
+                }
+            }
+            .overlay(alignment: .topTrailing) {
+                if showTip {
+                    Tooltip(text: text)
+                        .offset(y: 26)
+                        .allowsHitTesting(false)
+                        .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: .topTrailing)))
+                }
+            }
+    }
+}
+
+extension View {
+    func holdsTooltip(_ text: String) -> some View {
+        modifier(HoverTooltip(text: text))
+    }
+}
+
+/// A tooltip drawn like the system one: a solid, slightly tinted card with a
+/// hairline border. A see-through material is avoided on purpose: inside the
+/// already translucent menu bar window it shows blurred bits of whatever is
+/// behind the window.
+private struct Tooltip: View {
+    let text: String
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        Text(text)
+            .font(.system(size: 11))
+            .foregroundStyle(scheme == .dark ? Color(white: 0.92) : Color(white: 0.12))
+            .multilineTextAlignment(.leading)
+            .frame(maxWidth: 230, alignment: .leading)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 4)
+            .background(
+                RoundedRectangle(cornerRadius: 5)
+                    .fill(scheme == .dark ? Color(white: 0.20) : Color(white: 0.96))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 5)
+                    .stroke(scheme == .dark ? Color.white.opacity(0.14) : Color.black.opacity(0.14), lineWidth: 0.5)
+            )
+            .shadow(color: .black.opacity(scheme == .dark ? 0.35 : 0.15), radius: 4, y: 1.5)
+            .fixedSize()
     }
 }

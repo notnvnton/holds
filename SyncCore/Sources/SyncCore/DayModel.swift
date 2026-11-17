@@ -20,6 +20,16 @@ public struct DayItem: Equatable, Sendable {
     public let title: String
     public let interval: Interval
     public let isAllDay: Bool
+    /// Set for personal plans the person may move from the day view.
+    public let move: MoveInfo?
+
+    public init(kind: Kind, title: String, interval: Interval, isAllDay: Bool, move: MoveInfo? = nil) {
+        self.kind = kind
+        self.title = title
+        self.interval = interval
+        self.isAllDay = isAllDay
+        self.move = move
+    }
 }
 
 /// Builds the merged day: each personal plan once, with the state of its
@@ -73,7 +83,9 @@ public enum DayModel {
             } else {
                 status = .notBlocked
             }
-            rows.append(DayItem(kind: .personal(status), title: event.title, interval: event.interval, isAllDay: event.isAllDay))
+            rows.append(DayItem(
+                kind: .personal(status), title: event.title, interval: event.interval,
+                isAllDay: event.isAllDay, move: event.move))
         }
 
         return rows.sorted { a, b in

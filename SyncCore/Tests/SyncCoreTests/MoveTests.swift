@@ -107,7 +107,7 @@ final class MoveTests: XCTestCase {
     func testHeldBackMassDeleteStaysHeldEvenWithNewEvents() {
         let sources = [personal("New", "2026-11-30 10:00", "2026-11-30 11:00")]
         let target = (1...6).map { day in
-            block("b\(day)", "2026-11-1\(day) 10:00", "2026-11-1\(day) 11:00")
+            block("b\(day)", "2026-12-0\(day) 10:00", "2026-12-0\(day) 11:00")
         }
         let plan = makePlan(sources, target)
 
@@ -140,5 +140,36 @@ final class MoveTests: XCTestCase {
 
         let confirmed = second.confirmingDeletes(from: first)
         XCTAssertEqual(Set(confirmed.deleteIDs), ["old", "gone"])
+    }
+}
+
+final class SeriesMoveTests: XCTestCase {
+
+    func testMovingAWholeSeriesIsNotHeldBack() {
+        // A daily plan moved from 09:00 to 10:00 for ten days at once.
+        let days = (17...26)
+        let sources = days.map { day in
+            personal("Run", "2026-11-\(day) 10:00", "2026-11-\(day) 11:00")
+        }
+        let target = days.map { day in
+            block("b\(day)", "2026-11-\(day) 09:00", "2026-11-\(day) 10:00")
+        }
+        let plan = makePlan(sources, target)
+
+        XCTAssertNil(plan.heldBack)
+        XCTAssertEqual(plan.create.count, 10)
+        XCTAssertEqual(plan.deleteIDs.count, 10)
+        XCTAssertEqual(plan.immediateDeleteIDs.count, 10)
+        XCTAssertTrue(plan.pendingDeleteIDs.isEmpty)
+    }
+
+    func testEmptyCalendarIsStillHeldBack() {
+        let target = (17...26).map { day in
+            block("b\(day)", "2026-11-\(day) 09:00", "2026-11-\(day) 10:00")
+        }
+        let plan = makePlan([], target)
+
+        XCTAssertEqual(plan.heldBack, .massDelete(count: 10))
+        XCTAssertTrue(plan.deleteIDs.isEmpty)
     }
 }
