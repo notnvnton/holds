@@ -35,16 +35,28 @@ public struct EventBox: View {
     let height: CGFloat
     var appearance: Appearance
     var isSelected: Bool
+    /// Text and symbol size: 1 on the Mac, larger on iPhone so a finger and an
+    /// eye at arm's length can use it. The small and tiny layouts scale with it.
+    var scale: CGFloat
 
-    public init(item: DayItem, height: CGFloat, appearance: Appearance = .normal, isSelected: Bool = false) {
+    public init(item: DayItem, height: CGFloat, appearance: Appearance = .normal, isSelected: Bool = false,
+                scale: CGFloat = 1) {
         self.item = item
         self.height = height
         self.appearance = appearance
         self.isSelected = isSelected
+        self.scale = scale
     }
     @Environment(\.colorScheme) private var scheme
 
+    /// A past plan that never got a block: drawn calmly, without the dashed
+    /// "not blocked yet" outline, because Holds will not block it any more.
+    private var isPastPending: Bool {
+        item.kind == .personal(.pending) && item.isPast()
+    }
+
     private var tint: HoldsPalette.Tint {
+        if isPastPending { return HoldsPalette.hold(scheme) }
         switch item.kind {
         case .work: return HoldsPalette.work(scheme)
         case .personal(.notBlocked): return HoldsPalette.muted(scheme)
@@ -57,13 +69,13 @@ public struct EventBox: View {
         switch appearance {
         case .ghost, .moving: return true
         case .lifted: return false
-        case .normal: return item.kind == .personal(.pending)
+        case .normal: return item.kind == .personal(.pending) && !isPastPending
         }
     }
 
     private var symbol: (name: String, color: Color?)? {
         if appearance == .moving { return ("clock", HoldsPalette.amber) }
-        if appearance == .ghost { return nil }
+        if appearance == .ghost || isPastPending { return nil }
         switch item.kind {
         case .personal(.blocked): return ("lock.fill", nil)
         case .personal(.pending): return ("clock", HoldsPalette.amber)
@@ -90,31 +102,31 @@ public struct EventBox: View {
     public var body: some View {
         let tint = self.tint
         let title = item.title.isEmpty ? "(No title)" : item.title
-        let small = height < 30
-        let tiny = height < 15
+        let small = height < 30 * scale
+        let tiny = height < 15 * scale
         let detail: String? = {
             switch appearance {
             case .ghost, .lifted: return nil
             case .moving: return "Moving here"
-            case .normal: return item.kind == .personal(.pending) ? status : timeRange
+            case .normal: return item.kind == .personal(.pending) && !isPastPending ? status : timeRange
             }
         }()
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: tiny ? 2 : 4) {
                 if let symbol {
                     Image(systemName: symbol.name)
-                        .font(.system(size: tiny ? 6.5 : 8.5, weight: .semibold))
+                        .font(.system(size: (tiny ? 6.5 : 8.5) * scale, weight: .semibold))
                         .foregroundStyle(symbol.color ?? tint.title.opacity(0.85))
                 }
                 Text(title)
-                    .font(.system(size: tiny ? 8.5 : 11.5, weight: .semibold))
+                    .font(.system(size: (tiny ? 8.5 : 11.5) * scale, weight: .semibold))
                     .kerning(-0.1)
                     .foregroundStyle(tint.title)
                     .lineLimit(1)
             }
             if !small, let detail {
                 Text(detail)
-                    .font(.system(size: 10.5))
+                    .font(.system(size: 10.5 * scale))
                     .foregroundStyle(tint.detail)
                     .lineLimit(1)
             }
@@ -123,7 +135,7 @@ public struct EventBox: View {
         .padding(.trailing, 6)
         .padding(.vertical, tiny ? 0 : (small ? 1 : 3))
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .opacity(appearance == .ghost ? 0.45 : 1)
+        .opacity(appearance == .ghost ? 0.45 : (isPastPending ? 0.7 : 1))
         .background {
             if !isOutline {
                 LinearGradient(colors: [tint.top, tint.bottom], startPoint: .top, endPoint: .bottom)

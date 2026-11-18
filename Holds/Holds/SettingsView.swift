@@ -67,6 +67,20 @@ struct SettingsView: View {
                 }
 
                 Section {
+                    Toggle("Keep in Dock", isOn: Binding(
+                        get: { model.keepInDock },
+                        set: { model.setKeepInDock($0) }
+                    ))
+                    Text("Holds stays in the Dock with today's date, also when its window is closed. Off: the Dock icon shows only while the window is open.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Toggle("Leading zero on the Dock date", isOn: Binding(
+                        get: { model.dayLeadingZero },
+                        set: { model.setDayLeadingZero($0) }
+                    ))
+                    Text("Shows 05 instead of 5 on the first nine days of the month.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                     Toggle("Open at login", isOn: Binding(
                         get: { model.launchAtLogin },
                         set: { model.setLaunchAtLogin($0) }

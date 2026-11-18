@@ -1,4 +1,5 @@
 import AppKit
+import CalendarBridge
 import HoldsUI
 import SwiftUI
 import SyncCore
@@ -14,14 +15,16 @@ struct CalendarWindow: View {
     @State private var swipeX: CGFloat = 0
     @State private var swipeY: CGFloat = 0
     @State private var hostWindow: NSWindow?
+    /// The event clicked in the grid, shown in the Day side panel.
+    @State private var selection: DayItem?
+    /// The Day side panel can be hidden with the toolbar button.
+    @State private var showsPanel = true
 
     private let metrics = GridMetrics()
     private let sidePadding: CGFloat = 12
 
     var body: some View {
         VStack(spacing: 0) {
-            toolbar
-            Divider()
             if model.isConfigured {
                 ZStack {
                     VStack(spacing: 0) {
@@ -31,7 +34,8 @@ struct CalendarWindow: View {
                             days: model.windowDays,
                             items: model.windowItems,
                             viewportHeight: nil,
-                            showsAllDay: false
+                            showsAllDay: false,
+                            onSelect: { selection = $0 }
                         )
                         .padding(.horizontal, sidePadding)
                         .padding(.bottom, 8)
@@ -80,22 +84,43 @@ struct CalendarWindow: View {
             }
         }
         .animation(.easeOut(duration: 0.18), value: model.isAskingToQuit)
+        // The system's own right panel, like Calendar's: only in Day, where
+        // there is room. 3 Days and Week need the full width.
+        .inspector(isPresented: Binding(
+            get: { model.windowSpan == .day && showsPanel && model.isConfigured },
+            set: { showsPanel = $0 }
+        )) {
+            DayPanel(model: model, item: currentSelection) { day in
+                forward = day > (model.windowDays.first ?? day)
+                withAnimation(.easeInOut(duration: 0.22)) { model.showWindowDay(day) }
+            }
+            .inspectorColumnWidth(min: 260, ideal: 300, max: 360)
+        }
+        // Drawn by the system in the window's title bar, with its material
+        // and controls, instead of a bar of our own.
+        .navigationTitle(title)
+        .toolbar { toolbarContent }
         .frame(minWidth: 760, minHeight: 520)
         .background(WindowReader { hostWindow = $0 })
         .onAppear { startSwipeMonitor() }
         .onDisappear { stopSwipeMonitor() }
     }
 
+    /// The selected event as it is now, after reloads and edits.
+    private var currentSelection: DayItem? {
+        guard let selection else { return nil }
+        let items = model.windowDays.flatMap { model.windowItems[$0] ?? [] }
+        if let info = selection.move {
+            return items.first { $0.move?.eventID == info.eventID && $0.move?.occurrenceStart == info.occurrenceStart }
+        }
+        return items.first { $0.title == selection.title && $0.interval == selection.interval }
+    }
+
     // MARK: Toolbar
 
-    private var toolbar: some View {
-        HStack(spacing: 12) {
-            Text(title)
-                .font(.system(size: 15, weight: .bold))
-                .kerning(-0.15)
-                .lineLimit(1)
-                .frame(minWidth: 230, alignment: .leading)
-            Spacer(minLength: 8)
+    @ToolbarContentBuilder
+    private var toolbarContent: some ToolbarContent {
+        ToolbarItem(placement: .principal) {
             Picker("View", selection: Binding(
                 get: { model.windowSpan },
                 set: { span in withAnimation(.easeInOut(duration: 0.2)) { model.setWindowSpan(span) } }
@@ -106,26 +131,32 @@ struct CalendarWindow: View {
             }
             .pickerStyle(.segmented)
             .labelsHidden()
-            .fixedSize()
-            Spacer(minLength: 8)
-            HStack(spacing: 6) {
+        }
+        ToolbarItemGroup(placement: .primaryAction) {
+            ControlGroup {
                 Button { go(by: -1) } label: {
-                    Image(systemName: "chevron.left").font(.system(size: 10, weight: .semibold)).frame(width: 18)
+                    Label("Previous", systemImage: "chevron.left")
                 }
-                .accessibilityLabel("Previous")
                 Button("Today") { goToday() }
                     .disabled(model.windowShowsToday)
                 Button { go(by: 1) } label: {
-                    Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold)).frame(width: 18)
+                    Label("Next", systemImage: "chevron.right")
                 }
-                .accessibilityLabel("Next")
             }
-            .buttonStyle(HoldsButtonStyle(fill: false, compact: true))
-            Rectangle().fill(Color.primary.opacity(0.12)).frame(width: 1, height: 18)
-            StatusIcon(state: model.statusKind)
+            // A real toolbar button, so the system sizes it like its
+            // neighbours and shows its own tooltip. A click syncs now.
+            Button { model.engine?.syncNow() } label: {
+                StatusIcon(state: model.statusKind, customTooltip: false)
+            }
+            .help(StatusIcon.text(for: model.statusKind) + " Click to sync now.")
+            .accessibilityLabel(StatusIcon.text(for: model.statusKind))
+            if model.windowSpan == .day {
+                Button { withAnimation { showsPanel.toggle() } } label: {
+                    Label("Details", systemImage: "sidebar.right")
+                }
+                .help("Show or hide the details")
+            }
         }
-        .padding(.horizontal, 16)
-        .frame(height: 46)
     }
 
     private var title: String {
@@ -215,10 +246,12 @@ struct CalendarWindow: View {
     private var summary: String {
         let items = model.windowDays.flatMap { model.windowItems[$0] ?? [] }
         let blocked = items.filter { $0.kind == .personal(.blocked) }.count
-        let pending = items.filter { $0.kind == .personal(.pending) }.count
+        let pending = items.filter { $0.waitsForBlock() }.count
+        let meetings = items.filter { $0.kind == .work && !$0.isAllDay }.count
         var parts: [String] = []
         if blocked > 0 { parts.append("\(blocked) \(blocked == 1 ? "plan" : "plans") blocked") }
         if pending > 0 { parts.append("\(pending) not blocked yet") }
+        if meetings > 0 { parts.append("\(meetings) \(meetings == 1 ? "meeting" : "meetings")") }
         return parts.isEmpty ? "Nothing planned" : parts.joined(separator: " · ")
     }
 
@@ -329,14 +362,192 @@ private struct DayHeaderCell: View {
     }
 }
 
-/// "Quit Holds?" over a dimmed window, shared by the big window and the menu bar.
+/// The Day view's right side: a small month to jump around, then the
+/// selected event with what Holds did with it, or the day's summary.
+private struct DayPanel: View {
+    let model: AppModel
+    let item: DayItem?
+    let onPick: (Date) -> Void
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                MiniMonth(
+                    month: model.panelMonth,
+                    selected: model.windowAnchor,
+                    marked: model.monthMarks,
+                    onPick: onPick,
+                    onShift: { model.shiftPanelMonth(by: $0) }
+                )
+                if let item {
+                    EventDetails(model: model, item: item)
+                        .id(item.title + "\(item.interval.start)")
+                        .transition(.opacity)
+                } else {
+                    Text(daySummary + "\nClick a plan to see what Holds did with it.")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .lineSpacing(3)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 14)
+            .animation(.easeOut(duration: 0.15), value: item)
+        }
+    }
+
+    private var daySummary: String {
+        let items = model.windowItems[model.windowAnchor] ?? []
+        let blocked = items.filter { $0.kind == .personal(.blocked) }.count
+        let pending = items.filter { $0.waitsForBlock() }.count
+        let meetings = items.filter { $0.kind == .work && !$0.isAllDay }.count
+        var parts: [String] = []
+        if blocked > 0 { parts.append("\(blocked) \(blocked == 1 ? "plan" : "plans") blocked at work") }
+        if pending > 0 { parts.append("\(pending) not blocked yet") }
+        if meetings > 0 { parts.append("\(meetings) \(meetings == 1 ? "meeting" : "meetings")") }
+        return parts.isEmpty ? "Nothing planned." : parts.joined(separator: ", ") + "."
+    }
+}
+
+private struct EventDetails: View {
+    let model: AppModel
+    let item: DayItem
+    @Environment(\.colorScheme) private var scheme
+
+    private var tint: HoldsPalette.Tint {
+        item.kind == .work ? HoldsPalette.work(scheme) : HoldsPalette.hold(scheme)
+    }
+
+    private var atWork: (text: String, symbol: String?) {
+        switch item.kind {
+        case .work: return ("Work meeting", nil)
+        case .personal(.blocked): return ("Blocked as “\(model.blockTitle)”", "lock.fill")
+        case .personal(.pending):
+            return item.isPast()
+                ? ("Past: Holds blocks only upcoming plans", nil)
+                : ("Not blocked yet", "clock")
+        case .personal(.notBlocked): return ("Not blocked, by a rule in Settings", "minus.circle")
+        }
+    }
+
+    private var when: String {
+        if item.isAllDay {
+            return item.interval.start.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated)) + " · all day"
+        }
+        let day = item.interval.start.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated))
+        return day + " · " + DayTimeline.range(item.interval)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .top, spacing: 8) {
+                RoundedRectangle(cornerRadius: 2).fill(tint.bar).frame(width: 4, height: 32)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(item.title.isEmpty ? "(No title)" : item.title)
+                        .font(.system(size: 14, weight: .bold))
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text(when)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .padding(.bottom, 10)
+            if let calendar = model.calendarTitle(for: item) {
+                detailRow("Calendar") { Text(calendar) }
+            }
+            detailRow("At work") {
+                HStack(spacing: 4) {
+                    if let symbol = atWork.symbol {
+                        Image(systemName: symbol).font(.system(size: 9, weight: .semibold))
+                    }
+                    Text(atWork.text)
+                }
+                .foregroundStyle(item.kind == .work ? Color.primary : tint.title)
+            }
+            if let info = item.move {
+                detailRow("Repeats") {
+                    if info.isDetached {
+                        // Moved or changed on its own: still part of its series.
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("Yes")
+                            Text("This one was changed separately")
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(.secondary)
+                        }
+                    } else {
+                        Text(info.isRecurring ? "Yes" : "No")
+                    }
+                }
+            }
+            if item.move != nil {
+                Button("Edit…") { withAnimation(.easeOut(duration: 0.18)) { model.startEdit(item) } }
+                    .buttonStyle(HoldsButtonStyle())
+                    .padding(.top, 12)
+                Button { model.requestDelete(item) } label: {
+                    Text("Delete plan")
+                        .font(.system(size: 12))
+                        .foregroundStyle(HoldsPalette.deleteRed)
+                        .frame(maxWidth: .infinity, minHeight: 26)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .padding(.top, 6)
+            } else {
+                if item.kind == .work {
+                    Button("Edit in work calendar") { model.openInCalendar(item) }
+                        .buttonStyle(HoldsButtonStyle())
+                        .padding(.top, 12)
+                }
+                Text(item.kind == .work
+                     ? "Opens Apple Calendar. Holds never changes work meetings, it only adds blocks."
+                     : "Holds can't change this plan: it has invitees or its calendar is read-only.")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.top, 8)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.top, 12)
+        .padding(.bottom, 10)
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(scheme == .dark ? Color.white.opacity(0.06) : Color.white)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .stroke(Color.primary.opacity(scheme == .dark ? 0.1 : 0.08), lineWidth: 0.5)
+        )
+        .shadow(color: .black.opacity(scheme == .dark ? 0 : 0.05), radius: 3, y: 1)
+    }
+
+    private func detailRow<Value: View>(_ label: String, @ViewBuilder value: () -> Value) -> some View {
+        VStack(spacing: 0) {
+            Divider().opacity(0.6)
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                Text(label)
+                    .foregroundStyle(.secondary)
+                    .frame(width: 70, alignment: .leading)
+                value()
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .font(.system(size: 12))
+            .padding(.vertical, 7)
+        }
+    }
+}
+
+/// "Quit Holds?" over a softly dimmed window, shared by the big window and the menu bar.
 struct QuitOverlay: View {
     let model: AppModel
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         ZStack {
-            Color.black.opacity(scheme == .dark ? 0.4 : 0.22)
+            Rectangle().fill(.ultraThinMaterial).opacity(0.7)
+            Color.black.opacity(scheme == .dark ? 0.25 : 0.08)
             QuitCard(onQuit: { model.confirmQuit() }, onCancel: {
                 withAnimation(.easeOut(duration: 0.18)) { model.cancelQuit() }
             })

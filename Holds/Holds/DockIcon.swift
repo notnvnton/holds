@@ -4,7 +4,7 @@ import SwiftUI
 
 /// Today's date on Holds' Dock icon, like Apple Calendar. Only possible while
 /// Holds runs with a place in the Dock; otherwise the Dock shows the static
-/// icon with the lock from the app bundle.
+/// icon (the stroke only) from the app bundle.
 @MainActor
 enum DockIcon {
     /// Redraws when the system switches between light and dark.
@@ -21,105 +21,132 @@ enum DockIcon {
         // The Dock tile is not inside a window, so it does not learn the
         // system appearance by itself; it is passed in.
         let dark = NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-        let view = NSHostingView(rootView: DockDateIcon(date: Date(), dark: dark))
+        let leadingZero = UserDefaults.standard.bool(forKey: "dayLeadingZero")
+        let view = NSHostingView(rootView: DockDateIcon(date: Date(), dark: dark, leadingZero: leadingZero))
         view.frame = NSRect(origin: .zero, size: size)
         tile.contentView = view
         tile.display()
     }
 }
 
-/// The app icon's two cards with today's date: the day of the month on the
-/// sage card in front (personal time), the two-letter weekday on the
-/// lavender card behind (work). Drawn on a 1024-point grid that fills the
-/// tile like macOS 26 icons do, and scaled to the Dock tile.
-private struct DockDateIcon: View {
+/// The app icon with today's date: one diagonal stroke that fades from sage
+/// (personal) to lavender (work), with the day of the month above it and the
+/// two-letter weekday below it. Only the stroke carries colour; the text is
+/// white on dark and black on light so it reads at Dock size (variant D).
+/// Drawn on the 1024-point macOS icon grid and scaled to the Dock tile.
+/// Also used in the quit popup, so both show the same icon.
+struct DockDateIcon: View {
     let date: Date
     let dark: Bool
-
-    // Two equal cards, offset by the same amount across and down, centred.
-    private let card: CGFloat = 520
-    private let shift: CGFloat = 272
-    private var margin: CGFloat { (1024 - card - shift) / 2 }
+    /// "05" instead of "5", a setting.
+    var leadingZero = false
 
     private func rgb(_ hex: UInt32) -> Color {
         HoldsPalette.rgb(Double(hex >> 16 & 0xFF), Double(hex >> 8 & 0xFF), Double(hex & 0xFF))
     }
 
+    // The stroke, from bottom left to top right (approved: variant F with D's glow).
+    private let from = CGPoint(x: 360, y: 790)
+    private let to = CGPoint(x: 664, y: 234)
+
+    private var ink: Color { dark ? .white : rgb(0x1D1D1F) }
+
+    private var dayString: String {
+        date.formatted(.dateTime.day(leadingZero ? .twoDigits : .defaultDigits))
+    }
+    private var weekdayString: String { date.formatted(.dateTime.weekday(.short)) }
+
+    // Sizes on the 1024 grid.
+    private static let daySize: CGFloat = 270, dayKern: CGFloat = -4
+    private static let weekdaySize: CGFloat = 210, weekdayKern: CGFloat = 2
+
     var body: some View {
         GeometryReader { geometry in
             let s = geometry.size.width / 1024
-            let radius = 123 * s
+            let stroke = Path { path in
+                path.move(to: CGPoint(x: from.x * s, y: from.y * s))
+                path.addLine(to: CGPoint(x: to.x * s, y: to.y * s))
+            }
+            // The app's own colours, the same as the bars on plans and meetings
+            // in the day grid, so the icon and the app match exactly.
+            let scheme: ColorScheme = dark ? .dark : .light
+            let personal = HoldsPalette.hold(scheme).bar
+            let work = HoldsPalette.work(scheme).bar
+            let gradient = LinearGradient(
+                colors: [personal, work],
+                startPoint: UnitPoint(x: from.x / 1024, y: from.y / 1024),
+                endPoint: UnitPoint(x: to.x / 1024, y: to.y / 1024))
             ZStack(alignment: .topLeading) {
-                // Background.
-                RoundedRectangle(cornerRadius: 212 * s, style: .continuous)
+                // Background, on the standard grid: 824 of 1024 points.
+                RoundedRectangle(cornerRadius: 185 * s, style: .continuous)
                     .fill(LinearGradient(
-                        colors: dark ? [rgb(0x3B3F4B), rgb(0x23262E)] : [rgb(0xFCFCFD), rgb(0xE6E8EE)],
+                        // Dark: near black, so the stroke's glow stands out.
+                        colors: dark ? [rgb(0x1C1D21), rgb(0x0A0A0C)] : [rgb(0xFFFFFF), rgb(0xE9EBF0)],
                         startPoint: .top, endPoint: .bottom))
                     .overlay(
-                        RoundedRectangle(cornerRadius: 212 * s, style: .continuous)
+                        RoundedRectangle(cornerRadius: 185 * s, style: .continuous)
                             .fill(RadialGradient(
-                                colors: [Color.white.opacity(dark ? 0.09 : 0.55), .clear],
-                                center: UnitPoint(x: 0.28, y: 0.1), startRadius: 0, endRadius: 900 * s))
+                                colors: [Color.white.opacity(dark ? 0.08 : 0.6), .clear],
+                                center: UnitPoint(x: 0.3, y: 0.1), startRadius: 0, endRadius: 780 * s))
                     )
                     .overlay(
-                        RoundedRectangle(cornerRadius: 212 * s, style: .continuous)
+                        RoundedRectangle(cornerRadius: 185 * s, style: .continuous)
                             .stroke(dark ? Color.white.opacity(0.08) : Color.black.opacity(0.07), lineWidth: 3 * s)
                     )
-                    .frame(width: 944 * s, height: 944 * s)
+                    .frame(width: 824 * s, height: 824 * s)
                     .shadow(color: .black.opacity(dark ? 0.45 : 0.16), radius: 14 * s, y: 10 * s)
-                    .offset(x: 40 * s, y: 40 * s)
+                    .offset(x: 100 * s, y: 100 * s)
 
-                // Work, behind: the weekday in two letters, in the part that shows.
-                cardShape(radius: radius,
-                          colors: dark ? [rgb(0xA2AEDD), rgb(0x7383BC)] : [rgb(0xB6C0EA), rgb(0x8D9CD3)], s: s)
-                    .opacity(dark ? 0.92 : 0.9)
-                    .overlay(alignment: .top) {
-                        Text(date, format: .dateTime.weekday(.short))
-                            .font(.system(size: 192 * s, weight: .bold))
-                            .tracking(4 * s)
-                            .foregroundStyle(.white.opacity(0.96))
-                            .frame(height: shift * s)
-                    }
-                    .frame(width: card * s, height: card * s)
-                    .offset(x: (margin + shift) * s, y: margin * s)
+                // A soft glow under the stroke, then the stroke itself.
+                stroke
+                    .stroke(gradient, style: StrokeStyle(lineWidth: 46 * s, lineCap: .round))
+                    .blur(radius: 26 * s)
+                    .opacity(0.9)
+                stroke
+                    .stroke(gradient, style: StrokeStyle(lineWidth: 46 * s, lineCap: .round))
 
-                // Personal, in front: the day of the month.
-                cardShape(radius: radius,
-                          colors: dark ? [rgb(0x92C6B9), rgb(0x5C9386)] : [rgb(0xA6D5CA), rgb(0x6CA497)], s: s)
-                    // A soft shadow in the card's own green, not black.
-                    .shadow(color: (dark ? rgb(0x0E1A17) : rgb(0x3E6E63)).opacity(dark ? 0.45 : 0.22),
-                            radius: 26 * s, y: 14 * s)
-                    .overlay {
-                        Text(date, format: .dateTime.day())
-                            .font(.system(size: 280 * s, weight: .semibold))
-                            .monospacedDigit()
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.5)
-                            .foregroundStyle(.white)
-                    }
-                    .frame(width: card * s, height: card * s)
-                    .offset(x: margin * s, y: (margin + shift) * s)
+                // Day of the month, top left, and the weekday, bottom right.
+                // Both are centred on fixed points, so every date sits the same way.
+                Text(verbatim: dayString)
+                    .font(.system(size: Self.daySize * s, weight: .bold))
+                    .tracking(Self.dayKern * s)
+                    .monospacedDigit()
+                    .fixedSize()
+                    .foregroundStyle(ink)
+                    .position(x: 330 * s, y: 385 * s)
+
+                Text(verbatim: weekdayString)
+                    .font(.system(size: Self.weekdaySize * s, weight: .bold))
+                    .tracking(Self.weekdayKern * s)
+                    .fixedSize()
+                    .foregroundStyle(ink)
+                    .position(x: 691 * s, y: 656 * s)
             }
         }
     }
+}
 
-    /// A card with a soft light catching its top edge.
-    private func cardShape(radius: CGFloat, colors: [Color], s: CGFloat) -> some View {
-        RoundedRectangle(cornerRadius: radius, style: .continuous)
-            .fill(LinearGradient(colors: colors, startPoint: .top, endPoint: .bottom))
-            .overlay(
-                RoundedRectangle(cornerRadius: radius, style: .continuous)
-                    .fill(LinearGradient(
-                        stops: [.init(color: .white.opacity(dark ? 0.28 : 0.45), location: 0),
-                                .init(color: .clear, location: 0.22)],
-                        startPoint: .top, endPoint: .bottom))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: radius, style: .continuous)
-                    .strokeBorder(LinearGradient(
-                        stops: [.init(color: .white.opacity(dark ? 0.22 : 0.45), location: 0),
-                                .init(color: .clear, location: 0.35)],
-                        startPoint: .top, endPoint: .bottom), lineWidth: 3 * s)
-            )
+/// Every weekday and both one- and two-digit days, in both themes, drawn with
+/// the real system font. Open DockIcon.swift in Xcode and show the canvas
+/// (Editor > Canvas) to check the icon without waiting for another date.
+#Preview("Dock icon, other dates") {
+    let calendar = Calendar.current
+    // 1 to 7 December 2026 cover all seven weekdays with one-digit days.
+    let days = [1, 2, 3, 4, 5, 6, 7, 11, 18, 28, 31]
+    let dates = days.compactMap { calendar.date(from: DateComponents(year: 2026, month: 12, day: $0)) }
+    return VStack(spacing: 12) {
+        // Dark, light, and dark with the leading zero ("05").
+        ForEach(0..<3, id: \.self) { row in
+            let dark = row != 1
+            let zero = row == 2
+            LazyVGrid(columns: Array(repeating: GridItem(.fixed(96)), count: 6), spacing: 8) {
+                ForEach(dates, id: \.self) { date in
+                    DockDateIcon(date: date, dark: dark, leadingZero: zero).frame(width: 96, height: 96)
+                }
+            }
+            .padding(12)
+            .background(dark ? Color(white: 0.12) : Color(white: 0.92))
+        }
     }
+    .padding()
 }

@@ -1,5 +1,6 @@
 import AppKit
 import CalendarBridge
+import HoldsUI
 import SwiftUI
 import SyncCore
 
@@ -7,6 +8,8 @@ import SyncCore
 struct MenuContent: View {
     let model: AppModel
     @Environment(\.openSettings) private var openSettings
+    @Environment(\.dismiss) private var dismiss
+    @State private var hostWindow: NSWindow?
     @State private var showActivity = false
     @Environment(\.colorScheme) private var scheme
     /// Which way the last day change went, so the new day slides in from that side.
@@ -28,7 +31,12 @@ struct MenuContent: View {
                     ZStack {
                         VStack(alignment: .leading, spacing: 10) {
                             summary
-                            DayTimeline(model: model)
+                            DayTimeline(
+                                model: model,
+                                days: [model.selectedDay],
+                                items: [model.selectedDay: model.dayItems],
+                                openInWindow: { openFullWindow(on: $0) }
+                            )
                                 .overlay(alignment: .bottomTrailing) {
                                     if let move = model.pendingMove {
                                         UndoPill(move: move) {
@@ -67,11 +75,34 @@ struct MenuContent: View {
         }
         .padding(14)
         .frame(width: 340)
+        .overlay {
+            if model.isAskingToQuit {
+                QuitOverlay(model: model)
+            }
+        }
+        .animation(.easeOut(duration: 0.18), value: model.isAskingToQuit)
+        .background(WindowReader { hostWindow = $0 })
         .onAppear {
-            model.reloadDay()
+            model.isMenuOpen = true
+            // Always open on today, like Calendar's menu bar companions do.
+            if model.isShowingToday {
+                model.reloadDay()
+            } else {
+                forward = true
+                model.showDay(Date())
+            }
             startSwipeMonitor()
         }
-        .onDisappear { stopSwipeMonitor() }
+        .onDisappear {
+            model.isMenuOpen = false
+            stopSwipeMonitor()
+        }
+    }
+
+    /// Closes this little window and opens the big one on that day.
+    private func openFullWindow(on day: Date) {
+        dismiss()
+        model.openWindow(on: day)
     }
 
     // MARK: Changing days
@@ -102,7 +133,8 @@ struct MenuContent: View {
     }
 
     private func handleScroll(_ event: NSEvent) {
-        guard model.isConfigured, !showActivity else { return }
+        // Only swipes over this window; the big window handles its own.
+        guard model.isConfigured, !showActivity, let hostWindow, event.window === hostWindow else { return }
         // Ignore the glide after the fingers leave the trackpad: one swipe, one day.
         guard event.momentumPhase.isEmpty else { return }
         switch event.phase {
@@ -135,28 +167,11 @@ struct MenuContent: View {
                 .font(.system(size: 13, weight: .bold))
                 .kerning(-0.1)
             Spacer()
-            CircleIconButton(systemImage: "calendar", label: "Open the main Calendar app") {
-                model.openCalendarApp()
+            CircleIconButton(systemImage: "macwindow", label: "Open in full window") {
+                openFullWindow(on: model.selectedDay)
             }
-            StatusIcon(state: statusState)
+            StatusIcon(state: model.statusKind)
         }
-    }
-
-    private var statusState: StatusIcon.Kind {
-        guard model.access == .granted else { return .problem("No access to calendars") }
-        guard let engine = model.engine else { return .setUp }
-        if engine.isPaused { return .paused }
-        if engine.isPassing { return .updating }
-        if let error = engine.lastError { return .problem(error) }
-        if let count = engine.heldBackDeletes {
-            return .problem("Held back \(count) deletions. That many at once looks like a mistake.")
-        }
-        return .upToDate(lastCheckedText)
-    }
-
-    private var lastCheckedText: String {
-        guard let last = model.engine?.lastPassAt else { return "Not checked yet" }
-        return "Last checked at " + last.formatted(date: .omitted, time: .shortened)
     }
 
     // MARK: Notices
@@ -218,7 +233,7 @@ struct MenuContent: View {
     private var summary: some View {
         let items = model.dayItems
         let blocked = items.filter { $0.kind == .personal(.blocked) }.count
-        let pending = items.filter { $0.kind == .personal(.pending) }.count
+        let pending = items.filter { $0.waitsForBlock() }.count
         let meetings = items.filter { $0.kind == .work && !$0.isAllDay }.count
         var parts: [String] = []
         if blocked > 0 { parts.append(Self.count(blocked, "plan", "plans") + " blocked at work") }
@@ -264,7 +279,13 @@ struct MenuContent: View {
 
     private var activity: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("Recent activity").font(.caption).foregroundStyle(.secondary)
+            HStack {
+                Text("Recent activity")
+                Spacer()
+                Text(model.launchNote)
+            }
+            .font(.caption)
+            .foregroundStyle(.secondary)
             ScrollView {
                 VStack(alignment: .leading, spacing: 4) {
                     ForEach(Array((model.engine?.log ?? []).suffix(30).reversed())) { entry in

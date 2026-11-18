@@ -2,22 +2,22 @@ import SwiftUI
 
 @main
 struct HoldsApp: App {
-    @State private var model = AppModel()
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
 
     var body: some Scene {
         MenuBarExtra {
-            MenuContent(model: model)
+            MenuContent(model: delegate.model)
         } label: {
-            if let symbol = model.menuBarAlertSymbol {
+            if let symbol = delegate.model.menuBarAlertSymbol {
                 Image(systemName: symbol)
             } else {
-                Image(nsImage: MenuBarDateIcon.image(day: model.todayNumber))
+                Image(nsImage: MenuBarDateIcon.image(day: delegate.model.todayNumber))
             }
         }
         .menuBarExtraStyle(.window)
 
         Settings {
-            SettingsView(model: model)
+            SettingsView(model: delegate.model)
         }
     }
 }

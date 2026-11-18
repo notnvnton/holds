@@ -36,6 +36,13 @@ final class DayModelTests: XCTestCase {
         XCTAssertEqual(items.first?.kind, .personal(.notBlocked))
     }
 
+    func testWorkMeetingKeepsItsCalendarID() {
+        let items = day([], [meeting("m1", "Weekly sync", "2026-11-19 10:30", "2026-11-19 11:00")])
+
+        // Lets the big window open the meeting in Apple Calendar.
+        XCTAssertEqual(items.first?.eventID, "m1")
+    }
+
     func testWorkMeetingsShareTheListInTimeOrder() {
         let items = day(
             [personal("Dentist", "2026-11-19 15:00", "2026-11-19 16:00")],

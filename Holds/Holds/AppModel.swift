@@ -25,24 +25,53 @@ struct PendingMove: Equatable {
     let deadline: Date
 }
 
-/// A repeating plan is being moved or deleted: ask how far the change goes.
+/// A new name and time for an existing plan.
+struct EditChange: Equatable {
+    let title: String
+    let start: Date
+    let end: Date
+}
+
+/// A repeating plan is being moved, edited or deleted: ask how far it goes.
 struct SeriesQuestion: Equatable {
     let title: String
     let info: MoveInfo
-    /// nil means the plan is being deleted.
+    /// nil means the plan is being deleted (unless `edit` is set).
     let newStart: Date?
+    var edit: EditChange? = nil
 }
 
-/// A new plan being named in the day view, not yet written anywhere.
+/// A plan being created or edited in the day view, not yet written anywhere.
 struct DraftPlan: Equatable {
-    let start: Date
-    let end: Date
+    var start: Date
+    var end: Date
     let calendarID: String
     let calendarTitle: String
+    var title: String = ""
+    /// Set when an existing plan is being edited.
+    var editing: MoveInfo? = nil
 }
 
 enum AccessState {
     case unknown, granted, denied
+}
+
+/// How many days the big window shows at once.
+enum WindowSpan: String, CaseIterable, Identifiable {
+    case day = "Day"
+    case threeDays = "3 Days"
+    case week = "Week"
+
+    var id: String { rawValue }
+
+    /// Days moved by ‹ › and by a swipe.
+    var step: Int {
+        switch self {
+        case .day: return 1
+        case .threeDays: return 3
+        case .week: return 7
+        }
+    }
 }
 
 /// Holds the user's choices, keeps them in UserDefaults and runs one
@@ -64,6 +93,11 @@ final class AppModel {
     private(set) var blockTitle: String
     private(set) var timerMinutes: Int
     private(set) var isPaused = false
+    /// Keep the Dock icon, with today's date, even when the big window is closed.
+    private(set) var keepInDock = false
+    /// "05" instead of "5" on the Dock icon. Read straight from UserDefaults
+    /// by the icon and the quit popup, under the same key.
+    private(set) var dayLeadingZero = false
     private(set) var launchAtLogin = false
     private(set) var setupMessage: String?
     private(set) var engine: SyncEngine?
@@ -80,6 +114,25 @@ final class AppModel {
     private(set) var moveMessage: String?
     private(set) var draft: DraftPlan?
 
+    /// The big window keeps its own day and span, apart from the menu bar,
+    /// which always opens on today.
+    private(set) var windowAnchor = Calendar.current.startOfDay(for: Date())
+    private(set) var windowSpan: WindowSpan = .week
+    private(set) var windowItems: [Date: [DayItem]] = [:]
+    private(set) var windowError: String?
+    private(set) var isWindowOpen = false
+    /// The small month in the Day view's side panel, and its days with plans.
+    private(set) var panelMonth = Calendar.current.dateInterval(of: .month, for: Date())?.start ?? Date()
+    private(set) var monthMarks: Set<Date> = []
+    /// Set by the menu bar window while it is on screen.
+    var isMenuOpen = false
+
+    /// Quitting stops the sync, so it is confirmed first.
+    private(set) var isAskingToQuit = false
+    private(set) var quitConfirmed = false
+    /// How this run started, shown in Activity to check login detection.
+    var launchNote = ""
+
     @ObservationIgnored private let bridge = CalendarBridge()
     @ObservationIgnored private let defaults = UserDefaults.standard
     @ObservationIgnored private var calendarObserver: NSObjectProtocol?
@@ -91,6 +144,9 @@ final class AppModel {
         static let target = "targetCalendarID"
         static let title = "blockTitle"
         static let timer = "timerMinutes"
+        static let span = "windowSpan"
+        static let keepInDock = "keepInDock"
+        static let dayLeadingZero = "dayLeadingZero"
     }
 
     init() {
@@ -100,6 +156,9 @@ final class AppModel {
         let savedTimer = defaults.integer(forKey: Keys.timer)
         timerMinutes = Self.timerChoices.contains(savedTimer) ? savedTimer : 5
         launchAtLogin = SMAppService.mainApp.status == .enabled
+        windowSpan = WindowSpan(rawValue: defaults.string(forKey: Keys.span) ?? "") ?? .week
+        keepInDock = defaults.bool(forKey: Keys.keepInDock)
+        dayLeadingZero = defaults.bool(forKey: Keys.dayLeadingZero)
         // Quitting during the countdown means the person still wanted the move.
         terminateObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.willTerminateNotification, object: nil, queue: .main
@@ -114,6 +173,7 @@ final class AppModel {
                 guard let self else { return }
                 let wasToday = Calendar.current.isDate(self.selectedDay, inSameDayAs: Date().addingTimeInterval(-3600))
                 self.todayNumber = Calendar.current.component(.day, from: Date())
+                DockIcon.showToday()
                 if wasToday { self.showDay(Date()) }
             }
         }
@@ -212,6 +272,8 @@ final class AppModel {
     /// Reads the selected day from the calendars. Cheap enough to run on every
     /// calendar change: it covers one day only.
     func reloadDay() {
+        // The big window follows every change the menu bar sees.
+        defer { reloadWindow() }
         guard access == .granted, let targetID, targetCalendar != nil else {
             dayItems = []
             return
@@ -236,11 +298,153 @@ final class AppModel {
         }
     }
 
+    // MARK: Big window
+
+    /// The days on screen in the big window, each at midnight.
+    var windowDays: [Date] {
+        let calendar = Calendar.current
+        let first: Date
+        switch windowSpan {
+        case .day, .threeDays:
+            first = windowAnchor
+        case .week:
+            first = calendar.dateInterval(of: .weekOfYear, for: windowAnchor)?.start ?? windowAnchor
+        }
+        return (0..<windowSpan.step).compactMap { calendar.date(byAdding: .day, value: $0, to: first) }
+    }
+
+    var windowShowsToday: Bool {
+        windowDays.contains { Calendar.current.isDateInToday($0) }
+    }
+
+    func setWindowSpan(_ span: WindowSpan) {
+        guard span != windowSpan else { return }
+        windowSpan = span
+        defaults.set(span.rawValue, forKey: Keys.span)
+        reloadWindow()
+    }
+
+    func shiftWindow(by steps: Int) {
+        if let date = Calendar.current.date(byAdding: .day, value: steps * windowSpan.step, to: windowAnchor) {
+            showWindowDay(date)
+        }
+    }
+
+    func showWindowDay(_ date: Date, span: WindowSpan? = nil) {
+        windowAnchor = Calendar.current.startOfDay(for: date)
+        panelMonth = Calendar.current.dateInterval(of: .month, for: date)?.start ?? panelMonth
+        if let span { setWindowSpan(span) }
+        reloadWindow()
+    }
+
+    /// ‹ › in the side panel's month; the grid stays where it is.
+    func shiftPanelMonth(by months: Int) {
+        guard let month = Calendar.current.date(byAdding: .month, value: months, to: panelMonth) else { return }
+        panelMonth = month
+        reloadMonthMarks()
+    }
+
+    /// Days around the side panel's month that have personal plans.
+    func reloadMonthMarks() {
+        guard isWindowOpen, windowSpan == .day, access == .granted, let targetID, targetCalendar != nil else {
+            monthMarks = []
+            return
+        }
+        let calendar = Calendar.current
+        guard let from = calendar.date(byAdding: .day, value: -7, to: panelMonth),
+              let to = calendar.date(byAdding: .day, value: 45, to: panelMonth),
+              let snapshot = try? bridge.snapshot(sourceIDs: activeSourceIDs, targetID: targetID, from: from, to: to)
+        else { return }
+        monthMarks = Set(snapshot.sources.filter { !$0.hasHoldsMarker }.map { calendar.startOfDay(for: $0.interval.start) })
+    }
+
+    /// Opens the big window, on a given day if one is passed.
+    func openWindow(on day: Date? = nil) {
+        if let day {
+            windowAnchor = Calendar.current.startOfDay(for: day)
+            panelMonth = Calendar.current.dateInterval(of: .month, for: day)?.start ?? panelMonth
+        }
+        CalendarWindowController.shared.show(model: self)
+        // Already open: show the new day.
+        reloadWindow()
+    }
+
+    func windowDidOpen() {
+        isWindowOpen = true
+        reloadWindow()
+    }
+
+    func windowDidClose() {
+        isWindowOpen = false
+    }
+
+    /// Reads all days on screen with one calendar query.
+    func reloadWindow() {
+        guard isWindowOpen else { return }
+        let calendar = Calendar.current
+        let days = windowDays
+        guard access == .granted, let targetID, targetCalendar != nil,
+              let first = days.first, let last = days.last,
+              let end = calendar.date(byAdding: .day, value: 1, to: last)
+        else {
+            windowItems = [:]
+            return
+        }
+        let sources = activeSourceIDs
+        do {
+            let snapshot = try bridge.snapshot(sourceIDs: sources, targetID: targetID, from: first, to: end)
+            let settings = SyncSettings(
+                blockTitle: blockTitle,
+                visibleSourceIDs: Set(sources),
+                windowStart: first,
+                windowEnd: end
+            )
+            var result: [Date: [DayItem]] = [:]
+            for day in days {
+                let next = calendar.date(byAdding: .day, value: 1, to: day) ?? day.addingTimeInterval(86_400)
+                result[day] = DayModel.items(
+                    sources: snapshot.sources, target: snapshot.target, settings: settings, from: day, to: next)
+            }
+            windowItems = result
+            windowError = nil
+            reloadMonthMarks()
+        } catch {
+            windowItems = [:]
+            windowError = "\(error)"
+        }
+    }
+
+    // MARK: Quitting
+
+    /// Asked by the app before it quits. Shows the question where the person
+    /// can see it: the open window or the menu bar window.
+    func askToQuit() {
+        isAskingToQuit = true
+        if !isWindowOpen && !isMenuOpen { openWindow() }
+    }
+
+    func cancelQuit() {
+        isAskingToQuit = false
+    }
+
+    /// The calendar a plan lives in, for the side panel.
+    func calendarTitle(for item: DayItem) -> String? {
+        guard let id = item.move?.calendarID, let info = calendars.first(where: { $0.id == id }) else { return nil }
+        return info.account.isEmpty ? info.title : "\(info.title) · \(info.account)"
+    }
+
+    func confirmQuit() {
+        quitConfirmed = true
+        isAskingToQuit = false
+        NSApp.terminate(nil)
+    }
+
+
     // MARK: Moving plans
 
     /// The plan being moved or deleted, during the question and the countdown.
     var movePreview: (info: MoveInfo, newStart: Date?)? {
-        if let question = seriesQuestion { return (question.info, question.newStart) }
+        if let question = seriesQuestion { return (question.info, question.edit?.start ?? question.newStart) }
         if let move = pendingMove { return (move.info, move.newStart) }
         return nil
     }
@@ -271,6 +475,10 @@ final class AppModel {
         guard let question = seriesQuestion else { return }
         seriesQuestion = nil
         guard let futureEvents else { return }
+        if let change = question.edit {
+            applyEdit(question.info, change, futureEvents: futureEvents)
+            return
+        }
         startCountdown(title: question.title, info: question.info, newStart: question.newStart, futureEvents: futureEvents)
     }
 
@@ -318,6 +526,28 @@ final class AppModel {
         draft = nil
     }
 
+    /// Opens the editor on an existing personal plan.
+    func startEdit(_ item: DayItem) {
+        guard let info = item.move else { return }
+        commitPendingMove()
+        moveMessage = nil
+        let calendarTitle = calendars.first { $0.id == info.calendarID }?.title ?? ""
+        draft = DraftPlan(
+            start: info.occurrenceStart, end: info.occurrenceEnd,
+            calendarID: info.calendarID, calendarTitle: calendarTitle,
+            title: item.title, editing: info)
+    }
+
+    private func applyEdit(_ info: MoveInfo, _ change: EditChange, futureEvents: Bool) {
+        do {
+            try bridge.updateEvent(info, title: change.title, start: change.start, end: change.end, futureEvents: futureEvents)
+            moveMessage = nil
+        } catch {
+            moveMessage = "\(error)"
+        }
+        reloadDay()
+    }
+
     /// Changes the new plan's start and end, kept inside its day and at least
     /// 15 minutes long. Invalid combinations are ignored.
     func updateDraft(start: Date, end: Date) {
@@ -325,7 +555,10 @@ final class AppModel {
         let dayStart = Calendar.current.startOfDay(for: draft.start)
         let dayEnd = dayStart.addingTimeInterval(24 * 3600)
         guard start >= dayStart, end <= dayEnd, end.timeIntervalSince(start) >= 15 * 60 else { return }
-        self.draft = DraftPlan(start: start, end: end, calendarID: draft.calendarID, calendarTitle: draft.calendarTitle)
+        var changed = draft
+        changed.start = start
+        changed.end = end
+        self.draft = changed
     }
 
     /// Moves the new plan to a new start, keeping its length.
@@ -338,13 +571,22 @@ final class AppModel {
         updateDraft(start: clamped, end: clamped.addingTimeInterval(duration))
     }
 
-    /// Writes the new plan right away: typing a name and pressing Return is
-    /// the confirmation. An empty name saves nothing.
+    /// Writes right away: pressing Save or Return is the confirmation. An
+    /// empty name saves nothing. A repeating plan asks how far the edit goes.
     func saveDraft(title: String) {
         guard let draft else { return }
         self.draft = nil
         let name = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else { return }
+        if let info = draft.editing {
+            let change = EditChange(title: name, start: draft.start, end: draft.end)
+            if info.isRecurring {
+                seriesQuestion = SeriesQuestion(title: name, info: info, newStart: nil, edit: change)
+            } else {
+                applyEdit(info, change, futureEvents: false)
+            }
+            return
+        }
         do {
             try bridge.createEvent(title: name, start: draft.start, end: draft.end, calendarID: draft.calendarID)
             moveMessage = nil
@@ -370,7 +612,8 @@ final class AppModel {
 
     /// Opens Calendar on the event when it can, otherwise just opens Calendar.
     func openInCalendar(_ item: DayItem) {
-        if let id = item.move?.eventID,
+        // Work meetings carry "id|start"; Calendar wants the id alone.
+        if let id = item.eventID?.split(separator: "|").first.map(String.init),
            let encoded = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed),
            let url = URL(string: "ical://ekevent/\(encoded)?method=show&options=more"),
            NSWorkspace.shared.open(url) {
@@ -421,6 +664,29 @@ final class AppModel {
     func setPaused(_ paused: Bool) {
         isPaused = paused
         engine?.setPaused(paused)
+    }
+
+    func setKeepInDock(_ on: Bool) {
+        keepInDock = on
+        defaults.set(on, forKey: Keys.keepInDock)
+        applyDockPolicy()
+    }
+
+    func setDayLeadingZero(_ on: Bool) {
+        dayLeadingZero = on
+        defaults.set(on, forKey: Keys.dayLeadingZero)
+        if keepInDock || isWindowOpen { DockIcon.showToday() }
+    }
+
+    /// A Dock icon while the big window is open, or always if the person
+    /// keeps Holds in the Dock. Otherwise Holds lives in the menu bar only.
+    func applyDockPolicy() {
+        if keepInDock || isWindowOpen {
+            NSApp.setActivationPolicy(.regular)
+            DockIcon.showToday()
+        } else {
+            NSApp.setActivationPolicy(.accessory)
+        }
     }
 
     func setLaunchAtLogin(_ on: Bool) {

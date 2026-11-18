@@ -16,7 +16,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if !launchedAtLogin { launchedAtLogin = Self.isLoginLaunch() }
         let time = Date().formatted(date: .omitted, time: .shortened)
         model.launchNote = launchedAtLogin ? "Started at login, \(time)" : "Started by you, \(time)"
-        if !launchedAtLogin { model.openWindow() }
+        if launchedAtLogin {
+            model.applyDockPolicy()
+        } else {
+            model.openWindow()
+        }
     }
 
     /// A click on the Dock icon while Holds is already running.

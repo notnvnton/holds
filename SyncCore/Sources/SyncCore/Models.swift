@@ -39,13 +39,19 @@ public struct MoveInfo: Equatable, Sendable {
     public let occurrenceStart: Date
     public let occurrenceEnd: Date
     public let isRecurring: Bool
+    /// One occurrence of a series that was changed on its own, for example
+    /// moved to another day. The system then no longer reports it as
+    /// repeating, but it still belongs to the series (EKEvent.isDetached).
+    public let isDetached: Bool
 
-    public init(eventID: String, calendarID: String, occurrenceStart: Date, occurrenceEnd: Date, isRecurring: Bool) {
+    public init(eventID: String, calendarID: String, occurrenceStart: Date, occurrenceEnd: Date, isRecurring: Bool,
+                isDetached: Bool = false) {
         self.eventID = eventID
         self.calendarID = calendarID
         self.occurrenceStart = occurrenceStart
         self.occurrenceEnd = occurrenceEnd
         self.isRecurring = isRecurring
+        self.isDetached = isDetached
     }
 }
 

@@ -1,3 +1,5 @@
+import AppKit
+import HoldsUI
 import SwiftUI
 import SyncCore
 
@@ -151,9 +153,12 @@ struct HoldsButtonStyle: ButtonStyle {
     var fill = true
     /// 22 pt high for toolbars, 26 pt for dialogs.
     var compact = false
+    /// Muted red, for an action that cannot be taken back.
+    var destructive = false
 
     func makeBody(configuration: Configuration) -> some View {
-        HoldsButtonBody(configuration: configuration, prominent: prominent, fill: fill, compact: compact)
+        HoldsButtonBody(configuration: configuration, prominent: prominent, fill: fill, compact: compact,
+                        destructive: destructive)
     }
 }
 
@@ -162,12 +167,18 @@ private struct HoldsButtonBody: View {
     let prominent: Bool
     let fill: Bool
     let compact: Bool
+    let destructive: Bool
     @Environment(\.colorScheme) private var scheme
     @Environment(\.isEnabled) private var isEnabled
 
     var body: some View {
         let dark = scheme == .dark
-        let colors: [Color] = prominent
+        let strong = prominent || destructive
+        let colors: [Color] = destructive
+            ? (dark
+                ? [HoldsPalette.rgb(196, 98, 90), HoldsPalette.rgb(164, 74, 68)]
+                : [HoldsPalette.rgb(216, 112, 102), HoldsPalette.rgb(192, 88, 80)])
+            : prominent
             ? (dark
                 ? [HoldsPalette.rgb(104, 148, 138), HoldsPalette.rgb(80, 122, 113)]
                 : [HoldsPalette.rgb(116, 164, 152), HoldsPalette.rgb(92, 140, 129)])
@@ -178,8 +189,8 @@ private struct HoldsButtonBody: View {
         let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
 
         configuration.label
-            .font(.system(size: compact ? 12 : 12.5, weight: prominent ? .semibold : .regular))
-            .foregroundStyle(prominent ? Color.white.opacity(0.96) : Color.primary)
+            .font(.system(size: compact ? 12 : 12.5, weight: strong ? .semibold : .regular))
+            .foregroundStyle(strong ? Color.white.opacity(0.96) : Color.primary)
             .lineLimit(1)
             .padding(.horizontal, fill ? 0 : 9)
             .frame(maxWidth: fill ? .infinity : nil, minHeight: compact ? 22 : 26)
@@ -187,7 +198,7 @@ private struct HoldsButtonBody: View {
             // Light catching the top edge makes the button read as raised.
             .overlay(
                 shape
-                    .stroke(Color.white.opacity(prominent ? 0.28 : (dark ? 0.20 : 0.9)), lineWidth: 0.5)
+                    .stroke(Color.white.opacity(strong ? 0.28 : (dark ? 0.20 : 0.9)), lineWidth: 0.5)
                     .mask(LinearGradient(colors: [.white, .clear], startPoint: .top, endPoint: .center))
             )
             .overlay(shape.stroke(Color.black.opacity(dark ? 0.45 : 0.14), lineWidth: 0.5))
@@ -237,7 +248,7 @@ struct DraftBlock: View {
     var body: some View {
         let tint = HoldsPalette.hold(scheme)
         Text(draft.title.isEmpty ? "New plan" : draft.title)
-            .font(.system(size: 11, weight: .semibold))
+            .font(.system(size: height < 15 ? 8.5 : 11, weight: .semibold))
             .foregroundStyle(tint.title.opacity(draft.title.isEmpty ? 0.6 : 1))
             .lineLimit(1)
             .padding(.leading, 10)
@@ -324,5 +335,75 @@ struct DraftCard: View {
         )
         .shadow(color: .black.opacity(scheme == .dark ? 0.4 : 0.18), radius: 10, y: 4)
         .onAppear { focused = true }
+    }
+}
+
+/// Asked before quitting, because quitting stops the sync. Laid out like a
+/// macOS alert: icon, title, text, two equal buttons. Return or Esc cancel;
+/// the red Quit needs a click, so a stray Return never stops the sync.
+struct QuitCard: View {
+    let onQuit: () -> Void
+    let onCancel: () -> Void
+    @Environment(\.colorScheme) private var scheme
+    @AppStorage("dayLeadingZero") private var leadingZero = false
+
+    var body: some View {
+        VStack(spacing: 0) {
+            // The same icon with today's date as in the Dock, as macOS alerts
+            // show the app's own icon.
+            DockDateIcon(date: Date(), dark: scheme == .dark, leadingZero: leadingZero)
+                .frame(width: 60, height: 60)
+                .padding(.bottom, 8)
+            .accessibilityHidden(true)
+
+            Text("Quit Holds?")
+                .font(.system(size: 13, weight: .bold))
+                .padding(.bottom, 6)
+            Text("Holds will stop blocking your work calendar until you open it again. Existing blocks stay in place.")
+                .font(.system(size: 11.5))
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .lineSpacing(2)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.bottom, 16)
+
+            HStack(spacing: 8) {
+                Button("Cancel", action: onCancel)
+                    .buttonStyle(HoldsButtonStyle())
+                    .keyboardShortcut(.defaultAction)
+                Button("Quit", action: onQuit)
+                    .buttonStyle(HoldsButtonStyle(destructive: true))
+            }
+            // Esc cancels too.
+            Button("", action: onCancel)
+                .keyboardShortcut(.cancelAction)
+                .frame(width: 0, height: 0)
+                .opacity(0)
+                .accessibilityHidden(true)
+        }
+        .padding(.horizontal, 18)
+        .padding(.top, 20)
+        .padding(.bottom, 16)
+        .frame(width: 260)
+        .background(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(LinearGradient(
+                    colors: scheme == .dark
+                        ? [HoldsPalette.rgb(56, 57, 62), HoldsPalette.rgb(44, 45, 49)]
+                        : [HoldsPalette.rgb(252, 252, 253), HoldsPalette.rgb(243, 243, 246)],
+                    startPoint: .top, endPoint: .bottom))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .stroke(Color.white.opacity(scheme == .dark ? 0.14 : 0.9), lineWidth: 0.5)
+                .mask(LinearGradient(colors: [.white, .clear], startPoint: .top, endPoint: .center))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .stroke(Color.black.opacity(scheme == .dark ? 0.5 : 0.12), lineWidth: 0.5)
+        )
+        .shadow(color: .black.opacity(scheme == .dark ? 0.45 : 0.22), radius: 20, y: 8)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Quit Holds?")
     }
 }

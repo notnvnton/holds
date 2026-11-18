@@ -7,11 +7,15 @@ let package = Package(
     products: [
         .library(name: "SyncCore", targets: ["SyncCore"]),
         .library(name: "CalendarBridge", targets: ["CalendarBridge"]),
+        // Shared SwiftUI pieces: day grid geometry, colors, event views. No AppKit,
+        // so the same code can serve the Mac window and later iPhone and iPad.
+        .library(name: "HoldsUI", targets: ["HoldsUI"]),
         .executable(name: "holds-cli", targets: ["holds-cli"]),
     ],
     targets: [
         .target(name: "SyncCore"),
         .target(name: "CalendarBridge", dependencies: ["SyncCore"]),
+        .target(name: "HoldsUI", dependencies: ["SyncCore"]),
         .executableTarget(
             name: "holds-cli",
             dependencies: ["SyncCore", "CalendarBridge"],
@@ -27,5 +31,6 @@ let package = Package(
             ]
         ),
         .testTarget(name: "SyncCoreTests", dependencies: ["SyncCore"]),
+        .testTarget(name: "HoldsUITests", dependencies: ["HoldsUI", "SyncCore"]),
     ]
 )

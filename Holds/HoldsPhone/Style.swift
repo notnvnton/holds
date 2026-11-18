@@ -1,0 +1,279 @@
+import HoldsUI
+import SwiftUI
+import SyncCore
+
+/// The iPhone look: frosted, matte surfaces over a dark background with soft
+/// colour in it, as the Mac window blurs the wallpaper behind it.
+/// One spacing scale for every screen.
+enum Space {
+    /// Between the blocks of a screen, and from the last block to the button.
+    static let section: CGFloat = 32
+    /// From a label to its card, and from a card to the note under it.
+    static let label: CGFloat = 12
+    /// From the edge of a card to its text.
+    static let card: CGFloat = 20
+    /// Screen margin on the left and right.
+    static let screen: CGFloat = 22
+}
+
+enum Tone {
+    static let base = HoldsPalette.rgb(22, 23, 27)
+    /// The background colour at the bottom of the screen, under the button.
+    static let bottom = HoldsPalette.rgb(20, 21, 24)
+    static let sage = HoldsPalette.rgb(125, 189, 175)
+    static let link = HoldsPalette.rgb(143, 211, 196)
+    static let onSage = HoldsPalette.rgb(232, 245, 241)
+    static let ok = HoldsPalette.rgb(111, 191, 142)
+    static let toggle = HoldsPalette.rgb(104, 156, 144)
+}
+
+/// The background from the approved mockup: a dark gradient with a faint
+/// sage tint at the top left and a faint lavender tint at the bottom right.
+struct HoldsBackground: View {
+    var body: some View {
+        ZStack {
+            LinearGradient(colors: [HoldsPalette.rgb(29, 30, 34), HoldsPalette.rgb(19, 20, 23)],
+                           startPoint: .top, endPoint: .bottom)
+            RadialGradient(colors: [HoldsPalette.rgb(111, 168, 153, 0.14), .clear],
+                           center: UnitPoint(x: 0.15, y: 0), startRadius: 0, endRadius: 460)
+            RadialGradient(colors: [HoldsPalette.rgb(132, 150, 204, 0.10), .clear],
+                           center: UnitPoint(x: 1, y: 1), startRadius: 0, endRadius: 420)
+        }
+        .ignoresSafeArea()
+    }
+}
+
+/// A frosted card: system blur, a faint light sheen from the top, a hairline
+/// edge that fades downwards, and a soft shadow.
+struct GlassFill: View {
+    var radius: CGFloat = 24
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        shape
+            .fill(.ultraThinMaterial)
+            .overlay(shape.fill(LinearGradient(colors: [Color.white.opacity(0.07), Color.white.opacity(0.015)],
+                                               startPoint: .top, endPoint: .bottom)))
+            .overlay(shape.strokeBorder(LinearGradient(colors: [Color.white.opacity(0.16), Color.white.opacity(0.03)],
+                                                       startPoint: .top, endPoint: .bottom), lineWidth: 0.6))
+            .shadow(color: .black.opacity(radius > 0 ? 0.22 : 0), radius: 18, y: 8)
+    }
+}
+
+extension View {
+    func glassCard(radius: CGFloat = 24) -> some View {
+        background(GlassFill(radius: radius))
+    }
+}
+
+/// The main button in the mockup colours, but opaque, so nothing scrolls
+/// through it. Pressing lightens it and lets it give a little; releasing
+/// springs back softly.
+struct SagePrimaryButtonStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        let pressed = configuration.isPressed
+        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+        configuration.label
+            .font(.system(size: 17, weight: .medium))
+            .foregroundStyle(Tone.onSage)
+            .frame(maxWidth: .infinity, minHeight: 54)
+            .background {
+                shape.fill(LinearGradient(colors: [HoldsPalette.rgb(69, 97, 93), HoldsPalette.rgb(48, 68, 66)],
+                                          startPoint: .top, endPoint: .bottom))
+                    .overlay(shape.fill(Color.white.opacity(pressed ? 0.10 : 0)))
+                    .overlay(shape.strokeBorder(LinearGradient(
+                        colors: [HoldsPalette.rgb(170, 220, 208, pressed ? 0.55 : 0.38), HoldsPalette.rgb(125, 189, 175, 0.08)],
+                        startPoint: .top, endPoint: .bottom), lineWidth: 0.7))
+            }
+            .scaleEffect(pressed ? 0.975 : 1)
+            .saturation(isEnabled ? 1 : 0.3)
+            .opacity(isEnabled ? 1 : 0.55)
+            .animation(pressed ? .easeOut(duration: 0.12) : .spring(response: 0.38, dampingFraction: 0.72), value: pressed)
+            .contentShape(Rectangle())
+    }
+}
+
+/// The app mark: the diagonal stroke from the app icon, sage to lavender,
+/// on a small dark tile.
+struct HoldsMark: View {
+    var size: CGFloat = 40
+
+    var body: some View {
+        let s = size / 1024
+        let stroke = Path { path in
+            path.move(to: CGPoint(x: 323.1 * s, y: 857.4 * s))
+            path.addLine(to: CGPoint(x: 700.9 * s, y: 166.4 * s))
+        }
+        let gradient = LinearGradient(colors: [HoldsPalette.rgb(94, 156, 145), HoldsPalette.rgb(115, 136, 196)],
+                                      startPoint: .bottomLeading, endPoint: .topTrailing)
+        ZStack {
+            RoundedRectangle(cornerRadius: size * 0.225, style: .continuous)
+                .fill(LinearGradient(colors: [HoldsPalette.rgb(36, 37, 42), HoldsPalette.rgb(16, 16, 19)],
+                                     startPoint: .top, endPoint: .bottom))
+                .overlay(RoundedRectangle(cornerRadius: size * 0.225, style: .continuous)
+                    .strokeBorder(Color.white.opacity(0.10), lineWidth: 0.6))
+            stroke
+                .stroke(gradient, style: StrokeStyle(lineWidth: 60 * s, lineCap: .round))
+                .blur(radius: size * 0.08)
+                .opacity(0.7)
+            stroke
+                .stroke(gradient, style: StrokeStyle(lineWidth: 60 * s, lineCap: .round))
+        }
+        .frame(width: size, height: size)
+        .shadow(color: .black.opacity(0.3), radius: 8, y: 4)
+        .accessibilityLabel("Holds")
+    }
+}
+
+/// A row that is ticked or not: a calendar in a list.
+struct CheckRow: View {
+    let title: String
+    let subtitle: String?
+    let isOn: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(.system(size: 17))
+                        .foregroundStyle(.primary)
+                    if let subtitle {
+                        Text(subtitle)
+                            .font(.system(size: 13))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                Spacer(minLength: 8)
+                Image(systemName: "checkmark")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(Tone.sage)
+                    .opacity(isOn ? 1 : 0)
+                    .scaleEffect(isOn ? 1 : 0.6)
+            }
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+            .animation(.spring(response: 0.3, dampingFraction: 0.7), value: isOn)
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(isOn ? .isSelected : [])
+    }
+}
+
+/// A thin line between rows inside a card.
+struct RowDivider: View {
+    var body: some View {
+        Rectangle().fill(Color.white.opacity(0.07)).frame(height: 0.5).padding(.leading, Space.card)
+    }
+}
+
+/// A list of calendars in a frosted card.
+struct CalendarChecklist: View {
+    let calendars: [PhoneCalendar]
+    let isOn: (PhoneCalendar) -> Bool
+    let toggle: (PhoneCalendar) -> Void
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ForEach(Array(calendars.enumerated()), id: \.element.id) { index, calendar in
+                if index > 0 { RowDivider() }
+                CheckRow(title: calendar.title, subtitle: calendar.account, isOn: isOn(calendar)) {
+                    toggle(calendar)
+                }
+                .padding(.horizontal, Space.card)
+                .padding(.vertical, 6)
+            }
+        }
+        .glassCard()
+    }
+}
+
+struct SectionLabel: View {
+    let text: String
+
+    var body: some View {
+        Text(text.uppercased())
+            .font(.system(size: 12, weight: .medium))
+            .tracking(0.4)
+            .foregroundStyle(.secondary)
+            
+    }
+}
+
+/// A small event card for the onboarding pairs: what you see, and what
+/// colleagues see in the work calendar.
+struct PairCard: View {
+    let title: String
+    let detail: String
+    var colleague = false
+    var locked = false
+    /// Smaller text and height, for two cards side by side in half a card.
+    var compact = false
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        let tint = colleague ? HoldsPalette.muted(scheme) : HoldsPalette.hold(scheme)
+        let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+        HStack(spacing: 0) {
+            RoundedRectangle(cornerRadius: 2)
+                .fill(tint.bar)
+                .frame(width: 3.5)
+                .padding(.vertical, 4)
+                .padding(.leading, 4)
+            VStack(alignment: .leading, spacing: 1) {
+                HStack(spacing: 4) {
+                    if locked {
+                        Image(systemName: "lock.fill").font(.system(size: compact ? 9 : 10.5))
+                    }
+                    Text(title)
+                        .font(.system(size: compact ? 12.5 : 14.5, weight: .medium))
+                        .lineLimit(1)
+                }
+                .foregroundStyle(tint.title)
+                Text(detail)
+                    .font(.system(size: compact ? 11 : 12))
+                    .foregroundStyle(tint.detail)
+                    .lineLimit(1)
+            }
+            .padding(.leading, compact ? 6 : 8)
+            .padding(.vertical, 6)
+            Spacer(minLength: 0)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(height: compact ? 44 : 50)
+        .background(LinearGradient(colors: [tint.top, tint.bottom], startPoint: .top, endPoint: .bottom), in: shape)
+        .overlay(shape.strokeBorder(Color.white.opacity(0.06), lineWidth: 0.5))
+    }
+
+    /// "Mon 18:00 to 19:30"
+    static func span(_ interval: Interval) -> String {
+        let day = interval.start.formatted(.dateTime.weekday(.abbreviated))
+        let start = interval.start.formatted(date: .omitted, time: .shortened)
+        let end = interval.end.formatted(date: .omitted, time: .shortened)
+        return "\(day) \(start) to \(end)"
+    }
+}
+
+/// Fades content out under the status bar, so scrolled text never sits
+/// behind the clock.
+/// Places content a little above the middle: of the free height, a third
+/// goes above it and two thirds below.
+extension VerticalAlignment {
+    private enum UpperThird: AlignmentID {
+        static func defaultValue(in context: ViewDimensions) -> CGFloat { context.height / 3 }
+    }
+    static let upperThird = VerticalAlignment(UpperThird.self)
+}
+
+struct TopFade: View {
+    var body: some View {
+        LinearGradient(colors: [Tone.base, Tone.base.opacity(0.85), Tone.base.opacity(0)],
+                       startPoint: .top, endPoint: .bottom)
+            .frame(height: 28)
+            .ignoresSafeArea(edges: .top)
+            .allowsHitTesting(false)
+    }
+}

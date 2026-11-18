@@ -22,7 +22,7 @@ final class CalendarWindowController: NSObject, NSWindowDelegate {
         let window = self.window ?? makeWindow(model: model)
         self.window = window
         if !window.isVisible { model.windowDidOpen() }
-        NSApp.setActivationPolicy(.regular)
+        model.applyDockPolicy()
         window.makeKeyAndOrderFront(nil)
         NSApp.activate()
         // The Dock icon and the menu take a moment after the switch to a
@@ -34,19 +34,20 @@ final class CalendarWindowController: NSObject, NSWindowDelegate {
     }
 
     private func makeWindow(model: AppModel) -> NSWindow {
-        let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 1180, height: 760),
-            styleMask: [.titled, .closable, .miniaturizable, .resizable],
-            backing: .buffered,
-            defer: false
-        )
+        // A hosting controller, not a bare hosting view: only then does the
+        // window take the SwiftUI title, toolbar and side panel and draw them
+        // as system parts, with their material (sceneBridgingOptions, macOS 14+).
+        let controller = NSHostingController(rootView: CalendarWindow(model: model))
+        // The window keeps the size the person gives it; SwiftUI only sets the minimum.
+        controller.sizingOptions = [.minSize]
+        controller.sceneBridgingOptions = .all
+        let window = NSWindow(contentViewController: controller)
+        window.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
+        window.toolbarStyle = .unified
         window.title = "Holds"
         window.isReleasedWhenClosed = false
         window.minSize = NSSize(width: 760, height: 520)
-        let host = NSHostingView(rootView: CalendarWindow(model: model))
-        // The window keeps the size the person gives it; SwiftUI only sets the minimum.
-        host.sizingOptions = [.minSize]
-        window.contentView = host
+        window.setContentSize(NSSize(width: 1180, height: 760))
         window.delegate = self
         window.center()
         // Opens where it was last time.
@@ -55,7 +56,8 @@ final class CalendarWindowController: NSObject, NSWindowDelegate {
     }
 
     func windowWillClose(_ notification: Notification) {
+        // Leaves the Dock unless the person keeps Holds there.
         model?.windowDidClose()
-        NSApp.setActivationPolicy(.accessory)
+        model?.applyDockPolicy()
     }
 }

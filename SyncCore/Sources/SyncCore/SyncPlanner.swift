@@ -22,6 +22,10 @@ public struct SyncPlan: Equatable, Sendable {
     /// second time: duplicates, blocks under a real meeting, and one old block
     /// per new block from the same personal calendar (a moved plan).
     public var immediateDeleteIDs: [String] = []
+    /// The random code from the marker of every block in `deleteIDs`.
+    /// Event ids change after a sync, the code does not, so a deletion that
+    /// must wait for the next pass is remembered by its code.
+    public var deleteNonceByID: [String: String] = [:]
     public var heldBack: HeldBack? = nil
 
     /// Deletions that should wait for a second read to agree.
@@ -95,6 +99,9 @@ public enum SyncPlanner {
             let duplicates = group.dropFirst().map { $0.event.id }
             plan.deleteIDs.append(contentsOf: duplicates)
             plan.immediateDeleteIDs.append(contentsOf: duplicates)
+            for duplicate in group.dropFirst() {
+                plan.deleteNonceByID[duplicate.event.id] = duplicate.marker.nonce
+            }
             keptCount += 1
 
             if desired[interval] != nil {
@@ -104,6 +111,7 @@ public enum SyncPlanner {
                 }
             } else if settings.visibleSourceIDs.contains(keeper.marker.sourceID) {
                 // Only a device that can see the block's source may remove it.
+                plan.deleteNonceByID[keeper.event.id] = keeper.marker.nonce
                 orphans.append((
                     id: keeper.event.id,
                     interval: interval,
@@ -158,11 +166,28 @@ public enum SyncPlanner {
             && Double(unjustified) > settings.massDeleteLimit * Double(keptCount)
         if isMassDelete && !allowMassDelete {
             plan.heldBack = .massDelete(count: orphans.count)
+            for orphan in orphans { plan.deleteNonceByID[orphan.id] = nil }
         } else {
             plan.deleteIDs.append(contentsOf: orphans.map(\.id))
             plan.immediateDeleteIDs.append(contentsOf: justified)
         }
 
+        return plan
+    }
+
+    /// Remove all blocks: every event in the work calendar that carries the
+    /// Holds marker goes, whichever device or personal calendar placed it.
+    /// This is the one place where the "only the device that sees the source
+    /// may delete" rule does not apply, because the person asked for all of
+    /// them. Events without the marker are never part of it.
+    public static func removeAll(target: [TargetEvent]) -> SyncPlan {
+        var plan = SyncPlan()
+        for event in target.sorted(by: { $0.interval < $1.interval || ($0.interval == $1.interval && $0.id < $1.id) }) {
+            guard let marker = Marker(notes: event.notes) else { continue }
+            plan.deleteIDs.append(event.id)
+            plan.immediateDeleteIDs.append(event.id)
+            plan.deleteNonceByID[event.id] = marker.nonce
+        }
         return plan
     }
 

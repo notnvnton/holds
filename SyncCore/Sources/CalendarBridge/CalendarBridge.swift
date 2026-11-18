@@ -37,6 +37,12 @@ public enum MoveError: Error, CustomStringConvertible {
     }
 }
 
+/// Calendar access as the app needs to tell it apart. Only `full` lets Holds
+/// read events; `writeOnly` lets it add events but never see them.
+public enum CalendarAccess: Equatable, Sendable {
+    case notDetermined, full, writeOnly, denied, restricted
+}
+
 public struct ApplyResult {
     public var created = 0
     public var deleted = 0
@@ -57,6 +63,44 @@ public final class CalendarBridge {
 
     public func requestAccess() async -> Bool {
         do { return try await store.requestFullAccessToEvents() } catch { return false }
+    }
+
+    /// Where calendar access stands right now, without asking the person.
+    /// iPhone reads this first and asks only from a button in onboarding.
+    public static var access: CalendarAccess {
+        switch EKEventStore.authorizationStatus(for: .event) {
+        case .notDetermined: return .notDetermined
+        case .fullAccess: return .full
+        case .writeOnly: return .writeOnly
+        case .restricted: return .restricted
+        case .denied: return .denied
+        default: return .denied
+        }
+    }
+
+    /// Shows the system prompt if it has not been answered yet, then reports
+    /// the result. After a refusal iOS shows no prompt again; only Settings
+    /// can change it.
+    public func requestFullAccess() async -> CalendarAccess {
+        _ = try? await store.requestFullAccessToEvents()
+        return Self.access
+    }
+
+    /// Remove all blocks: deletes every event with the Holds marker in the
+    /// target calendar between `from` and `to`, whoever placed it. Returns how
+    /// many were deleted. `countBlocks` gives the number for the question
+    /// shown before.
+    public func removeAllBlocks(targetID: String, from: Date, to: Date) throws -> Int {
+        let snapshot = try snapshot(sourceIDs: [], targetID: targetID, from: from, to: to)
+        let plan = SyncPlanner.removeAll(target: snapshot.target)
+        guard !plan.isEmpty else { return 0 }
+        let result = try apply(plan, snapshot: snapshot, targetID: targetID, blockTitle: "")
+        return result.deleted
+    }
+
+    public func countBlocks(targetID: String, from: Date, to: Date) throws -> Int {
+        let snapshot = try snapshot(sourceIDs: [], targetID: targetID, from: from, to: to)
+        return SyncPlanner.removeAll(target: snapshot.target).deleteIDs.count
     }
 
     /// Asks the system to pull fresh data from the calendar servers.
@@ -99,7 +143,8 @@ public final class CalendarBridge {
                         calendarID: sourceID,
                         occurrenceStart: event.startDate,
                         occurrenceEnd: event.endDate,
-                        isRecurring: event.hasRecurrenceRules
+                        isRecurring: event.hasRecurrenceRules,
+                        isDetached: event.isDetached
                     )
                 }
                 sources.append(SourceEvent(
@@ -216,6 +261,15 @@ public final class CalendarBridge {
         let duration = event.endDate.timeIntervalSince(event.startDate)
         event.startDate = newStart
         event.endDate = newStart.addingTimeInterval(duration)
+        try store.save(event, span: futureEvents ? .futureEvents : .thisEvent, commit: true)
+    }
+
+    /// Renames and retimes one personal event, or this one and every later one.
+    public func updateEvent(_ info: MoveInfo, title: String, start: Date, end: Date, futureEvents: Bool) throws {
+        let event = try occurrence(info)
+        event.title = title
+        event.startDate = start
+        event.endDate = end
         try store.save(event, span: futureEvents ? .futureEvents : .thisEvent, commit: true)
     }
 

@@ -22,13 +22,18 @@ public struct DayItem: Equatable, Sendable {
     public let isAllDay: Bool
     /// Set for personal plans the person may move from the day view.
     public let move: MoveInfo?
+    /// The calendar's own id for the event, to open it in Apple Calendar.
+    /// Set for work meetings; personal plans carry it in `move`.
+    public let eventID: String?
 
-    public init(kind: Kind, title: String, interval: Interval, isAllDay: Bool, move: MoveInfo? = nil) {
+    public init(kind: Kind, title: String, interval: Interval, isAllDay: Bool, move: MoveInfo? = nil,
+                eventID: String? = nil) {
         self.kind = kind
         self.title = title
         self.interval = interval
         self.isAllDay = isAllDay
         self.move = move
+        self.eventID = eventID ?? move?.eventID
     }
 }
 
@@ -71,7 +76,8 @@ public enum DayModel {
             if !event.isAllDay {
                 meetingIntervals.insert(event.interval)
             }
-            rows.append(DayItem(kind: .work, title: event.title, interval: event.interval, isAllDay: event.isAllDay))
+            rows.append(DayItem(kind: .work, title: event.title, interval: event.interval, isAllDay: event.isAllDay,
+                                eventID: event.id))
         }
 
         for event in personal {

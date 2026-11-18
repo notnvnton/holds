@@ -10,9 +10,14 @@ public struct MiniMonth: View {
     let calendar: Calendar
     let onPick: (Date) -> Void
     let onShift: (Int) -> Void
+    /// Diameter of a day's circle: 22 on the Mac, larger for a finger.
+    /// The row height and the number follow it.
+    let cellSize: CGFloat
 
     public init(month: Date, selected: Date, marked: Set<Date>, calendar: Calendar = .current,
+                cellSize: CGFloat = 22,
                 onPick: @escaping (Date) -> Void, onShift: @escaping (Int) -> Void) {
+        self.cellSize = cellSize
         self.month = month
         self.selected = selected
         self.marked = marked
@@ -40,7 +45,7 @@ public struct MiniMonth: View {
             .font(.system(size: 11, weight: .semibold))
             .foregroundStyle(.secondary)
 
-            Grid(horizontalSpacing: 0, verticalSpacing: 2) {
+            Grid(horizontalSpacing: 0, verticalSpacing: 3) {
                 GridRow {
                     ForEach(Array(weekdaySymbols.enumerated()), id: \.offset) { _, symbol in
                         Text(symbol)
@@ -60,7 +65,8 @@ public struct MiniMonth: View {
                                 isToday: calendar.isDateInToday(day),
                                 isSelected: calendar.isDate(day, inSameDayAs: selected),
                                 isMarked: marked.contains(day),
-                                number: calendar.component(.day, from: day)
+                                number: calendar.component(.day, from: day),
+                                size: cellSize
                             ) { onPick(day) }
                         }
                     }
@@ -93,34 +99,39 @@ private struct DayCell: View {
     let isSelected: Bool
     let isMarked: Bool
     let number: Int
+    let size: CGFloat
     let onPick: () -> Void
     @State private var hovering = false
 
     var body: some View {
         Button(action: onPick) {
-            Text("\(number)")
-                .font(.system(size: 11, weight: inMonth ? .semibold : .regular))
-                .monospacedDigit()
-                .foregroundStyle(isToday ? Color.white : (inMonth ? Color.primary : Color.secondary.opacity(0.6)))
-                .frame(width: 24, height: 24)
-                .background {
-                    if isToday {
-                        Circle().fill(LinearGradient(
-                            colors: [HoldsPalette.rgb(111, 168, 153), HoldsPalette.rgb(84, 138, 125)],
-                            startPoint: .top, endPoint: .bottom))
-                    } else if isSelected {
-                        Circle().stroke(HoldsPalette.rgb(111, 168, 153), lineWidth: 1.5)
-                    } else if hovering {
-                        Circle().fill(Color.primary.opacity(0.07))
+            // The circle and the dot each have their own space inside the
+            // cell, so a selected day never covers its neighbours.
+            VStack(spacing: 2) {
+                Text("\(number)")
+                    .font(.system(size: size / 2, weight: inMonth ? .semibold : .regular))
+                    .monospacedDigit()
+                    .foregroundStyle(isToday ? Color.white : (inMonth ? Color.primary : Color.secondary.opacity(0.6)))
+                    .frame(width: size, height: size)
+                    .background {
+                        if isToday {
+                            Circle().fill(LinearGradient(
+                                colors: [HoldsPalette.rgb(111, 168, 153), HoldsPalette.rgb(84, 138, 125)],
+                                startPoint: .top, endPoint: .bottom))
+                        } else if isSelected {
+                            Circle().strokeBorder(HoldsPalette.rgb(111, 168, 153), lineWidth: 1.5)
+                        } else if hovering {
+                            Circle().fill(Color.primary.opacity(0.07))
+                        }
                     }
-                }
-                .overlay(alignment: .bottom) {
-                    if isMarked && !isToday && inMonth {
-                        Circle().fill(HoldsPalette.rgb(125, 176, 164)).frame(width: 4, height: 4).offset(y: 1)
-                    }
-                }
-                .frame(maxWidth: .infinity)
-                .contentShape(Rectangle())
+                Circle()
+                    .fill(HoldsPalette.rgb(125, 176, 164))
+                    .frame(width: 4, height: 4)
+                    .opacity(isMarked && inMonth ? 1 : 0)
+            }
+            .frame(maxWidth: .infinity)
+            .frame(height: size + 8)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }

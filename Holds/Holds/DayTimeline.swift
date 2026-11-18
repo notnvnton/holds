@@ -1,15 +1,32 @@
 import AppKit
+import HoldsUI
 import SwiftUI
 import SyncCore
 
-/// A one-day grid like a calendar's day view. Each personal plan appears once,
-/// with its block shown as a status rather than as a second event.
+/// A grid of one or more days, like a calendar's day or week view. Each
+/// personal plan appears once, with its block shown as a status rather than as
+/// a second event. The menu bar shows one day; the big window shows 1, 3 or 7.
 struct DayTimeline: View {
     let model: AppModel
+    /// Each at midnight, left to right.
+    let days: [Date]
+    let items: [Date: [DayItem]]
+    /// The height of the visible part. nil fills the space it is given.
+    var viewportHeight: CGFloat? = 340
+    /// The menu bar lists all-day events above the grid; the big window shows
+    /// them in its own header row.
+    var showsAllDay = true
+    /// Set in the menu bar: "Open in full window" for the day under the pointer
+    /// or the event. Without it the menus offer Apple Calendar instead.
+    var openInWindow: ((Date) -> Void)? = nil
+    /// Told about the event selected in the grid, for the Day side panel.
+    var onSelect: ((DayItem?) -> Void)? = nil
+
     @Environment(\.colorScheme) private var scheme
     @State private var drag: DragState?
     /// Where the pointer was last seen over the grid, for "New plan at …".
-    @State private var hoverY: CGFloat?
+    @State private var hoverPoint: CGPoint?
+    @State private var gridWidth: CGFloat = 0
     /// The new plan as it was when a drag on it began.
     @State private var draftOrigin: DraftPlan?
     /// The event last clicked or right-clicked, drawn a little darker.
@@ -17,15 +34,15 @@ struct DayTimeline: View {
     @State private var hoveredKey: String?
     @State private var rightClickMonitor: Any?
     @State private var lastClick: LastClick?
+    /// Hidden for a moment on open until scrolled to the right hour, so the
+    /// grid never visibly travels down from midnight.
+    @State private var positioned = false
 
     private struct LastClick {
         let target: String
         let time: Date
         let location: CGPoint
     }
-    /// Hidden for a moment on open until scrolled to the right hour, so the
-    /// grid never visibly travels down from midnight.
-    @State private var positioned = false
 
     private enum DraftEdge { case top, bottom, whole }
 
@@ -34,13 +51,17 @@ struct DayTimeline: View {
         let minutes: Int
     }
 
-    private let hourHeight: CGFloat = 36
-    private let labelWidth: CGFloat = 38
-    private let gap: CGFloat = 4
+    /// Grid geometry, shared with iPhone and iPad later.
+    private let metrics = GridMetrics()
+    private var hourHeight: CGFloat { metrics.hourHeight }
+    private var labelWidth: CGFloat { metrics.labelWidth }
+    private var gap: CGFloat { metrics.gap }
+
+    private func items(on day: Date) -> [DayItem] { items[day] ?? [] }
+    private var allItems: [DayItem] { days.flatMap { items(on: $0) } }
 
     var body: some View {
-        let allDay = model.dayItems.filter(\.isAllDay)
-        let placed = DayLayout.place(model.dayItems)
+        let allDay = showsAllDay ? allItems.filter(\.isAllDay) : []
 
         VStack(alignment: .leading, spacing: 6) {
             if !allDay.isEmpty {
@@ -58,12 +79,17 @@ struct DayTimeline: View {
                     ZStack(alignment: .topLeading) {
                         hourGrid
                             .contentShape(Rectangle())
+                            .background(
+                                GeometryReader { geometry in
+                                    Color.clear
+                                        .onAppear { gridWidth = geometry.size.width }
+                                        .onChange(of: geometry.size.width) { _, width in gridWidth = width }
+                                }
+                            )
                             .onContinuousHover { phase in
-                                if case .active(let location) = phase { hoverY = location.y }
+                                if case .active(let location) = phase { hoverPoint = location }
                             }
                             .contextMenu { emptySlotMenu }
-                            // Cleared the moment the button goes down, with a short fade,
-                            // instead of after the wait for a possible double click.
                             // One press handler for both: the selection clears the moment
                             // the button goes down, and a second click soon after on the
                             // same spot starts a new plan there.
@@ -76,54 +102,32 @@ struct DayTimeline: View {
                                     }
                                     .onEnded { value in
                                         guard isDoubleClick(on: "grid", at: value.location) else { return }
-                                        hoverY = value.location.y
-                                        model.startDraft(at: hoveredStart)
+                                        hoverPoint = value.location
+                                        fade { model.startDraft(at: hoveredStart) }
                                     }
                             )
                         GeometryReader { geometry in
-                            let width = geometry.size.width - labelWidth - gap
-                            ForEach(placed) { entry in
-                                eventView(entry, width: width)
+                            let columnWidth = dayWidth(total: geometry.size.width)
+                            ForEach(Array(days.enumerated()), id: \.offset) { index, day in
+                                ForEach(DayLayout.place(items(on: day))) { entry in
+                                    eventView(entry, day: day, index: index, width: columnWidth)
+                                }
+                                moveOverlay(day: day, index: index, width: columnWidth)
+                                if Calendar.current.isDateInToday(day) {
+                                    let x = labelWidth + gap + CGFloat(index) * columnWidth
+                                    NowLine(dayStart: day, hourHeight: hourHeight, leading: 0)
+                                        .frame(width: columnWidth + 4, alignment: .leading)
+                                        .offset(x: x - 4)
+                                        .allowsHitTesting(false)
+                                }
                             }
-                            moveOverlay(width: width)
-                            if let draft = model.draft,
-                               Calendar.current.isDate(draft.start, inSameDayAs: model.selectedDay) {
-                                let box = rect(for: Interval(start: draft.start, end: draft.end), width: width)
-                                DraftBlock(draft: draft, height: box.height)
-                                    .frame(width: box.width, height: box.height)
-                                    .gesture(draftGesture(.whole))
-                                    .overlay(alignment: .top) {
-                                        ResizeHandle().offset(y: -3).gesture(draftGesture(.top))
-                                    }
-                                    .overlay(alignment: .bottom) {
-                                        ResizeHandle().offset(y: 3).gesture(draftGesture(.bottom))
-                                    }
-                                    .offset(x: box.minX, y: box.minY)
-                                // The editor sits under the plan, or above it near the end of the day.
-                                let cardHeight: CGFloat = 104
-                                let below = box.maxY + 6 + cardHeight <= hourHeight * 24
-                                DraftCard(
-                                    draft: draft,
-                                    onSave: { model.saveDraft(title: $0) },
-                                    onCancel: { model.cancelDraft() },
-                                    onMove: { model.moveDraft(to: $0) },
-                                    onEnd: { model.updateDraft(start: draft.start, end: $0) }
-                                )
-                                .id(draft.editing.map { "\($0.eventID)\($0.occurrenceStart)" } ?? "new")
-                                .frame(width: box.width)
-                                .offset(x: box.minX, y: below ? box.maxY + 6 : box.minY - 6 - cardHeight)
-                            }
-                            if model.isShowingToday {
-                                NowLine(dayStart: model.selectedDay, hourHeight: hourHeight, leading: labelWidth + gap - 4)
-                            }
+                            draftLayer(total: geometry.size.width, columnWidth: columnWidth)
                         }
                     }
-                    .frame(height: hourHeight * 24)
+                    .frame(height: metrics.dayHeight)
                 }
-                .frame(height: 340)
-                // Opens already scrolled to the right hour, instead of
-                // visibly scrolling down from midnight after it appears.
-                .defaultScrollAnchor(initialAnchor)
+                .frame(height: viewportHeight)
+                .frame(maxHeight: viewportHeight == nil ? .infinity : nil)
                 .background(
                     scheme == .dark ? Color.black.opacity(0.18) : Color.white.opacity(0.55),
                     in: RoundedRectangle(cornerRadius: 8)
@@ -134,7 +138,7 @@ struct DayTimeline: View {
                 )
                 .opacity(positioned ? 1 : 0)
                 .task {
-                    // Let the day's plans load, then jump without animation.
+                    // Let the plans load, then jump without animation.
                     try? await Task.sleep(nanoseconds: 30_000_000)
                     var instant = Transaction()
                     instant.disablesAnimations = true
@@ -143,7 +147,11 @@ struct DayTimeline: View {
                 }
                 .onAppear { startRightClickMonitor() }
                 .onDisappear { stopRightClickMonitor() }
-                .onChange(of: model.selectedDay) { selectedKey = nil }
+                .onChange(of: days) { selectedKey = nil }
+                .onChange(of: selectedKey) { _, key in
+                    guard let onSelect else { return }
+                    onSelect(key.flatMap { key in allItems.first { selectionKey(for: $0) == key } })
+                }
             }
         }
     }
@@ -167,39 +175,95 @@ struct DayTimeline: View {
                 .id(hour)
             }
         }
+        .overlay(alignment: .topLeading) { daySeparators }
     }
 
-    /// Today: an hour before now. Another day: an hour before the first plan, or 08:00.
-    /// The scroll position that puts `firstHour` at the top of the grid.
-    private var initialAnchor: UnitPoint {
-        let scrollable = hourHeight * 24 - 340
-        guard scrollable > 0 else { return .top }
-        let y = min(max(CGFloat(firstHour) * hourHeight / scrollable, 0), 1)
-        return UnitPoint(x: 0, y: y)
+    /// Thin lines between days, and a lighter weekend, in the big window.
+    @ViewBuilder
+    private var daySeparators: some View {
+        if days.count > 1 {
+            GeometryReader { geometry in
+                let width = dayWidth(total: geometry.size.width)
+                ForEach(Array(days.enumerated()), id: \.offset) { index, day in
+                    let x = labelWidth + gap + CGFloat(index) * width
+                    ZStack(alignment: .leading) {
+                        if Calendar.current.isDateInWeekend(day) {
+                            Color.primary.opacity(0.025)
+                        }
+                        Rectangle().fill(Color.primary.opacity(0.07)).frame(width: 0.5)
+                    }
+                    // Leading: a weekday column holds only the 0.5-point line, and a
+                    // centred frame put that line in the middle of the day.
+                    .frame(width: width, height: geometry.size.height, alignment: .leading)
+                    .offset(x: x)
+                }
+            }
+            .allowsHitTesting(false)
+        }
     }
 
+    private func dayWidth(total: CGFloat) -> CGFloat {
+        max((total - labelWidth - gap) / CGFloat(max(days.count, 1)), 20)
+    }
+
+    /// Today: an hour before now. Otherwise an hour before the earliest plan, or 08:00.
     private var firstHour: Int {
         let calendar = Calendar.current
-        if model.isShowingToday {
+        if days.contains(where: { calendar.isDateInToday($0) }) {
             return max(calendar.component(.hour, from: Date()) - 1, 0)
         }
-        if let first = model.dayItems.first(where: { !$0.isAllDay }) {
-            let start = max(first.interval.start, model.selectedDay)
-            return max(calendar.component(.hour, from: start) - 1, 0)
+        let starts = days.compactMap { day in
+            items(on: day).first(where: { !$0.isAllDay }).map { max($0.interval.start, day) }
+        }
+        if let first = starts.map({ calendar.component(.hour, from: $0) }).min() {
+            return max(first - 1, 0)
         }
         return 8
     }
 
-    private func rect(for interval: Interval, column: Int = 0, columns: Int = 1, width: CGFloat) -> CGRect {
-        let dayStart = model.selectedDay
-        let dayLength: TimeInterval = 24 * 3600
-        let start = max(interval.start.timeIntervalSince(dayStart), 0)
-        let end = min(interval.end.timeIntervalSince(dayStart), dayLength)
-        let y = CGFloat(start / 3600) * hourHeight
-        let height = max(CGFloat((end - start) / 3600) * hourHeight - 2, 16)
-        let columnWidth = width / CGFloat(columns)
-        let x = labelWidth + gap + columnWidth * CGFloat(column)
-        return CGRect(x: x, y: y + 1, width: max(columnWidth - 2, 10), height: height)
+    private func rect(for interval: Interval, day: Date, index: Int, column: Int = 0, columns: Int = 1,
+                      width: CGFloat) -> CGRect {
+        metrics.rect(for: interval, dayStart: day, column: column, columns: columns, width: width)
+            .offsetBy(dx: CGFloat(index) * width, dy: 0)
+    }
+
+    // MARK: The new plan
+
+    @ViewBuilder
+    private func draftLayer(total: CGFloat, columnWidth: CGFloat) -> some View {
+        if let draft = model.draft,
+           let index = days.firstIndex(where: { Calendar.current.isDate(draft.start, inSameDayAs: $0) }) {
+            let day = days[index]
+            let box = rect(for: Interval(start: draft.start, end: draft.end), day: day, index: index, width: columnWidth)
+            DraftBlock(draft: draft, height: box.height)
+                .frame(width: box.width, height: box.height)
+                .transition(.opacity)
+                .gesture(draftGesture(.whole))
+                .overlay(alignment: .top) {
+                    ResizeHandle().offset(y: -3).gesture(draftGesture(.top))
+                }
+                .overlay(alignment: .bottom) {
+                    ResizeHandle().offset(y: 3).gesture(draftGesture(.bottom))
+                }
+                .offset(x: box.minX, y: box.minY)
+            // The editor sits under the plan, or above it near the end of the day.
+            // In a narrow week column it is wider than the plan and kept on screen.
+            let cardHeight: CGFloat = 104
+            let cardWidth = max(box.width, min(280, total - labelWidth - gap))
+            let cardX = min(box.minX, total - cardWidth)
+            let below = box.maxY + 6 + cardHeight <= metrics.dayHeight
+            DraftCard(
+                draft: draft,
+                onSave: { title in fade { model.saveDraft(title: title) } },
+                onCancel: { fade { model.cancelDraft() } },
+                onMove: { model.moveDraft(to: $0) },
+                onEnd: { model.updateDraft(start: draft.start, end: $0) }
+            )
+            .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: below ? .top : .bottom)))
+            .id(draft.editing.map { "\($0.eventID)\($0.occurrenceStart)" } ?? "new")
+            .frame(width: cardWidth)
+            .offset(x: cardX, y: below ? box.maxY + 6 : box.minY - 6 - cardHeight)
+        }
     }
 
     // MARK: Moving
@@ -217,9 +281,10 @@ struct DayTimeline: View {
     }
 
     @ViewBuilder
-    private func eventView(_ entry: PlacedItem, width: CGFloat) -> some View {
+    private func eventView(_ entry: PlacedItem, day: Date, index: Int, width: CGFloat) -> some View {
         let item = entry.item
-        let box = rect(for: item.interval, column: entry.column, columns: entry.columns, width: width)
+        let box = rect(for: item.interval, day: day, index: index, column: entry.column, columns: entry.columns,
+                       width: width)
         let selection = selectionKey(for: item)
         EventBox(item: item, height: box.height, appearance: isBeingMoved(item) ? .ghost : .normal,
                  isSelected: selectedKey == selection)
@@ -228,7 +293,7 @@ struct DayTimeline: View {
                 if inside { hoveredKey = selection } else if hoveredKey == selection { hoveredKey = nil }
             }
             .offset(x: box.minX, y: box.minY)
-            .gesture(dragGesture(for: item), including: item.move == nil ? .subviews : .all)
+            .gesture(dragGesture(for: item, day: day), including: item.move == nil ? .subviews : .all)
             // Selected the moment the button goes down, like in Calendar, rather
             // than after the system waits to see whether it is a double click.
             .simultaneousGesture(
@@ -240,31 +305,32 @@ struct DayTimeline: View {
                     }
                     .onEnded { value in
                         guard item.move != nil, isDoubleClick(on: selection, at: value.location) else { return }
-                        model.startEdit(item)
+                        fade { model.startEdit(item) }
                     }
             )
-            .contextMenu { contextMenu(for: item) }
+            .contextMenu { contextMenu(for: item, day: day) }
     }
 
     /// The plan following the pointer, or waiting at its new place.
     @ViewBuilder
-    private func moveOverlay(width: CGFloat) -> some View {
+    private func moveOverlay(day: Date, index: Int, width: CGFloat) -> some View {
+        let dayItems = items(on: day)
         if let drag, drag.minutes != 0,
-           let item = model.dayItems.first(where: { key(for: $0) == drag.key }),
+           let item = dayItems.first(where: { key(for: $0) == drag.key }),
            let info = item.move {
             let interval = moved(info, byMinutes: drag.minutes)
-            let box = rect(for: interval, width: width)
+            let box = rect(for: interval, day: day, index: index, width: width)
             EventBox(item: item, height: box.height, appearance: .lifted)
                 .frame(width: box.width, height: box.height)
                 .offset(x: box.minX, y: box.minY)
                 .allowsHitTesting(false)
             TimeBubble(text: Self.range(interval))
-                .offset(x: box.maxX - 96, y: max(box.minY - 20, 0))
+                .offset(x: max(box.maxX - 96, box.minX), y: max(box.minY - 20, 0))
                 .allowsHitTesting(false)
         } else if let preview = model.movePreview, let newStart = preview.newStart,
-                  let item = model.dayItems.first(where: { $0.move == preview.info }) {
+                  let item = dayItems.first(where: { $0.move == preview.info }) {
             let minutes = Int(newStart.timeIntervalSince(preview.info.occurrenceStart) / 60)
-            let box = rect(for: moved(preview.info, byMinutes: minutes), width: width)
+            let box = rect(for: moved(preview.info, byMinutes: minutes), day: day, index: index, width: width)
             EventBox(item: item, height: box.height, appearance: .moving)
                 .frame(width: box.width, height: box.height)
                 .offset(x: box.minX, y: box.minY)
@@ -277,39 +343,40 @@ struct DayTimeline: View {
         return Interval(start: start, end: start.addingTimeInterval(info.occurrenceEnd.timeIntervalSince(info.occurrenceStart)))
     }
 
-    private func dragGesture(for item: DayItem) -> some Gesture {
+    /// Moves stay inside the plan's own day in this version.
+    private func dragGesture(for item: DayItem, day: Date) -> some Gesture {
         DragGesture(minimumDistance: 4, coordinateSpace: .global)
             .onChanged { value in
                 guard let info = item.move, let key = key(for: item) else { return }
-                let state = DragState(key: key, minutes: snappedMinutes(value.translation.height, info: info))
+                let state = DragState(key: key, minutes: snappedMinutes(value.translation.height, info: info, day: day))
                 if state != drag { drag = state }
             }
             .onEnded { value in
                 defer { drag = nil }
                 guard let info = item.move else { return }
-                let minutes = snappedMinutes(value.translation.height, info: info)
+                let minutes = snappedMinutes(value.translation.height, info: info, day: day)
                 guard minutes != 0 else { return }
                 model.requestMove(item, to: info.occurrenceStart.addingTimeInterval(Double(minutes) * 60))
             }
     }
 
     /// Steps of 15 minutes, kept inside the day on screen.
-    private func snappedMinutes(_ distance: CGFloat, info: MoveInfo) -> Int {
-        let raw = Double(distance / hourHeight) * 60
-        let snapped = Int((raw / 15).rounded()) * 15
-        let dayStart = model.selectedDay
-        let duration = info.occurrenceEnd.timeIntervalSince(info.occurrenceStart)
-        let earliest = Int((dayStart.timeIntervalSince(info.occurrenceStart) / 60).rounded(.up))
-        let latest = Int((dayStart.addingTimeInterval(24 * 3600 - duration).timeIntervalSince(info.occurrenceStart) / 60).rounded(.down))
-        return min(max(snapped, earliest), latest)
+    private func snappedMinutes(_ distance: CGFloat, info: MoveInfo, day: Date) -> Int {
+        metrics.clamp(minutes: metrics.snappedMinutes(forDistance: distance),
+                      start: info.occurrenceStart, end: info.occurrenceEnd, dayStart: day)
     }
 
     @ViewBuilder
-    private func contextMenu(for item: DayItem) -> some View {
+    private func contextMenu(for item: DayItem, day: Date) -> some View {
         if item.move != nil {
-            Button("Edit…") { model.startEdit(item) }
+            Button("Edit…") { fade { model.startEdit(item) } }
         }
-        Button("Open in Calendar") { model.openInCalendar(item) }
+        if let openInWindow {
+            Button("Open in full window") { openInWindow(day) }
+        } else if item.kind == .work {
+            // Holds never changes work meetings; Apple Calendar does.
+            Button("Edit in work calendar") { model.openInCalendar(item) }
+        }
         if let info = item.move {
             Divider()
             Button("Move 15 minutes later") { model.requestMove(item, to: info.occurrenceStart.addingTimeInterval(15 * 60)) }
@@ -338,7 +405,7 @@ struct DayTimeline: View {
             .onChanged { value in
                 if draftOrigin == nil { draftOrigin = model.draft }
                 guard let origin = draftOrigin else { return }
-                let minutes = Int((Double(value.translation.height / hourHeight) * 60 / 15).rounded()) * 15
+                let minutes = metrics.snappedMinutes(forDistance: value.translation.height)
                 let shift = TimeInterval(minutes * 60)
                 switch edge {
                 case .top: model.updateDraft(start: origin.start.addingTimeInterval(shift), end: origin.end)
@@ -365,6 +432,11 @@ struct DayTimeline: View {
         return false
     }
 
+    /// The editor appears and goes away with a short fade, like macOS popovers.
+    private func fade(_ change: () -> Void) {
+        withAnimation(.easeOut(duration: 0.18), change)
+    }
+
     private func selectionKey(for item: DayItem) -> String {
         "\(item.title)|\(item.interval.start.timeIntervalSinceReferenceDate)"
     }
@@ -384,11 +456,16 @@ struct DayTimeline: View {
         rightClickMonitor = nil
     }
 
+    /// The day under the pointer.
+    private var hoveredDay: Date {
+        guard days.count > 1, let x = hoverPoint?.x, gridWidth > 0 else { return days.first ?? model.selectedDay }
+        let index = Int((x - labelWidth - gap) / dayWidth(total: gridWidth))
+        return days[min(max(index, 0), days.count - 1)]
+    }
+
     /// The time under the pointer, rounded down to a quarter hour.
     private var hoveredStart: Date {
-        let minutes = Int(((hoverY ?? hourHeight * 9) / hourHeight) * 60)
-        let snapped = min(max(minutes / 15 * 15, 0), 23 * 60)
-        return model.selectedDay.addingTimeInterval(Double(snapped) * 60)
+        hoveredDay.addingTimeInterval(Double(metrics.minutes(atY: hoverPoint?.y)) * 60)
     }
 
     @ViewBuilder
@@ -396,231 +473,27 @@ struct DayTimeline: View {
         let start = hoveredStart
         let time = start.formatted(date: .omitted, time: .shortened)
         let calendars = model.creatableCalendars
-        Button("New plan at \(time)") { model.startDraft(at: start) }
+        Button("New plan at \(time)") { fade { model.startDraft(at: start) } }
             .disabled(calendars.isEmpty)
         if calendars.count > 1 {
             Menu("New plan in") {
                 ForEach(calendars) { calendar in
-                    Button(calendar.title) { model.startDraft(at: start, calendarID: calendar.id) }
+                    Button(calendar.title) { fade { model.startDraft(at: start, calendarID: calendar.id) } }
                 }
             }
         }
         Divider()
-        Button("Open Calendar") { model.openCalendarApp() }
+        if let openInWindow {
+            Button("Open in full window") { openInWindow(hoveredDay) }
+        } else {
+            Button("Open Calendar") { model.openCalendarApp() }
+        }
     }
 
     static func range(_ interval: Interval) -> String {
         let start = interval.start.formatted(date: .omitted, time: .shortened)
         let end = interval.end.formatted(date: .omitted, time: .shortened)
         return "\(start) to \(end)"
-    }
-}
-
-private struct NowLine: View {
-    let dayStart: Date
-    let hourHeight: CGFloat
-    let leading: CGFloat
-
-    var body: some View {
-        TimelineView(.periodic(from: .now, by: 60)) { context in
-            let y = CGFloat(context.date.timeIntervalSince(dayStart) / 3600) * hourHeight
-            ZStack(alignment: .leading) {
-                Rectangle().fill(HoldsPalette.nowRed).frame(height: 1)
-                Circle().fill(HoldsPalette.nowRed).frame(width: 7, height: 7).offset(x: -3)
-            }
-            .padding(.leading, leading)
-            .offset(y: y - 1)
-        }
-    }
-}
-
-/// Matte macOS-style colors, tuned separately for dark and light appearance.
-enum HoldsPalette {
-    struct Tint {
-        let top: Color
-        let bottom: Color
-        let bar: Color
-        let title: Color
-        let detail: Color
-    }
-
-    static func hold(_ scheme: ColorScheme) -> Tint {
-        scheme == .dark
-            ? Tint(top: rgb(118, 176, 163, 0.40), bottom: rgb(96, 152, 141, 0.24), bar: rgb(125, 189, 175),
-                   title: rgb(214, 237, 232), detail: rgb(214, 237, 232, 0.72))
-            : Tint(top: rgb(104, 160, 148, 0.30), bottom: rgb(104, 160, 148, 0.17), bar: rgb(94, 156, 145),
-                   title: rgb(39, 84, 76), detail: rgb(39, 84, 76, 0.72))
-    }
-
-    static func work(_ scheme: ColorScheme) -> Tint {
-        scheme == .dark
-            ? Tint(top: rgb(132, 150, 204, 0.38), bottom: rgb(112, 130, 186, 0.22), bar: rgb(140, 159, 214),
-                   title: rgb(220, 226, 245), detail: rgb(220, 226, 245, 0.72))
-            : Tint(top: rgb(120, 138, 194, 0.28), bottom: rgb(120, 138, 194, 0.15), bar: rgb(115, 136, 196),
-                   title: rgb(47, 63, 110), detail: rgb(47, 63, 110, 0.72))
-    }
-
-    static func muted(_ scheme: ColorScheme) -> Tint {
-        scheme == .dark
-            ? Tint(top: rgb(150, 150, 158, 0.26), bottom: rgb(150, 150, 158, 0.14), bar: rgb(150, 150, 158),
-                   title: rgb(225, 225, 230), detail: rgb(225, 225, 230, 0.66))
-            : Tint(top: rgb(120, 120, 128, 0.20), bottom: rgb(120, 120, 128, 0.10), bar: rgb(130, 130, 138),
-                   title: rgb(60, 60, 67), detail: rgb(60, 60, 67, 0.66))
-    }
-
-    static let amber = rgb(217, 168, 96)
-    /// A muted red for destructive actions, not the alarm red of errors.
-    static let deleteRed = rgb(214, 104, 96)
-    static let nowRed = rgb(229, 100, 91)
-
-    static func rgb(_ r: Double, _ g: Double, _ b: Double, _ a: Double = 1) -> Color {
-        Color(.sRGB, red: r / 255, green: g / 255, blue: b / 255, opacity: a)
-    }
-}
-
-private struct EventBox: View {
-    enum Appearance { case normal, ghost, lifted, moving }
-
-    let item: DayItem
-    let height: CGFloat
-    var appearance: Appearance = .normal
-    var isSelected = false
-    @Environment(\.colorScheme) private var scheme
-
-    private var tint: HoldsPalette.Tint {
-        switch item.kind {
-        case .work: return HoldsPalette.work(scheme)
-        case .personal(.notBlocked): return HoldsPalette.muted(scheme)
-        case .personal: return HoldsPalette.hold(scheme)
-        }
-    }
-
-    /// Drawn as a dashed outline instead of a filled card.
-    private var isOutline: Bool {
-        switch appearance {
-        case .ghost, .moving: return true
-        case .lifted: return false
-        case .normal: return item.kind == .personal(.pending)
-        }
-    }
-
-    private var symbol: (name: String, color: Color?)? {
-        if appearance == .moving { return ("clock", HoldsPalette.amber) }
-        if appearance == .ghost { return nil }
-        switch item.kind {
-        case .personal(.blocked): return ("lock.fill", nil)
-        case .personal(.pending): return ("clock", HoldsPalette.amber)
-        case .personal(.notBlocked): return ("minus.circle", nil)
-        case .work: return nil
-        }
-    }
-
-    private var status: String {
-        switch item.kind {
-        case .work: return "Work"
-        case .personal(.blocked): return "Blocked at work"
-        case .personal(.pending): return "Not blocked yet"
-        case .personal(.notBlocked): return "Not blocked by a rule"
-        }
-    }
-
-    private var timeRange: String {
-        let start = item.interval.start.formatted(date: .omitted, time: .shortened)
-        let end = item.interval.end.formatted(date: .omitted, time: .shortened)
-        return "\(start) to \(end)"
-    }
-
-    var body: some View {
-        let tint = self.tint
-        let title = item.title.isEmpty ? "(No title)" : item.title
-        let small = height < 30
-        let detail: String? = {
-            switch appearance {
-            case .ghost, .lifted: return nil
-            case .moving: return "Moving here"
-            case .normal: return item.kind == .personal(.pending) ? status : timeRange
-            }
-        }()
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 4) {
-                if let symbol {
-                    Image(systemName: symbol.name)
-                        .font(.system(size: 8.5, weight: .semibold))
-                        .foregroundStyle(symbol.color ?? tint.title.opacity(0.85))
-                }
-                Text(title)
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .kerning(-0.1)
-                    .foregroundStyle(tint.title)
-                    .lineLimit(1)
-            }
-            if !small, let detail {
-                Text(detail)
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(tint.detail)
-                    .lineLimit(1)
-            }
-        }
-        .padding(.leading, 10)
-        .padding(.trailing, 6)
-        .padding(.vertical, small ? 1 : 3)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .opacity(appearance == .ghost ? 0.45 : 1)
-        .background {
-            if !isOutline {
-                LinearGradient(colors: [tint.top, tint.bottom], startPoint: .top, endPoint: .bottom)
-                if appearance == .lifted {
-                    tint.top.opacity(0.6)
-                }
-                if isSelected {
-                    // A touch deeper, like a selected event in Calendar.
-                    tint.bar.opacity(scheme == .dark ? 0.28 : 0.22)
-                }
-            }
-        }
-        .overlay(alignment: .leading) {
-            if !isOutline {
-                RoundedRectangle(cornerRadius: 1.5)
-                    .fill(tint.bar)
-                    .frame(width: 3)
-                    .padding(.vertical, 2.5)
-                    .padding(.leading, 2.5)
-            }
-        }
-        .overlay {
-            if isOutline {
-                RoundedRectangle(cornerRadius: 5)
-                    .stroke(tint.bar.opacity(appearance == .ghost ? 0.4 : 0.75),
-                            style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
-            }
-        }
-        .clipShape(RoundedRectangle(cornerRadius: 5))
-        .overlay {
-            if isSelected {
-                RoundedRectangle(cornerRadius: 5).stroke(tint.bar.opacity(0.9), lineWidth: 1)
-            }
-        }
-        .shadow(color: .black.opacity(appearance == .lifted ? 0.35 : 0), radius: 8, y: 4)
-    }
-}
-
-private struct AllDayChip: View {
-    let item: DayItem
-    @Environment(\.colorScheme) private var scheme
-
-    var body: some View {
-        let tint: HoldsPalette.Tint = item.kind == .work ? HoldsPalette.work(scheme) : HoldsPalette.hold(scheme)
-        Text(item.title.isEmpty ? "(No title)" : item.title)
-            .font(.system(size: 10.5, weight: .medium))
-            .foregroundStyle(tint.title)
-            .lineLimit(1)
-            .padding(.horizontal, 7)
-            .padding(.vertical, 2)
-            .background(
-                LinearGradient(colors: [tint.top, tint.bottom], startPoint: .top, endPoint: .bottom),
-                in: Capsule()
-            )
-            .help("All day")
     }
 }
 

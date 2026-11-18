@@ -1,3 +1,5 @@
+import CalendarBridge
+import HoldsUI
 import SwiftUI
 
 /// The small icon in the window's top right corner. Its meaning is spelled
@@ -12,6 +14,9 @@ struct StatusIcon: View {
     }
 
     let state: Kind
+    /// Our own hover card, for the menu bar window where the system tooltip
+    /// does not show. In the big window's toolbar the system tooltip is used.
+    var customTooltip = true
 
     var body: some View {
         Group {
@@ -46,11 +51,13 @@ struct StatusIcon: View {
             }
         }
         .frame(width: 20, height: 20)
-        .holdsTooltip(helpText)
+        .holdsTooltip(customTooltip ? helpText : "")
         .accessibilityLabel(helpText)
     }
 
-    private var helpText: String {
+    private var helpText: String { Self.text(for: state) }
+
+    static func text(for state: Kind) -> String {
         switch state {
         case .upToDate(let detail): return "Up to date. \(detail)"
         case .updating: return "Updating…"
@@ -98,7 +105,7 @@ struct HoverTooltip: ViewModifier {
                 }
             }
             .overlay(alignment: .topTrailing) {
-                if showTip {
+                if showTip && !text.isEmpty {
                     Tooltip(text: text)
                         .offset(y: 26)
                         .allowsHitTesting(false)
@@ -141,5 +148,21 @@ private struct Tooltip: View {
             )
             .shadow(color: .black.opacity(scheme == .dark ? 0.35 : 0.15), radius: 4, y: 1.5)
             .fixedSize()
+    }
+}
+
+extension AppModel {
+    /// What the status icon shows, the same in the menu bar and the big window.
+    var statusKind: StatusIcon.Kind {
+        guard access == .granted else { return .problem("No access to calendars") }
+        guard let engine else { return .setUp }
+        if engine.isPaused { return .paused }
+        if engine.isPassing { return .updating }
+        if let error = engine.lastError { return .problem(error) }
+        if let count = engine.heldBackDeletes {
+            return .problem("Held back \(count) deletions. That many at once looks like a mistake.")
+        }
+        guard let last = engine.lastPassAt else { return .upToDate("Not checked yet") }
+        return .upToDate("Last checked at " + last.formatted(date: .omitted, time: .shortened))
     }
 }

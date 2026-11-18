@@ -27,6 +27,10 @@ public struct EngineConfig: Sendable {
     public var confirmDelaySeconds: Double
     /// After the Mac wakes, the network needs a moment.
     public var wakeDelaySeconds: Double
+    /// Skip rules from settings: these events get no block.
+    public var skipAllDay: Bool
+    public var skipFree: Bool
+    public var skipDeclined: Bool
     /// False: plan and log only, never write.
     public var writes: Bool
     public var schedulerIdentifier: String
@@ -41,6 +45,9 @@ public struct EngineConfig: Sendable {
         debounceSeconds: Double = 3,
         confirmDelaySeconds: Double = 20,
         wakeDelaySeconds: Double = 10,
+        skipAllDay: Bool = true,
+        skipFree: Bool = true,
+        skipDeclined: Bool = true,
         writes: Bool,
         schedulerIdentifier: String = "de.ahodge.holds.sync"
     ) {
@@ -53,13 +60,16 @@ public struct EngineConfig: Sendable {
         self.debounceSeconds = debounceSeconds
         self.confirmDelaySeconds = confirmDelaySeconds
         self.wakeDelaySeconds = wakeDelaySeconds
+        self.skipAllDay = skipAllDay
+        self.skipFree = skipFree
+        self.skipDeclined = skipDeclined
         self.writes = writes
         self.schedulerIdentifier = schedulerIdentifier
     }
 }
 
 public enum PassReason: String, Sendable {
-    case start, change, timer, wake, manual, followUp = "follow-up"
+    case start, change, timer, wake, manual, followUp = "follow-up", background
 }
 
 public struct EngineLogEntry: Identifiable, Sendable {
@@ -85,6 +95,10 @@ public final class SyncEngine {
     /// Set when a pass wanted to delete many blocks at once and stopped.
     public private(set) var heldBackDeletes: Int?
     public private(set) var log: [EngineLogEntry] = []
+    /// Marker codes of deletions a deferred pass wanted but could not confirm
+    /// (see `runOnce`). The next deferred pass confirms against them. The app
+    /// saves them between launches and sets them back after start.
+    public var waitingDeleteNonces: Set<String> = []
 
     @ObservationIgnored public var onLog: ((EngineLogEntry) -> Void)?
     @ObservationIgnored public let config: EngineConfig
@@ -158,6 +172,26 @@ public final class SyncEngine {
         request(.manual, after: 0)
     }
 
+    /// One pass from start to finish, for a background launch now and a
+    /// Shortcut later. Returns when the pass is done. A waiting pass is
+    /// replaced by this one; a running pass is waited out first.
+    ///
+    /// With `deferDeletes` the pass does not read twice: iOS gives a
+    /// background launch about 30 seconds, too little for the 20-second
+    /// pause. New blocks go in at once; a plain deletion is only remembered
+    /// in `waitingDeleteNonces` and happens in the next deferred pass that
+    /// still wants it.
+    public func runOnce(_ reason: PassReason = .background, deferDeletes: Bool = true) async {
+        guard isRunning else { return }
+        waitingTask?.cancel()
+        waitingTask = nil
+        waitingReason = nil
+        while isPassing {
+            try? await Task.sleep(nanoseconds: 200_000_000)
+        }
+        await pass(reason, deferDeletes: deferDeletes)
+    }
+
     // MARK: Triggers
 
     private func calendarsChanged() {
@@ -209,7 +243,7 @@ public final class SyncEngine {
 
     // MARK: Pass
 
-    private func pass(_ reason: PassReason) async {
+    private func pass(_ reason: PassReason, deferDeletes: Bool = false) async {
         guard isRunning else { return }
         if isPaused {
             note("Skipped \(reason.rawValue) pass: paused")
@@ -235,7 +269,14 @@ public final class SyncEngine {
             var unconfirmed = 0
 
             let pending = first.plan.pendingDeleteIDs
-            if !pending.isEmpty {
+            if deferDeletes {
+                let seen = waitingDeleteNonces
+                plan = first.plan.confirmingDeletes(seenBefore: seen)
+                waitingDeleteNonces = first.plan.waitingNonces(seenBefore: seen)
+                if !waitingDeleteNonces.isEmpty {
+                    note("\(label(reason)): \(waitingDeleteNonces.count) deletion(s) wait for the next pass")
+                }
+            } else if !pending.isEmpty {
                 // New blocks, renames and removals the planner can justify from
                 // this read alone (a moved plan, a duplicate, a block under a
                 // meeting) go in right away. Plain deletions wait.
@@ -293,7 +334,10 @@ public final class SyncEngine {
             blockTitle: config.blockTitle,
             visibleSourceIDs: Set(config.visibleSourceIDs ?? config.sourceIDs),
             windowStart: now,
-            windowEnd: end
+            windowEnd: end,
+            skipAllDay: config.skipAllDay,
+            skipFree: config.skipFree,
+            skipDeclined: config.skipDeclined
         )
         let snapshot = try bridge.snapshot(sourceIDs: config.sourceIDs, targetID: config.targetID, from: now, to: end)
         let plan = SyncPlanner.plan(sources: snapshot.sources, target: snapshot.target, settings: settings)
