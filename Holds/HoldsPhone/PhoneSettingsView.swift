@@ -22,9 +22,9 @@ struct PhoneSettingsView: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.section) {
-                    SettingsSection(
+                    GroupCard(
                         label: "Write blocks to",
-                        footer: model.isTestTarget || model.targetCalendar == nil
+                        note: model.isTestTarget || model.targetCalendar == nil
                             ? "Your work account's main calendar. It's the only one colleagues see."
                             : "Test mode: until stage 7 Holds writes only to “\(PhoneModel.testCalendarTitle)”. With this choice it only shows what it would do."
                     ) {
@@ -32,14 +32,12 @@ struct PhoneSettingsView: View {
                             TargetPicker(model: model)
                         } label: {
                             ValueRow(title: model.targetCalendar?.title ?? "Choose", value: model.targetCalendar?.account, chevron: true)
+                                .padding(.horizontal, Space.card)
                         }
                         .buttonStyle(.plain)
-                        .padding(.horizontal, Space.card)
-                        .padding(.vertical, 6)
-                        .glassCard()
                     }
 
-                    SettingsSection(label: "Read from") {
+                    GroupCard(label: "Read from") {
                         CalendarChecklist(
                             calendars: model.sourceChoices,
                             isOn: { model.sourceIDs.contains($0.id) },
@@ -47,53 +45,50 @@ struct PhoneSettingsView: View {
                         )
                     }
 
-                    SettingsSection(label: "Block name", footer: "Never copied: titles, notes, locations, guests.") {
+                    GroupCard(label: "Block name", note: "Never copied: titles, notes, locations, guests.") {
                         TextField("Busy 🔒", text: $model.titleDraft)
                             .font(.system(size: 17))
                             .padding(.horizontal, Space.card)
-                            .frame(height: 52)
-                            .glassCard()
+                            .frame(height: Space.rowHeight)
                             .submitLabel(.done)
                             .onSubmit { model.commitTitle() }
                     }
 
-                    SettingsSection(label: "Don't block time for") {
+                    GroupCard(label: "Don't block time for") {
                         SkipRules(model: model)
                     }
 
-                    SettingsSection(
+                    GroupCard(
                         label: "Sync",
-                        footer: "Holds updates when you open it, and in the background when iOS allows. iOS sets that pace."
+                        note: "Holds updates when you open it, and in the background when iOS allows. iOS sets that pace."
                     ) {
-                        VStack(spacing: 0) {
-                            ValueRow(title: "Last updated",
-                                     value: model.engine?.lastPassAt?.formatted(date: .omitted, time: .shortened) ?? "Not yet")
-                                .padding(.horizontal, Space.card)
-                            RowDivider()
-                            Button {
-                                model.syncNow()
-                            } label: {
-                                Text("Sync now")
-                                    .font(.system(size: 17))
-                                    .foregroundStyle(Tone.link)
-                                    .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
-                                    .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .disabled(model.engine == nil || model.isPaused)
+                        ValueRow(title: "Last updated",
+                                 value: model.engine?.lastPassAt?.formatted(date: .omitted, time: .shortened) ?? "Not yet")
                             .padding(.horizontal, Space.card)
-                            RowDivider()
-                            Toggle("Pause", isOn: Binding(get: { model.isPaused }, set: { model.setPaused($0) }))
+                        RowDivider()
+                        Button {
+                            model.syncNow()
+                        } label: {
+                            Text("Sync now")
                                 .font(.system(size: 17))
-                                .tint(Tone.toggle)
+                                .foregroundStyle(Tone.link)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .frame(height: Space.rowHeight)
                                 .padding(.horizontal, Space.card)
-                                .frame(minHeight: 52)
+                                .contentShape(Rectangle())
                         }
-                        .glassCard()
+                        .buttonStyle(.plain)
+                        .disabled(model.engine == nil || model.isPaused)
+                        RowDivider()
+                        Toggle("Pause", isOn: Binding(get: { model.isPaused }, set: { model.setPaused($0) }))
+                            .font(.system(size: 17))
+                            .tint(Tone.toggle)
+                            .padding(.horizontal, Space.card)
+                            .frame(height: Space.rowHeight)
                     }
 
-                    SettingsSection(
-                        footer: model.isTestTarget
+                    GroupCard(
+                        note: model.isTestTarget
                             ? "Removes every Holds block from \(targetTitle), including the ones Holds placed from your other devices. Your own events stay."
                             : "Available for “\(PhoneModel.testCalendarTitle)” only until stage 7."
                     ) {
@@ -103,12 +98,12 @@ struct PhoneSettingsView: View {
                             Text("Remove all blocks")
                                 .font(.system(size: 17))
                                 .foregroundStyle(HoldsPalette.deleteRed)
-                                .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .frame(height: Space.rowHeight)
                                 .padding(.horizontal, Space.card)
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        .glassCard()
                         .disabled(!model.isTestTarget)
                         .opacity(model.isTestTarget ? 1 : 0.5)
                     }
@@ -149,28 +144,6 @@ struct PhoneSettingsView: View {
     }
 }
 
-/// A label above a card and a note below it, as in onboarding.
-private struct SettingsSection<Content: View>: View {
-    var label: String? = nil
-    var footer: String? = nil
-    @ViewBuilder var content: () -> Content
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: Space.label) {
-            if let label { SectionLabel(text: label) }
-            content()
-            if let footer {
-                Text(footer)
-                    .font(.system(size: 13))
-                    .lineSpacing(2)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    
-            }
-        }
-    }
-}
-
 /// A row with a title on the left and a value, or a chevron, on the right.
 private struct ValueRow: View {
     let title: String
@@ -195,7 +168,7 @@ private struct ValueRow: View {
                     .foregroundStyle(.tertiary)
             }
         }
-        .frame(minHeight: 52)
+        .frame(height: Space.rowHeight)
         .contentShape(Rectangle())
     }
 }
@@ -207,7 +180,7 @@ private struct TargetPicker: View {
 
     var body: some View {
         ScrollView {
-            SettingsSection(footer: "Pick the main calendar of your work account. Holds adds its blocks there and never touches anything else.") {
+            GroupCard(note: "Pick the main calendar of your work account. Holds adds its blocks there and never touches anything else.") {
                 CalendarChecklist(
                     calendars: model.targetChoices,
                     isOn: { $0.id == model.targetID },

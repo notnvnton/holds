@@ -33,6 +33,7 @@ struct CalendarWindow: View {
                             model: model,
                             days: model.windowDays,
                             items: model.windowItems,
+                            surface: .window,
                             viewportHeight: nil,
                             showsAllDay: false,
                             onSelect: { selection = $0 }
@@ -482,7 +483,7 @@ private struct EventDetails: View {
                 }
             }
             if item.move != nil {
-                Button("Edit…") { withAnimation(.easeOut(duration: 0.18)) { model.startEdit(item) } }
+                Button("Edit…") { withAnimation(.easeOut(duration: 0.18)) { model.startEdit(item, in: .window) } }
                     .buttonStyle(HoldsButtonStyle())
                     .padding(.top, 12)
                 Button { model.requestDelete(item) } label: {

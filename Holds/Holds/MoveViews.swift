@@ -28,55 +28,77 @@ struct TimeBubble: View {
 struct UndoPill: View {
     let move: PendingMove
     let onUndo: () -> Void
+
+    var body: some View {
+        // A new move starts its own ring instead of continuing the old one.
+        UndoPillContent(move: move, onUndo: onUndo).id(move.id)
+    }
+}
+
+/// The ring drains in one linear animation and the seconds change once a
+/// second, instead of redrawing the whole pill on every frame.
+private struct UndoPillContent: View {
+    let move: PendingMove
+    let onUndo: () -> Void
     @Environment(\.colorScheme) private var scheme
+    @State private var drained = false
 
     private var headline: String {
         guard let newStart = move.newStart else { return "\(move.title) will be deleted" }
         return "\(move.title) moves to \(newStart.formatted(date: .omitted, time: .shortened))"
     }
 
+    /// When the countdown began; the seconds tick on whole seconds from here.
+    private var began: Date { move.deadline.addingTimeInterval(-AppModel.undoSeconds) }
+
     var body: some View {
-        TimelineView(.animation) { context in
-            let remaining = max(move.deadline.timeIntervalSince(context.date), 0)
-            let seconds = Int(remaining.rounded(.up))
-            HStack(spacing: 8) {
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(headline)
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .lineLimit(1)
+        HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(headline)
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .lineLimit(1)
+                TimelineView(.periodic(from: began, by: 1)) { context in
+                    let seconds = Int(max(move.deadline.timeIntervalSince(context.date), 0).rounded(.up))
                     Text(move.futureEvents
                          ? "This and every later one, in \(seconds) s"
                          : "In \(seconds) \(seconds == 1 ? "second" : "seconds")")
                         .font(.system(size: 10.5))
                         .foregroundStyle(.secondary)
                 }
-                Button(action: onUndo) {
-                    ZStack {
-                        Circle()
-                            .stroke(Color.primary.opacity(0.15), lineWidth: 2.5)
-                        Circle()
-                            .trim(from: 0, to: CGFloat(remaining / AppModel.undoSeconds))
-                            .stroke(HoldsPalette.hold(scheme).bar, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
-                            .rotationEffect(.degrees(-90))
-                        Image(systemName: "arrow.uturn.backward")
-                            .font(.system(size: 11, weight: .bold))
-                    }
-                    .frame(width: 30, height: 30)
-                    .contentShape(Circle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Undo, \(seconds) seconds left")
             }
-            .padding(.leading, 11)
-            .padding(.trailing, 5)
-            .padding(.vertical, 5)
-            .background(
-                Capsule().fill(scheme == .dark ? Color(white: 0.20) : Color(white: 0.97))
-            )
-            .overlay(Capsule().stroke(Color.primary.opacity(0.14), lineWidth: 0.5))
-            .shadow(color: .black.opacity(scheme == .dark ? 0.4 : 0.18), radius: 8, y: 3)
+            Button(action: onUndo) {
+                ZStack {
+                    Circle()
+                        .stroke(Color.primary.opacity(0.15), lineWidth: 2.5)
+                    Circle()
+                        .trim(from: 0, to: drained ? 0 : startFraction)
+                        .stroke(HoldsPalette.hold(scheme).bar, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+                        .rotationEffect(.degrees(-90))
+                    Image(systemName: "arrow.uturn.backward")
+                        .font(.system(size: 11, weight: .bold))
+                }
+                .frame(width: 30, height: 30)
+                .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Undo")
+        }
+        .padding(.leading, 11)
+        .padding(.trailing, 5)
+        .padding(.vertical, 5)
+        .background(
+            Capsule().fill(scheme == .dark ? Color(white: 0.20) : Color(white: 0.97))
+        )
+        .overlay(Capsule().stroke(Color.primary.opacity(0.14), lineWidth: 0.5))
+        .shadow(color: .black.opacity(scheme == .dark ? 0.4 : 0.18), radius: 8, y: 3)
+        .onAppear {
+            withAnimation(.linear(duration: remaining)) { drained = true }
         }
     }
+
+    /// Time left when the pill appears; the ring starts from that share.
+    private var remaining: TimeInterval { max(move.deadline.timeIntervalSinceNow, 0) }
+    private var startFraction: CGFloat { CGFloat(remaining / AppModel.undoSeconds) }
 }
 
 /// Asked when a repeating plan is dropped somewhere new.

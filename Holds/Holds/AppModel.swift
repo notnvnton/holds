@@ -42,6 +42,11 @@ struct SeriesQuestion: Equatable {
 }
 
 /// A plan being created or edited in the day view, not yet written anywhere.
+/// The two places a day grid is shown.
+enum DraftSurface: Equatable {
+    case menuBar, window
+}
+
 struct DraftPlan: Equatable {
     var start: Date
     var end: Date
@@ -113,6 +118,9 @@ final class AppModel {
     private(set) var seriesQuestion: SeriesQuestion?
     private(set) var moveMessage: String?
     private(set) var draft: DraftPlan?
+    /// The grid the new plan or the edit was started in. Only that grid shows
+    /// it; the other one sees the plan once it is added.
+    private(set) var draftSurface: DraftSurface = .menuBar
 
     /// The big window keeps its own day and span, apart from the menu bar,
     /// which always opens on today.
@@ -509,7 +517,7 @@ final class AppModel {
         calendars.filter { sourceIDs.contains($0.id) && $0.id != targetID && $0.isWritable }
     }
 
-    func startDraft(at start: Date, calendarID: String? = nil) {
+    func startDraft(at start: Date, calendarID: String? = nil, in surface: DraftSurface) {
         guard let calendar = creatableCalendars.first(where: { $0.id == calendarID }) ?? creatableCalendars.first
         else {
             moveMessage = "Choose a writable personal calendar in Settings to add plans."
@@ -517,6 +525,7 @@ final class AppModel {
         }
         commitPendingMove()
         moveMessage = nil
+        draftSurface = surface
         draft = DraftPlan(
             start: start, end: start.addingTimeInterval(3600),
             calendarID: calendar.id, calendarTitle: calendar.title)
@@ -527,10 +536,11 @@ final class AppModel {
     }
 
     /// Opens the editor on an existing personal plan.
-    func startEdit(_ item: DayItem) {
+    func startEdit(_ item: DayItem, in surface: DraftSurface) {
         guard let info = item.move else { return }
         commitPendingMove()
         moveMessage = nil
+        draftSurface = surface
         let calendarTitle = calendars.first { $0.id == info.calendarID }?.title ?? ""
         draft = DraftPlan(
             start: info.occurrenceStart, end: info.occurrenceEnd,

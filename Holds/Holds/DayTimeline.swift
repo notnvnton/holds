@@ -11,6 +11,9 @@ struct DayTimeline: View {
     /// Each at midnight, left to right.
     let days: [Date]
     let items: [Date: [DayItem]]
+    /// Which grid this is. A new plan or an edit shows only in the grid it
+    /// was started in.
+    let surface: DraftSurface
     /// The height of the visible part. nil fills the space it is given.
     var viewportHeight: CGFloat? = 340
     /// The menu bar lists all-day events above the grid; the big window shows
@@ -24,14 +27,14 @@ struct DayTimeline: View {
 
     @Environment(\.colorScheme) private var scheme
     @State private var drag: DragState?
-    /// Where the pointer was last seen over the grid, for "New plan at …".
-    @State private var hoverPoint: CGPoint?
+    /// Where the pointer is. The grid itself never reads it, so moving the
+    /// mouse does not rebuild the grid; only the empty-slot menu follows it.
+    @State private var pointer = GridPointer()
     @State private var gridWidth: CGFloat = 0
     /// The new plan as it was when a drag on it began.
     @State private var draftOrigin: DraftPlan?
     /// The event last clicked or right-clicked, drawn a little darker.
     @State private var selectedKey: String?
-    @State private var hoveredKey: String?
     @State private var rightClickMonitor: Any?
     @State private var lastClick: LastClick?
     /// Hidden for a moment on open until scrolled to the right hour, so the
@@ -87,9 +90,14 @@ struct DayTimeline: View {
                                 }
                             )
                             .onContinuousHover { phase in
-                                if case .active(let location) = phase { hoverPoint = location }
+                                guard case .active(let location) = phase else { return }
+                                let current = slot(at: location)
+                                if current != pointer.slot { pointer.slot = current }
                             }
-                            .contextMenu { emptySlotMenu }
+                            .contextMenu {
+                                EmptySlotMenu(pointer: pointer, model: model, surface: surface, openInWindow: openInWindow,
+                                              day: { self.day(of: $0) }, start: { self.start(of: $0) })
+                            }
                             // One press handler for both: the selection clears the moment
                             // the button goes down, and a second click soon after on the
                             // same spot starts a new plan there.
@@ -102,15 +110,15 @@ struct DayTimeline: View {
                                     }
                                     .onEnded { value in
                                         guard isDoubleClick(on: "grid", at: value.location) else { return }
-                                        hoverPoint = value.location
-                                        fade { model.startDraft(at: hoveredStart) }
+                                        let begin = self.start(of: self.slot(at: value.location))
+                                        fade { model.startDraft(at: begin, in: surface) }
                                     }
                             )
                         GeometryReader { geometry in
                             let columnWidth = dayWidth(total: geometry.size.width)
-                            ForEach(Array(days.enumerated()), id: \.offset) { index, day in
-                                ForEach(DayLayout.place(items(on: day))) { entry in
-                                    eventView(entry, day: day, index: index, width: columnWidth)
+                            ForEach(Array(days.enumerated()), id: \.element) { index, day in
+                                ForEach(KeyedEntry.keyed(DayLayout.place(items(on: day)))) { keyed in
+                                    eventView(keyed.entry, day: day, index: index, width: columnWidth)
                                 }
                                 moveOverlay(day: day, index: index, width: columnWidth)
                                 if Calendar.current.isDateInToday(day) {
@@ -156,49 +164,44 @@ struct DayTimeline: View {
         }
     }
 
+    /// Hour lines and labels, weekend shading and lines between days, drawn
+    /// as one picture instead of a hundred small views. Clear rows behind it
+    /// keep an id per hour for scrolling to the right one.
     private var hourGrid: some View {
-        VStack(spacing: 0) {
-            ForEach(0..<24, id: \.self) { hour in
-                HStack(alignment: .top, spacing: gap) {
-                    Text(String(format: "%02d:00", hour))
-                        .font(.system(size: 9.5))
-                        .monospacedDigit()
-                        .foregroundStyle(.tertiary)
-                        .frame(width: labelWidth, alignment: .trailing)
-                        .offset(y: -6)
-                    VStack(spacing: 0) {
-                        Rectangle().fill(Color.primary.opacity(0.075)).frame(height: 0.5)
-                        Spacer(minLength: 0)
+        let days = self.days
+        let metrics = self.metrics
+        return Canvas { context, size in
+            let gridX = metrics.labelWidth + metrics.gap
+            for hour in 0..<24 {
+                let y = CGFloat(hour) * metrics.hourHeight
+                context.fill(Path(CGRect(x: gridX, y: y, width: max(size.width - gridX, 0), height: 0.5)),
+                             with: .color(.primary.opacity(0.075)))
+                let label = Text(String(format: "%02d:00", hour))
+                    .font(.system(size: 9.5))
+                    .monospacedDigit()
+                    .foregroundStyle(.tertiary)
+                context.draw(label, at: CGPoint(x: metrics.labelWidth, y: y - 6), anchor: .topTrailing)
+            }
+            // In the big window: a lighter weekend, and thin lines where days start.
+            if days.count > 1 {
+                let width = max((size.width - gridX) / CGFloat(days.count), 20)
+                for (index, day) in days.enumerated() {
+                    let x = gridX + CGFloat(index) * width
+                    if Calendar.current.isDateInWeekend(day) {
+                        context.fill(Path(CGRect(x: x, y: 0, width: width, height: size.height)),
+                                     with: .color(.primary.opacity(0.025)))
                     }
+                    context.fill(Path(CGRect(x: x, y: 0, width: 0.5, height: size.height)),
+                                 with: .color(.primary.opacity(0.07)))
                 }
-                .frame(height: hourHeight)
-                .id(hour)
             }
         }
-        .overlay(alignment: .topLeading) { daySeparators }
-    }
-
-    /// Thin lines between days, and a lighter weekend, in the big window.
-    @ViewBuilder
-    private var daySeparators: some View {
-        if days.count > 1 {
-            GeometryReader { geometry in
-                let width = dayWidth(total: geometry.size.width)
-                ForEach(Array(days.enumerated()), id: \.offset) { index, day in
-                    let x = labelWidth + gap + CGFloat(index) * width
-                    ZStack(alignment: .leading) {
-                        if Calendar.current.isDateInWeekend(day) {
-                            Color.primary.opacity(0.025)
-                        }
-                        Rectangle().fill(Color.primary.opacity(0.07)).frame(width: 0.5)
-                    }
-                    // Leading: a weekday column holds only the 0.5-point line, and a
-                    // centred frame put that line in the middle of the day.
-                    .frame(width: width, height: geometry.size.height, alignment: .leading)
-                    .offset(x: x)
+        .background(alignment: .top) {
+            VStack(spacing: 0) {
+                ForEach(0..<24, id: \.self) { hour in
+                    Color.clear.frame(height: metrics.hourHeight).id(hour)
                 }
             }
-            .allowsHitTesting(false)
         }
     }
 
@@ -231,7 +234,7 @@ struct DayTimeline: View {
 
     @ViewBuilder
     private func draftLayer(total: CGFloat, columnWidth: CGFloat) -> some View {
-        if let draft = model.draft,
+        if let draft = model.draft, model.draftSurface == surface,
            let index = days.firstIndex(where: { Calendar.current.isDate(draft.start, inSameDayAs: $0) }) {
             let day = days[index]
             let box = rect(for: Interval(start: draft.start, end: draft.end), day: day, index: index, width: columnWidth)
@@ -276,7 +279,7 @@ struct DayTimeline: View {
     private func isBeingMoved(_ item: DayItem) -> Bool {
         if let drag, drag.minutes != 0, drag.key == key(for: item) { return true }
         if let preview = model.movePreview, preview.info == item.move { return true }
-        if let editing = model.draft?.editing, editing == item.move { return true }
+        if let editing = model.draft?.editing, model.draftSurface == surface, editing == item.move { return true }
         return false
     }
 
@@ -290,7 +293,7 @@ struct DayTimeline: View {
                  isSelected: selectedKey == selection)
             .frame(width: box.width, height: box.height)
             .onHover { inside in
-                if inside { hoveredKey = selection } else if hoveredKey == selection { hoveredKey = nil }
+                if inside { pointer.hoveredKey = selection } else if pointer.hoveredKey == selection { pointer.hoveredKey = nil }
             }
             .offset(x: box.minX, y: box.minY)
             .gesture(dragGesture(for: item, day: day), including: item.move == nil ? .subviews : .all)
@@ -305,7 +308,7 @@ struct DayTimeline: View {
                     }
                     .onEnded { value in
                         guard item.move != nil, isDoubleClick(on: selection, at: value.location) else { return }
-                        fade { model.startEdit(item) }
+                        fade { model.startEdit(item, in: surface) }
                     }
             )
             .contextMenu { contextMenu(for: item, day: day) }
@@ -369,7 +372,7 @@ struct DayTimeline: View {
     @ViewBuilder
     private func contextMenu(for item: DayItem, day: Date) -> some View {
         if item.move != nil {
-            Button("Edit…") { fade { model.startEdit(item) } }
+            Button("Edit…") { fade { model.startEdit(item, in: surface) } }
         }
         if let openInWindow {
             Button("Open in full window") { openInWindow(day) }
@@ -446,7 +449,7 @@ struct DayTimeline: View {
     private func startRightClickMonitor() {
         guard rightClickMonitor == nil else { return }
         rightClickMonitor = NSEvent.addLocalMonitorForEvents(matching: .rightMouseDown) { event in
-            MainActor.assumeIsolated { selectedKey = hoveredKey }
+            MainActor.assumeIsolated { selectedKey = pointer.hoveredKey }
             return event
         }
     }
@@ -456,38 +459,24 @@ struct DayTimeline: View {
         rightClickMonitor = nil
     }
 
-    /// The day under the pointer.
-    private var hoveredDay: Date {
-        guard days.count > 1, let x = hoverPoint?.x, gridWidth > 0 else { return days.first ?? model.selectedDay }
-        let index = Int((x - labelWidth - gap) / dayWidth(total: gridWidth))
-        return days[min(max(index, 0), days.count - 1)]
+    private func slot(at location: CGPoint) -> GridSlot {
+        var day = 0
+        if days.count > 1, gridWidth > 0 {
+            let index = Int((location.x - labelWidth - gap) / dayWidth(total: gridWidth))
+            day = min(max(index, 0), days.count - 1)
+        }
+        return GridSlot(day: day, minutes: metrics.minutes(atY: location.y))
     }
 
-    /// The time under the pointer, rounded down to a quarter hour.
-    private var hoveredStart: Date {
-        hoveredDay.addingTimeInterval(Double(metrics.minutes(atY: hoverPoint?.y)) * 60)
+    /// The day of a slot, or the first day shown when the pointer is unknown.
+    private func day(of slot: GridSlot?) -> Date {
+        guard let slot, days.indices.contains(slot.day) else { return days.first ?? model.selectedDay }
+        return days[slot.day]
     }
 
-    @ViewBuilder
-    private var emptySlotMenu: some View {
-        let start = hoveredStart
-        let time = start.formatted(date: .omitted, time: .shortened)
-        let calendars = model.creatableCalendars
-        Button("New plan at \(time)") { fade { model.startDraft(at: start) } }
-            .disabled(calendars.isEmpty)
-        if calendars.count > 1 {
-            Menu("New plan in") {
-                ForEach(calendars) { calendar in
-                    Button(calendar.title) { fade { model.startDraft(at: start, calendarID: calendar.id) } }
-                }
-            }
-        }
-        Divider()
-        if let openInWindow {
-            Button("Open in full window") { openInWindow(hoveredDay) }
-        } else {
-            Button("Open Calendar") { model.openCalendarApp() }
-        }
+    /// The start of a slot, rounded down to a quarter hour.
+    private func start(of slot: GridSlot?) -> Date {
+        day(of: slot).addingTimeInterval(Double(slot?.minutes ?? metrics.minutes(atY: nil)) * 60)
     }
 
     static func range(_ interval: Interval) -> String {
@@ -514,6 +503,83 @@ private struct ResizeHandle: View {
         .onHover { inside in
             hovering = inside
             if inside { NSCursor.resizeUpDown.push() } else { NSCursor.pop() }
+        }
+    }
+}
+
+/// A day column and a time rounded down to a quarter hour.
+private struct GridSlot: Equatable {
+    var day: Int
+    var minutes: Int
+}
+
+/// The pointer over the grid. `slot` is read only by the empty-slot menu;
+/// `hoveredKey` only by the right-click monitor, outside any view body.
+@Observable
+private final class GridPointer {
+    var slot: GridSlot?
+    @ObservationIgnored var hoveredKey: String?
+}
+
+/// The menu on an empty part of the grid. A view of its own, so a pointer
+/// that moves to another quarter hour updates this menu and not the grid.
+private struct EmptySlotMenu: View {
+    let pointer: GridPointer
+    let model: AppModel
+    let surface: DraftSurface
+    let openInWindow: ((Date) -> Void)?
+    let day: (GridSlot?) -> Date
+    let start: (GridSlot?) -> Date
+
+    var body: some View {
+        let slot = pointer.slot
+        let begin = self.start(slot)
+        let time = begin.formatted(date: .omitted, time: .shortened)
+        let calendars = model.creatableCalendars
+        Button("New plan at \(time)") { fade { model.startDraft(at: begin, in: surface) } }
+            .disabled(calendars.isEmpty)
+        if calendars.count > 1 {
+            Menu("New plan in") {
+                ForEach(calendars) { calendar in
+                    Button(calendar.title) { fade { model.startDraft(at: begin, calendarID: calendar.id, in: surface) } }
+                }
+            }
+        }
+        Divider()
+        if let openInWindow {
+            Button("Open in full window") { openInWindow(self.day(slot)) }
+        } else {
+            Button("Open Calendar") { model.openCalendarApp() }
+        }
+    }
+
+    private func fade(_ change: () -> Void) {
+        withAnimation(.easeOut(duration: 0.18), change)
+    }
+}
+
+/// An event in the grid with an id that belongs to the event, not to its
+/// place in the list. With place numbers, deleting a plan handed each later
+/// event the view of the one before it, and they slid up into each other.
+private struct KeyedEntry: Identifiable {
+    let id: String
+    let entry: PlacedItem
+
+    static func keyed(_ placed: [PlacedItem]) -> [KeyedEntry] {
+        var seen: [String: Int] = [:]
+        return placed.map { entry in
+            let item = entry.item
+            let base: String
+            if let move = item.move {
+                base = "\(move.eventID)|\(move.occurrenceStart.timeIntervalSinceReferenceDate)"
+            } else {
+                base = "\(item.eventID ?? item.title)|\(item.interval.start.timeIntervalSinceReferenceDate)"
+                    + "|\(item.interval.end.timeIntervalSinceReferenceDate)"
+            }
+            // Two identical events still get two different ids.
+            let count = seen[base, default: 0]
+            seen[base] = count + 1
+            return KeyedEntry(id: count == 0 ? base : "\(base)#\(count)", entry: entry)
         }
     }
 }

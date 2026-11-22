@@ -43,7 +43,9 @@ struct OnboardingPage<Content: View>: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, Space.screen)
                     .padding(.top, 24)
-                    .padding(.bottom, 8)
+                    // No space of its own at the bottom: the button block adds
+                    // Space.section above the button, so the last card ends
+                    // exactly Space.section above it when scrolled to the end.
                     .frame(minHeight: geometry.size.height, alignment: Alignment(horizontal: .center, vertical: .upperThird))
             }
             .scrollIndicators(.hidden)
@@ -76,7 +78,7 @@ struct OnboardingPage<Content: View>: View {
                 }
             }
             .padding(.horizontal, Space.screen)
-            .padding(.top, 24)
+            .padding(.top, Space.section)
             .padding(.bottom, 10)
             .background {
                 LinearGradient(colors: [Tone.bottom.opacity(0), Tone.bottom.opacity(0.9), Tone.bottom],
@@ -193,19 +195,18 @@ private struct WorkCalendarStep: View {
                 title: "Where do colleagues check if you're free?",
                 text: "Pick the main calendar of your work account. It's the only one colleagues can see. Holds adds its blocks there and never touches anything else."
             )
-            VStack(alignment: .leading, spacing: Space.label) {
-                SectionLabel(text: "Calendars on this iPhone")
+            GroupCard(
+                label: "Calendars on this iPhone",
+                note: model.targetCalendar != nil && !model.isTestTarget
+                    ? "Test mode: until stage 7 Holds writes only to “\(PhoneModel.testCalendarTitle)”. With this choice it only shows what it would do."
+                    : nil,
+                noteColor: HoldsPalette.amber
+            ) {
                 CalendarChecklist(
                     calendars: model.targetChoices,
                     isOn: { $0.id == model.targetID },
                     toggle: { model.setTarget($0.id) }
                 )
-                if model.targetCalendar != nil && !model.isTestTarget {
-                    Text("Test mode: until stage 7 Holds writes only to “\(PhoneModel.testCalendarTitle)”. With this choice it only shows what it would do.")
-                        .font(.system(size: 13))
-                        .foregroundStyle(HoldsPalette.amber)
-                        
-                }
             }
             VStack(alignment: .leading, spacing: 8) {
                 Text("Don't see your work calendar?")
@@ -238,43 +239,40 @@ private struct PersonalCalendarsStep: View {
                 title: "Which calendars hold your personal plans?",
                 text: "Every event in these blocks the same time in \(model.targetCalendar?.title ?? "your work calendar")."
             )
-            VStack(alignment: .leading, spacing: Space.label) {
-                SectionLabel(text: "Your other calendars")
+            GroupCard(
+                label: "Your other calendars",
+                note: "\(model.targetCalendar?.title ?? "Your work calendar") isn't in this list, so it can never be copied onto itself."
+            ) {
                 CalendarChecklist(
                     calendars: model.sourceChoices,
                     isOn: { model.sourceIDs.contains($0.id) },
                     toggle: { model.toggleSource($0.id) }
                 )
-                Text("\(model.targetCalendar?.title ?? "Your work calendar") isn't in this list, so it can never be copied onto itself.")
-                    .font(.system(size: 13))
-                    .foregroundStyle(.secondary)
-                    
             }
-            VStack(alignment: .leading, spacing: Space.label) {
-                SectionLabel(text: "Don't block time for")
+            GroupCard(label: "Don't block time for") {
                 SkipRules(model: model)
             }
         }
     }
 }
 
-/// The three skip rules, used in onboarding and in Settings.
+/// The three skip rules, used in onboarding and in Settings, inside a GroupCard.
 struct SkipRules: View {
     let model: PhoneModel
 
     var body: some View {
-        VStack(spacing: 0) {
+        Group {
             Toggle("All-day events", isOn: Binding(get: { model.skipAllDay }, set: { model.setSkip(allDay: $0) }))
-                .padding(.horizontal, Space.card).frame(minHeight: 52)
+                .padding(.horizontal, Space.card).frame(height: Space.rowHeight)
             RowDivider()
             Toggle("Events marked as free", isOn: Binding(get: { model.skipFree }, set: { model.setSkip(free: $0) }))
-                .padding(.horizontal, Space.card).frame(minHeight: 52)
+                .padding(.horizontal, Space.card).frame(height: Space.rowHeight)
             RowDivider()
             Toggle("Invitations I declined", isOn: Binding(get: { model.skipDeclined }, set: { model.setSkip(declined: $0) }))
-                .padding(.horizontal, Space.card).frame(minHeight: 52)
+                .padding(.horizontal, Space.card).frame(height: Space.rowHeight)
         }
+        .font(.system(size: 17))
         .tint(Tone.toggle)
-        .glassCard()
     }
 }
 
@@ -303,18 +301,14 @@ private struct PreviewStep: View {
                 title: "Here's what colleagues will see",
                 text: "A placeholder for the time, with no details from your calendar. Nothing has been added yet."
             )
-            VStack(alignment: .leading, spacing: Space.label) {
-                Text("Name the block anything you like")
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(.secondary)
-                    
+            GroupCard(label: "Name the block anything you like") {
                 TextField("Busy 🔒", text: $model.titleDraft)
                     .font(.system(size: 17))
                     .padding(.horizontal, Space.card)
-                    .frame(height: 52)
-                    .glassCard()
+                    .frame(height: Space.rowHeight)
                     .submitLabel(.done)
                     .onSubmit { model.commitTitle() }
+                RowDivider()
                 HStack(spacing: 10) {
                     ForEach(PhoneModel.titleChoices, id: \.self) { choice in
                         let selected = model.titleDraft == choice
@@ -332,6 +326,8 @@ private struct PreviewStep: View {
                             .accessibilityAddTraits(selected ? .isSelected : [])
                     }
                 }
+                .padding(.horizontal, Space.card)
+                .padding(.vertical, Space.rowBand)
             }
             if model.previewPairs.isEmpty {
                 Text("No upcoming plans in the next \(PhoneModel.daysAhead) days. Holds adds a block as soon as you make one.")

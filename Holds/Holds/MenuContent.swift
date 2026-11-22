@@ -35,6 +35,7 @@ struct MenuContent: View {
                                 model: model,
                                 days: [model.selectedDay],
                                 items: [model.selectedDay: model.dayItems],
+                                surface: .menuBar,
                                 openInWindow: { openFullWindow(on: $0) }
                             )
                                 .overlay(alignment: .bottomTrailing) {

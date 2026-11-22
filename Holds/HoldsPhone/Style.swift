@@ -5,15 +5,24 @@ import SyncCore
 /// The iPhone look: frosted, matte surfaces over a dark background with soft
 /// colour in it, as the Mac window blurs the wallpaper behind it.
 /// One spacing scale for every screen.
+/// A card is a stack of bands. Every band has the same left and right inset,
+/// and its text sits exactly in the middle of the band: the same space above
+/// as below. The card itself adds no space at the top or bottom.
 enum Space {
-    /// Between the blocks of a screen, and from the last block to the button.
-    static let section: CGFloat = 32
-    /// From a label to its card, and from a card to the note under it.
-    static let label: CGFloat = 12
-    /// From the edge of a card to its text.
+    /// Between the blocks of a screen: header, cards, notes.
+    static let section: CGFloat = 24
+    /// From the edge of a card to its text, left and right, in every band.
     static let card: CGFloat = 20
     /// Screen margin on the left and right.
     static let screen: CGFloat = 22
+    /// Above and below the label band at the top of a card.
+    static let labelBand: CGFloat = 12
+    /// Above and below a row with a title and a subtitle.
+    static let rowBand: CGFloat = 12
+    /// Height of a row with one line: a switch, a value, a text field.
+    static let rowHeight: CGFloat = 52
+    /// Above and below the note band at the bottom of a card.
+    static let noteBand: CGFloat = 14
 }
 
 enum Tone {
@@ -154,7 +163,11 @@ struct CheckRow: View {
                     .opacity(isOn ? 1 : 0)
                     .scaleEffect(isOn ? 1 : 0.6)
             }
-            .frame(minHeight: 44)
+            // One-line rows come out at Space.rowHeight, two-line rows at
+            // their text plus Space.rowBand above and below.
+            .frame(minHeight: Space.rowHeight - 2 * Space.rowBand)
+            .padding(.horizontal, Space.card)
+            .padding(.vertical, Space.rowBand)
             .contentShape(Rectangle())
             .animation(.spring(response: 0.3, dampingFraction: 0.7), value: isOn)
         }
@@ -163,35 +176,56 @@ struct CheckRow: View {
     }
 }
 
-/// A thin line between rows inside a card.
+/// A thin line between bands inside a card, inset on both sides like the text.
 struct RowDivider: View {
     var body: some View {
-        Rectangle().fill(Color.white.opacity(0.07)).frame(height: 0.5).padding(.leading, Space.card)
+        Rectangle().fill(Color.white.opacity(0.09)).frame(height: 0.5).padding(.horizontal, Space.card)
     }
 }
 
-/// A list of calendars in a frosted card.
+/// The calendar rows of a card. The card around them is a GroupCard.
 struct CalendarChecklist: View {
     let calendars: [PhoneCalendar]
     let isOn: (PhoneCalendar) -> Bool
     let toggle: (PhoneCalendar) -> Void
 
     var body: some View {
-        VStack(spacing: 0) {
-            ForEach(Array(calendars.enumerated()), id: \.element.id) { index, calendar in
-                if index > 0 { RowDivider() }
-                CheckRow(title: calendar.title, subtitle: calendar.account, isOn: isOn(calendar)) {
-                    toggle(calendar)
-                }
-                .padding(.horizontal, Space.card)
-                .padding(.vertical, 6)
+        ForEach(Array(calendars.enumerated()), id: \.element.id) { index, calendar in
+            if index > 0 { RowDivider() }
+            CheckRow(title: calendar.title, subtitle: calendar.account, isOn: isOn(calendar)) {
+                toggle(calendar)
             }
         }
+    }
+}
+
+/// One card for one group: its label as the first band, its rows, and its
+/// note as the last band. Label, rows and note share one left edge.
+struct GroupCard<Content: View>: View {
+    var label: String? = nil
+    var note: String? = nil
+    var noteColor: Color? = nil
+    @ViewBuilder var content: () -> Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if let label {
+                CardLabel(text: label)
+                RowDivider()
+            }
+            content()
+            if let note {
+                RowDivider()
+                CardNote(text: note, color: noteColor)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .glassCard()
     }
 }
 
-struct SectionLabel: View {
+/// The label band at the top of a card.
+struct CardLabel: View {
     let text: String
 
     var body: some View {
@@ -199,7 +233,26 @@ struct SectionLabel: View {
             .font(.system(size: 12, weight: .medium))
             .tracking(0.4)
             .foregroundStyle(.secondary)
-            
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, Space.card)
+            .padding(.vertical, Space.labelBand)
+    }
+}
+
+/// The note band at the bottom of a card.
+struct CardNote: View {
+    let text: String
+    var color: Color? = nil
+
+    var body: some View {
+        Text(text)
+            .font(.system(size: 13))
+            .lineSpacing(2)
+            .foregroundStyle(color.map { AnyShapeStyle($0) } ?? AnyShapeStyle(.secondary))
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, Space.card)
+            .padding(.vertical, Space.noteBand)
     }
 }
 
