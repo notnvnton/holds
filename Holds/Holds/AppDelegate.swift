@@ -1,4 +1,5 @@
 import AppKit
+import HoldsUI
 
 /// App-level events: how Holds was started, a click on its Dock icon, and quitting.
 @MainActor
@@ -14,7 +15,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Spotlight, Xcode): menu bar and the big window.
     func applicationDidFinishLaunching(_ notification: Notification) {
         if !launchedAtLogin { launchedAtLogin = Self.isLoginLaunch() }
-        let time = Date().formatted(date: .omitted, time: .shortened)
+        let time = ClockText.time(Date())
         model.launchNote = launchedAtLogin ? "Started at login, \(time)" : "Started by you, \(time)"
         if launchedAtLogin {
             model.applyDockPolicy()

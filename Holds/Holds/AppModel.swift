@@ -121,6 +121,11 @@ final class AppModel {
     /// The grid the new plan or the edit was started in. Only that grid shows
     /// it; the other one sees the plan once it is added.
     private(set) var draftSurface: DraftSurface = .menuBar
+    /// The plan being edited, if any. Kept apart from `draft`, which changes
+    /// on every step of a drag: the grid reads only this, the editor reads `draft`.
+    private(set) var draftEditing: MoveInfo?
+    /// Counts new plans and edits, so the editor knows when to start a fresh name.
+    private(set) var draftSerial = 0
 
     /// The big window keeps its own day and span, apart from the menu bar,
     /// which always opens on today.
@@ -526,6 +531,8 @@ final class AppModel {
         commitPendingMove()
         moveMessage = nil
         draftSurface = surface
+        draftEditing = nil
+        draftSerial += 1
         draft = DraftPlan(
             start: start, end: start.addingTimeInterval(3600),
             calendarID: calendar.id, calendarTitle: calendar.title)
@@ -533,6 +540,7 @@ final class AppModel {
 
     func cancelDraft() {
         draft = nil
+        draftEditing = nil
     }
 
     /// Opens the editor on an existing personal plan.
@@ -541,6 +549,8 @@ final class AppModel {
         commitPendingMove()
         moveMessage = nil
         draftSurface = surface
+        draftEditing = info
+        draftSerial += 1
         let calendarTitle = calendars.first { $0.id == info.calendarID }?.title ?? ""
         draft = DraftPlan(
             start: info.occurrenceStart, end: info.occurrenceEnd,
@@ -565,6 +575,8 @@ final class AppModel {
         let dayStart = Calendar.current.startOfDay(for: draft.start)
         let dayEnd = dayStart.addingTimeInterval(24 * 3600)
         guard start >= dayStart, end <= dayEnd, end.timeIntervalSince(start) >= 15 * 60 else { return }
+        // A drag reports every pointer move; only a new quarter hour is a change.
+        guard start != draft.start || end != draft.end else { return }
         var changed = draft
         changed.start = start
         changed.end = end
@@ -586,6 +598,7 @@ final class AppModel {
     func saveDraft(title: String) {
         guard let draft else { return }
         self.draft = nil
+        draftEditing = nil
         let name = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else { return }
         if let info = draft.editing {

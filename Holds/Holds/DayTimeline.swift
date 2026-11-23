@@ -27,27 +27,17 @@ struct DayTimeline: View {
 
     @Environment(\.colorScheme) private var scheme
     @State private var drag: DragState?
-    /// Where the pointer is. The grid itself never reads it, so moving the
-    /// mouse does not rebuild the grid; only the empty-slot menu follows it.
+    /// What the pointer is over, and the press in progress. The grid itself
+    /// never reads it, so moving the mouse does not rebuild the grid; only
+    /// the right-click menu follows it.
     @State private var pointer = GridPointer()
     @State private var gridWidth: CGFloat = 0
-    /// The new plan as it was when a drag on it began.
-    @State private var draftOrigin: DraftPlan?
     /// The event last clicked or right-clicked, drawn a little darker.
     @State private var selectedKey: String?
     @State private var rightClickMonitor: Any?
-    @State private var lastClick: LastClick?
     /// Hidden for a moment on open until scrolled to the right hour, so the
     /// grid never visibly travels down from midnight.
     @State private var positioned = false
-
-    private struct LastClick {
-        let target: String
-        let time: Date
-        let location: CGPoint
-    }
-
-    private enum DraftEdge { case top, bottom, whole }
 
     private struct DragState: Equatable {
         let key: String
@@ -79,7 +69,12 @@ struct DayTimeline: View {
 
             ScrollViewReader { proxy in
                 ScrollView {
+                    let columnWidth = dayWidth(total: gridWidth)
+                    let hitRegions = regions(columnWidth: columnWidth)
                     ZStack(alignment: .topLeading) {
+                        // One set of mouse handlers for the whole grid. The events on
+                        // top of it take no clicks: what was clicked is worked out from
+                        // their frames, so a mouse move costs one check, not one per event.
                         hourGrid
                             .contentShape(Rectangle())
                             .background(
@@ -89,48 +84,38 @@ struct DayTimeline: View {
                                         .onChange(of: geometry.size.width) { _, width in gridWidth = width }
                                 }
                             )
+                            // The last spot is kept when the pointer leaves: an open menu
+                            // takes the pointer away, and its items must not change.
                             .onContinuousHover { phase in
                                 guard case .active(let location) = phase else { return }
-                                let current = slot(at: location)
-                                if current != pointer.slot { pointer.slot = current }
+                                let current = target(at: location, in: hitRegions)
+                                if current != pointer.target { pointer.target = current }
                             }
                             .contextMenu {
-                                EmptySlotMenu(pointer: pointer, model: model, surface: surface, openInWindow: openInWindow,
-                                              day: { self.day(of: $0) }, start: { self.start(of: $0) })
+                                GridMenu(pointer: pointer, model: model, surface: surface, openInWindow: openInWindow,
+                                         day: { self.day(of: $0) }, start: { self.start(of: $0) })
                             }
-                            // One press handler for both: the selection clears the moment
-                            // the button goes down, and a second click soon after on the
-                            // same spot starts a new plan there.
-                            .simultaneousGesture(
-                                DragGesture(minimumDistance: 0)
-                                    .onChanged { _ in
-                                        if selectedKey != nil {
-                                            withAnimation(.easeOut(duration: 0.15)) { selectedKey = nil }
-                                        }
-                                    }
-                                    .onEnded { value in
-                                        guard isDoubleClick(on: "grid", at: value.location) else { return }
-                                        let begin = self.start(of: self.slot(at: value.location))
-                                        fade { model.startDraft(at: begin, in: surface) }
-                                    }
-                            )
+                            .gesture(pressGesture(regions: hitRegions))
                         GeometryReader { geometry in
-                            let columnWidth = dayWidth(total: geometry.size.width)
+                            let width = dayWidth(total: geometry.size.width)
                             ForEach(Array(days.enumerated()), id: \.element) { index, day in
                                 ForEach(KeyedEntry.keyed(DayLayout.place(items(on: day)))) { keyed in
-                                    eventView(keyed.entry, day: day, index: index, width: columnWidth)
+                                    eventView(keyed.entry, day: day, index: index, width: width)
                                 }
-                                moveOverlay(day: day, index: index, width: columnWidth)
+                                moveOverlay(day: day, index: index, width: width)
                                 if Calendar.current.isDateInToday(day) {
-                                    let x = labelWidth + gap + CGFloat(index) * columnWidth
+                                    let x = labelWidth + gap + CGFloat(index) * width
                                     NowLine(dayStart: day, hourHeight: hourHeight, leading: 0)
-                                        .frame(width: columnWidth + 4, alignment: .leading)
+                                        .frame(width: width + 4, alignment: .leading)
                                         .offset(x: x - 4)
-                                        .allowsHitTesting(false)
                                 }
                             }
-                            draftLayer(total: geometry.size.width, columnWidth: columnWidth)
                         }
+                        .allowsHitTesting(false)
+                        // Outside the events' container: moving the new plan does not
+                        // lay the events out again.
+                        DraftLayer(model: model, days: days, surface: surface,
+                                   total: gridWidth, columnWidth: columnWidth)
                     }
                     .frame(height: metrics.dayHeight)
                 }
@@ -230,45 +215,6 @@ struct DayTimeline: View {
             .offsetBy(dx: CGFloat(index) * width, dy: 0)
     }
 
-    // MARK: The new plan
-
-    @ViewBuilder
-    private func draftLayer(total: CGFloat, columnWidth: CGFloat) -> some View {
-        if let draft = model.draft, model.draftSurface == surface,
-           let index = days.firstIndex(where: { Calendar.current.isDate(draft.start, inSameDayAs: $0) }) {
-            let day = days[index]
-            let box = rect(for: Interval(start: draft.start, end: draft.end), day: day, index: index, width: columnWidth)
-            DraftBlock(draft: draft, height: box.height)
-                .frame(width: box.width, height: box.height)
-                .transition(.opacity)
-                .gesture(draftGesture(.whole))
-                .overlay(alignment: .top) {
-                    ResizeHandle().offset(y: -3).gesture(draftGesture(.top))
-                }
-                .overlay(alignment: .bottom) {
-                    ResizeHandle().offset(y: 3).gesture(draftGesture(.bottom))
-                }
-                .offset(x: box.minX, y: box.minY)
-            // The editor sits under the plan, or above it near the end of the day.
-            // In a narrow week column it is wider than the plan and kept on screen.
-            let cardHeight: CGFloat = 104
-            let cardWidth = max(box.width, min(280, total - labelWidth - gap))
-            let cardX = min(box.minX, total - cardWidth)
-            let below = box.maxY + 6 + cardHeight <= metrics.dayHeight
-            DraftCard(
-                draft: draft,
-                onSave: { title in fade { model.saveDraft(title: title) } },
-                onCancel: { fade { model.cancelDraft() } },
-                onMove: { model.moveDraft(to: $0) },
-                onEnd: { model.updateDraft(start: draft.start, end: $0) }
-            )
-            .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: below ? .top : .bottom)))
-            .id(draft.editing.map { "\($0.eventID)\($0.occurrenceStart)" } ?? "new")
-            .frame(width: cardWidth)
-            .offset(x: cardX, y: below ? box.maxY + 6 : box.minY - 6 - cardHeight)
-        }
-    }
-
     // MARK: Moving
 
     private func key(for item: DayItem) -> String? {
@@ -279,7 +225,7 @@ struct DayTimeline: View {
     private func isBeingMoved(_ item: DayItem) -> Bool {
         if let drag, drag.minutes != 0, drag.key == key(for: item) { return true }
         if let preview = model.movePreview, preview.info == item.move { return true }
-        if let editing = model.draft?.editing, model.draftSurface == surface, editing == item.move { return true }
+        if let editing = model.draftEditing, model.draftSurface == surface, editing == item.move { return true }
         return false
     }
 
@@ -292,26 +238,7 @@ struct DayTimeline: View {
         EventBox(item: item, height: box.height, appearance: isBeingMoved(item) ? .ghost : .normal,
                  isSelected: selectedKey == selection)
             .frame(width: box.width, height: box.height)
-            .onHover { inside in
-                if inside { pointer.hoveredKey = selection } else if pointer.hoveredKey == selection { pointer.hoveredKey = nil }
-            }
             .offset(x: box.minX, y: box.minY)
-            .gesture(dragGesture(for: item, day: day), including: item.move == nil ? .subviews : .all)
-            // Selected the moment the button goes down, like in Calendar, rather
-            // than after the system waits to see whether it is a double click.
-            .simultaneousGesture(
-                DragGesture(minimumDistance: 0, coordinateSpace: .global)
-                    .onChanged { _ in
-                        if selectedKey != selection {
-                            withAnimation(.easeOut(duration: 0.1)) { selectedKey = selection }
-                        }
-                    }
-                    .onEnded { value in
-                        guard item.move != nil, isDoubleClick(on: selection, at: value.location) else { return }
-                        fade { model.startEdit(item, in: surface) }
-                    }
-            )
-            .contextMenu { contextMenu(for: item, day: day) }
     }
 
     /// The plan following the pointer, or waiting at its new place.
@@ -346,21 +273,70 @@ struct DayTimeline: View {
         return Interval(start: start, end: start.addingTimeInterval(info.occurrenceEnd.timeIntervalSince(info.occurrenceStart)))
     }
 
-    /// Moves stay inside the plan's own day in this version.
-    private func dragGesture(for item: DayItem, day: Date) -> some Gesture {
-        DragGesture(minimumDistance: 4, coordinateSpace: .global)
+    /// Every left click on the grid. An event is selected the moment the
+    /// button goes down, like in Calendar; a plan dragged by more than 4 points
+    /// moves (inside its own day, in this version); a double click edits a plan
+    /// or starts a new one on an empty spot.
+    private func pressGesture(regions: [GridRegion]) -> some Gesture {
+        DragGesture(minimumDistance: 0)
             .onChanged { value in
-                guard let info = item.move, let key = key(for: item) else { return }
-                let state = DragState(key: key, minutes: snappedMinutes(value.translation.height, info: info, day: day))
+                if pointer.press == nil {
+                    let hit = target(at: value.startLocation, in: regions)
+                    pointer.press = GridPress(target: hit)
+                    if case .event(let region) = hit {
+                        if selectedKey != region.key {
+                            withAnimation(.easeOut(duration: 0.1)) { selectedKey = region.key }
+                        }
+                    } else if selectedKey != nil {
+                        withAnimation(.easeOut(duration: 0.15)) { selectedKey = nil }
+                    }
+                }
+                guard case .event(let region)? = pointer.press?.target,
+                      let info = region.item.move, let key = key(for: region.item) else { return }
+                if pointer.press?.dragging != true {
+                    guard hypot(value.translation.width, value.translation.height) >= 4 else { return }
+                    pointer.press?.dragging = true
+                }
+                let state = DragState(key: key, minutes: snappedMinutes(value.translation.height, info: info, day: region.day))
                 if state != drag { drag = state }
             }
             .onEnded { value in
-                defer { drag = nil }
-                guard let info = item.move else { return }
-                let minutes = snappedMinutes(value.translation.height, info: info, day: day)
-                guard minutes != 0 else { return }
-                model.requestMove(item, to: info.occurrenceStart.addingTimeInterval(Double(minutes) * 60))
+                guard let press = pointer.press else { return }
+                pointer.press = nil
+                switch press.target {
+                case .event(let region):
+                    if press.dragging {
+                        drag = nil
+                        guard let info = region.item.move else { return }
+                        let minutes = snappedMinutes(value.translation.height, info: info, day: region.day)
+                        guard minutes != 0 else { return }
+                        model.requestMove(region.item, to: info.occurrenceStart.addingTimeInterval(Double(minutes) * 60))
+                    } else if region.item.move != nil, isDoubleClick(on: region.key, at: value.location) {
+                        fade { model.startEdit(region.item, in: surface) }
+                    }
+                case .slot(let slot):
+                    guard isDoubleClick(on: "grid", at: value.location) else { return }
+                    let begin = self.start(of: slot)
+                    fade { model.startDraft(at: begin, in: surface) }
+                }
             }
+    }
+
+    /// The events' frames, in the order they are drawn.
+    private func regions(columnWidth: CGFloat) -> [GridRegion] {
+        days.enumerated().flatMap { index, day in
+            DayLayout.place(items(on: day)).map { entry in
+                GridRegion(key: selectionKey(for: entry.item), item: entry.item, day: day,
+                           rect: rect(for: entry.item.interval, day: day, index: index, column: entry.column,
+                                      columns: entry.columns, width: columnWidth))
+            }
+        }
+    }
+
+    /// The topmost event under a point, or the quarter hour there.
+    private func target(at location: CGPoint, in regions: [GridRegion]) -> GridTarget {
+        if let region = regions.last(where: { $0.rect.contains(location) }) { return .event(region) }
+        return .slot(slot(at: location))
     }
 
     /// Steps of 15 minutes, kept inside the day on screen.
@@ -369,69 +345,19 @@ struct DayTimeline: View {
                       start: info.occurrenceStart, end: info.occurrenceEnd, dayStart: day)
     }
 
-    @ViewBuilder
-    private func contextMenu(for item: DayItem, day: Date) -> some View {
-        if item.move != nil {
-            Button("Edit…") { fade { model.startEdit(item, in: surface) } }
-        }
-        if let openInWindow {
-            Button("Open in full window") { openInWindow(day) }
-        } else if item.kind == .work {
-            // Holds never changes work meetings; Apple Calendar does.
-            Button("Edit in work calendar") { model.openInCalendar(item) }
-        }
-        if let info = item.move {
-            Divider()
-            Button("Move 15 minutes later") { model.requestMove(item, to: info.occurrenceStart.addingTimeInterval(15 * 60)) }
-            Button("Move 30 minutes later") { model.requestMove(item, to: info.occurrenceStart.addingTimeInterval(30 * 60)) }
-            Button("Move 1 hour later") { model.requestMove(item, to: info.occurrenceStart.addingTimeInterval(60 * 60)) }
-            Divider()
-            Button(role: .destructive) { model.requestDelete(item) } label: {
-                Label {
-                    Text("Delete").foregroundStyle(HoldsPalette.deleteRed)
-                } icon: {
-                    Image(systemName: "trash").foregroundStyle(HoldsPalette.deleteRed)
-                }
-            }
-        } else if case .personal = item.kind, !item.isAllDay {
-            Divider()
-            Text("Holds can't move this plan")
-        }
-    }
-
-    /// Drag the new plan by its body to move it, or by its top or bottom edge
-    /// to change when it starts or ends. Steps of 15 minutes.
-    private func draftGesture(_ edge: DraftEdge) -> some Gesture {
-        // Measured in window coordinates: the plan itself moves while it is
-        // dragged, and measuring against its own moving frame made it jump.
-        DragGesture(minimumDistance: 2, coordinateSpace: .global)
-            .onChanged { value in
-                if draftOrigin == nil { draftOrigin = model.draft }
-                guard let origin = draftOrigin else { return }
-                let minutes = metrics.snappedMinutes(forDistance: value.translation.height)
-                let shift = TimeInterval(minutes * 60)
-                switch edge {
-                case .top: model.updateDraft(start: origin.start.addingTimeInterval(shift), end: origin.end)
-                case .bottom: model.updateDraft(start: origin.start, end: origin.end.addingTimeInterval(shift))
-                case .whole: model.moveDraft(to: origin.start.addingTimeInterval(shift))
-                }
-            }
-            .onEnded { _ in draftOrigin = nil }
-    }
-
     /// Our own double-click check. SwiftUI's double-tap gesture stopped firing
     /// next to the instant press handler, so clicks are timed here instead,
     /// with the system's double-click speed.
     private func isDoubleClick(on target: String, at location: CGPoint) -> Bool {
         let now = Date()
-        if let last = lastClick, last.target == target,
+        if let last = pointer.lastClick, last.target == target,
            now.timeIntervalSince(last.time) <= NSEvent.doubleClickInterval,
            abs(last.location.x - location.x) < 6, abs(last.location.y - location.y) < 6 {
             // A third quick click starts counting again instead of firing twice.
-            lastClick = nil
+            pointer.lastClick = nil
             return true
         }
-        lastClick = LastClick(target: target, time: now, location: location)
+        pointer.lastClick = GridClick(target: target, time: now, location: location)
         return false
     }
 
@@ -449,7 +375,9 @@ struct DayTimeline: View {
     private func startRightClickMonitor() {
         guard rightClickMonitor == nil else { return }
         rightClickMonitor = NSEvent.addLocalMonitorForEvents(matching: .rightMouseDown) { event in
-            MainActor.assumeIsolated { selectedKey = pointer.hoveredKey }
+            MainActor.assumeIsolated {
+                if case .event(let region)? = pointer.target { selectedKey = region.key } else { selectedKey = nil }
+            }
             return event
         }
     }
@@ -480,9 +408,7 @@ struct DayTimeline: View {
     }
 
     static func range(_ interval: Interval) -> String {
-        let start = interval.start.formatted(date: .omitted, time: .shortened)
-        let end = interval.end.formatted(date: .omitted, time: .shortened)
-        return "\(start) to \(end)"
+        ClockText.range(interval.start, interval.end)
     }
 }
 
@@ -513,17 +439,44 @@ private struct GridSlot: Equatable {
     var minutes: Int
 }
 
-/// The pointer over the grid. `slot` is read only by the empty-slot menu;
-/// `hoveredKey` only by the right-click monitor, outside any view body.
-@Observable
-private final class GridPointer {
-    var slot: GridSlot?
-    @ObservationIgnored var hoveredKey: String?
+/// An event's frame in the grid, for working out what was clicked.
+private struct GridRegion: Equatable {
+    let key: String
+    let item: DayItem
+    let day: Date
+    let rect: CGRect
 }
 
-/// The menu on an empty part of the grid. A view of its own, so a pointer
-/// that moves to another quarter hour updates this menu and not the grid.
-private struct EmptySlotMenu: View {
+/// What the pointer is over: an event, or an empty quarter hour.
+private enum GridTarget: Equatable {
+    case event(GridRegion)
+    case slot(GridSlot)
+}
+
+/// A click in progress: where it began, and whether it has become a drag.
+private struct GridPress {
+    let target: GridTarget
+    var dragging = false
+}
+
+private struct GridClick {
+    let target: String
+    let time: Date
+    let location: CGPoint
+}
+
+/// The pointer over the grid. `target` is read only by the right-click menu;
+/// the rest only by the mouse handlers, outside any view body.
+@Observable
+private final class GridPointer {
+    var target: GridTarget?
+    @ObservationIgnored var press: GridPress?
+    @ObservationIgnored var lastClick: GridClick?
+}
+
+/// The right-click menu, for the event under the pointer or the empty spot.
+/// A view of its own, so a pointer that moves updates this menu and not the grid.
+private struct GridMenu: View {
     let pointer: GridPointer
     let model: AppModel
     let surface: DraftSurface
@@ -532,9 +485,52 @@ private struct EmptySlotMenu: View {
     let start: (GridSlot?) -> Date
 
     var body: some View {
-        let slot = pointer.slot
+        if case .event(let region)? = pointer.target {
+            eventMenu(region.item, day: region.day)
+        } else {
+            emptyMenu(pointerSlot)
+        }
+    }
+
+    private var pointerSlot: GridSlot? {
+        if case .slot(let slot)? = pointer.target { return slot }
+        return nil
+    }
+
+    @ViewBuilder
+    private func eventMenu(_ item: DayItem, day: Date) -> some View {
+        if item.move != nil {
+            Button("Edit…") { fade { model.startEdit(item, in: surface) } }
+        }
+        if let openInWindow {
+            Button("Open in full window") { openInWindow(day) }
+        } else if item.kind == .work {
+            // Holds never changes work meetings; Apple Calendar does.
+            Button("Edit in work calendar") { model.openInCalendar(item) }
+        }
+        if let info = item.move {
+            Divider()
+            Button("Move 15 minutes later") { model.requestMove(item, to: info.occurrenceStart.addingTimeInterval(15 * 60)) }
+            Button("Move 30 minutes later") { model.requestMove(item, to: info.occurrenceStart.addingTimeInterval(30 * 60)) }
+            Button("Move 1 hour later") { model.requestMove(item, to: info.occurrenceStart.addingTimeInterval(60 * 60)) }
+            Divider()
+            Button(role: .destructive) { model.requestDelete(item) } label: {
+                Label {
+                    Text("Delete").foregroundStyle(HoldsPalette.deleteRed)
+                } icon: {
+                    Image(systemName: "trash").foregroundStyle(HoldsPalette.deleteRed)
+                }
+            }
+        } else if case .personal = item.kind, !item.isAllDay {
+            Divider()
+            Text("Holds can't move this plan")
+        }
+    }
+
+    @ViewBuilder
+    private func emptyMenu(_ slot: GridSlot?) -> some View {
         let begin = self.start(slot)
-        let time = begin.formatted(date: .omitted, time: .shortened)
+        let time = ClockText.time(begin)
         let calendars = model.creatableCalendars
         Button("New plan at \(time)") { fade { model.startDraft(at: begin, in: surface) } }
             .disabled(calendars.isEmpty)
@@ -581,5 +577,101 @@ private struct KeyedEntry: Identifiable {
             seen[base] = count + 1
             return KeyedEntry(id: count == 0 ? base : "\(base)#\(count)", entry: entry)
         }
+    }
+}
+
+/// The new plan and its editor. A view of its own: dragging the plan changes
+/// the draft on every quarter hour, and only this layer follows it, not the grid.
+private struct DraftLayer: View {
+    let model: AppModel
+    let days: [Date]
+    let surface: DraftSurface
+    let total: CGFloat
+    let columnWidth: CGFloat
+
+    /// The new plan as it was when a drag on it began. While it is set the
+    /// editor card is hidden and a small bubble shows the time, as when an
+    /// event is moved: redrawing the card's text and time fields on every
+    /// quarter hour cost more than everything else in the drag.
+    @State private var draftOrigin: DraftPlan?
+    /// The name typed so far, kept here so it survives the card being hidden.
+    @State private var title = ""
+    private let metrics = GridMetrics()
+
+    private enum Edge { case top, bottom, whole }
+
+    var body: some View {
+        if let draft = model.draft, model.draftSurface == surface,
+           let index = days.firstIndex(where: { Calendar.current.isDate(draft.start, inSameDayAs: $0) }) {
+            let day = days[index]
+            let box = metrics.rect(for: Interval(start: draft.start, end: draft.end), dayStart: day,
+                                   column: 0, columns: 1, width: columnWidth)
+                .offsetBy(dx: CGFloat(index) * columnWidth, dy: 0)
+            DraftBlock(draft: draft, height: box.height)
+                .frame(width: box.width, height: box.height)
+                .transition(.opacity)
+                .gesture(dragGesture(.whole))
+                .overlay(alignment: .top) {
+                    ResizeHandle().offset(y: -3).gesture(dragGesture(.top))
+                }
+                .overlay(alignment: .bottom) {
+                    ResizeHandle().offset(y: 3).gesture(dragGesture(.bottom))
+                }
+                .offset(x: box.minX, y: box.minY)
+            // The editor sits under the plan, or above it near the end of the day.
+            // In a narrow week column it is wider than the plan and kept on screen.
+            let cardHeight: CGFloat = 104
+            let cardWidth = max(box.width, min(280, total - metrics.labelWidth - metrics.gap))
+            let cardX = min(box.minX, total - cardWidth)
+            let below = box.maxY + 6 + cardHeight <= metrics.dayHeight
+            if draftOrigin == nil {
+                DraftCard(
+                    draft: draft,
+                    title: $title,
+                    onSave: { title in fade { model.saveDraft(title: title) } },
+                    onCancel: { fade { model.cancelDraft() } },
+                    onMove: { model.moveDraft(to: $0) },
+                    onEnd: { model.updateDraft(start: draft.start, end: $0) }
+                )
+                .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: below ? .top : .bottom)))
+                .id(draft.editing.map { "\($0.eventID)\($0.occurrenceStart)" } ?? "new")
+                .frame(width: cardWidth)
+                .offset(x: cardX, y: below ? box.maxY + 6 : box.minY - 6 - cardHeight)
+            } else {
+                TimeBubble(text: DayTimeline.range(Interval(start: draft.start, end: draft.end)))
+                    .offset(x: max(box.maxX - 96, box.minX), y: max(box.minY - 20, 0))
+                    .allowsHitTesting(false)
+            }
+        }
+        // A new plan or another edit starts with its own name.
+        Color.clear
+            .frame(width: 0, height: 0)
+            .onChange(of: model.draftSerial, initial: true) { title = model.draft?.title ?? "" }
+    }
+
+    /// Drag the new plan by its body to move it, or by its top or bottom edge
+    /// to change when it starts or ends. Steps of 15 minutes.
+    private func dragGesture(_ edge: Edge) -> some Gesture {
+        // Measured in window coordinates: the plan itself moves while it is
+        // dragged, and measuring against its own moving frame made it jump.
+        DragGesture(minimumDistance: 2, coordinateSpace: .global)
+            .onChanged { value in
+                if draftOrigin == nil {
+                    withAnimation(.easeOut(duration: 0.12)) { draftOrigin = model.draft }
+                }
+                guard let origin = draftOrigin else { return }
+                let minutes = metrics.snappedMinutes(forDistance: value.translation.height)
+                let shift = TimeInterval(minutes * 60)
+                switch edge {
+                case .top: model.updateDraft(start: origin.start.addingTimeInterval(shift), end: origin.end)
+                case .bottom: model.updateDraft(start: origin.start, end: origin.end.addingTimeInterval(shift))
+                case .whole: model.moveDraft(to: origin.start.addingTimeInterval(shift))
+                }
+            }
+            .onEnded { _ in withAnimation(.easeOut(duration: 0.18)) { draftOrigin = nil } }
+    }
+
+    private func fade(_ change: () -> Void) {
+        withAnimation(.easeOut(duration: 0.18), change)
     }
 }

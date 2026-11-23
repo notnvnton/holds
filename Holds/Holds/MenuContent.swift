@@ -291,7 +291,7 @@ struct MenuContent: View {
                 VStack(alignment: .leading, spacing: 4) {
                     ForEach(Array((model.engine?.log ?? []).suffix(30).reversed())) { entry in
                         HStack(alignment: .firstTextBaseline, spacing: 8) {
-                            Text(entry.date, format: .dateTime.hour().minute())
+                            Text(ClockText.time(entry.date))
                                 .monospacedDigit()
                                 .foregroundStyle(.secondary)
                             Text(entry.text)

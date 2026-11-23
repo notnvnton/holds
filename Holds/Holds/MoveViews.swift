@@ -45,7 +45,7 @@ private struct UndoPillContent: View {
 
     private var headline: String {
         guard let newStart = move.newStart else { return "\(move.title) will be deleted" }
-        return "\(move.title) moves to \(newStart.formatted(date: .omitted, time: .shortened))"
+        return "\(move.title) moves to \(ClockText.time(newStart))"
     }
 
     /// When the countdown began; the seconds tick on whole seconds from here.
@@ -116,7 +116,7 @@ struct SeriesCard: View {
             guard let newStart = question.newStart else {
                 return "Delete only on \(day), or this one and every later one?"
             }
-            let time = newStart.formatted(date: .omitted, time: .shortened)
+            let time = ClockText.time(newStart)
             return "Move to \(time) only on \(day), or on this day and every later one?"
         }()
         VStack(alignment: .leading, spacing: 12) {
@@ -295,18 +295,19 @@ struct DraftCard: View {
     let onMove: (Date) -> Void
     /// A new end typed in.
     let onEnd: (Date) -> Void
-    @State private var title: String
+    /// Kept by the grid, so the name survives the card being hidden during a drag.
+    @Binding var title: String
     @FocusState private var focused: Bool
     @Environment(\.colorScheme) private var scheme
 
-    init(draft: DraftPlan, onSave: @escaping (String) -> Void, onCancel: @escaping () -> Void,
-         onMove: @escaping (Date) -> Void, onEnd: @escaping (Date) -> Void) {
+    init(draft: DraftPlan, title: Binding<String>, onSave: @escaping (String) -> Void,
+         onCancel: @escaping () -> Void, onMove: @escaping (Date) -> Void, onEnd: @escaping (Date) -> Void) {
         self.draft = draft
+        _title = title
         self.onSave = onSave
         self.onCancel = onCancel
         self.onMove = onMove
         self.onEnd = onEnd
-        _title = State(initialValue: draft.title)
     }
 
     var body: some View {

@@ -163,6 +163,6 @@ extension AppModel {
             return .problem("Held back \(count) deletions. That many at once looks like a mistake.")
         }
         guard let last = engine.lastPassAt else { return .upToDate("Not checked yet") }
-        return .upToDate("Last checked at " + last.formatted(date: .omitted, time: .shortened))
+        return .upToDate("Last checked at " + ClockText.time(last))
     }
 }

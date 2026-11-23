@@ -63,7 +63,7 @@ struct PhoneSettingsView: View {
                         note: "Holds updates when you open it, and in the background when iOS allows. iOS sets that pace."
                     ) {
                         ValueRow(title: "Last updated",
-                                 value: model.engine?.lastPassAt?.formatted(date: .omitted, time: .shortened) ?? "Not yet")
+                                 value: model.engine?.lastPassAt.map(ClockText.time) ?? "Not yet")
                             .padding(.horizontal, Space.card)
                         RowDivider()
                         Button {

@@ -94,9 +94,7 @@ public struct EventBox: View {
     }
 
     private var timeRange: String {
-        let start = item.interval.start.formatted(date: .omitted, time: .shortened)
-        let end = item.interval.end.formatted(date: .omitted, time: .shortened)
-        return "\(start) to \(end)"
+        ClockText.range(item.interval.start, item.interval.end)
     }
 
     public var body: some View {

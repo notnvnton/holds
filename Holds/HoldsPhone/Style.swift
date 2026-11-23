@@ -304,9 +304,7 @@ struct PairCard: View {
     /// "Mon 18:00 to 19:30"
     static func span(_ interval: Interval) -> String {
         let day = interval.start.formatted(.dateTime.weekday(.abbreviated))
-        let start = interval.start.formatted(date: .omitted, time: .shortened)
-        let end = interval.end.formatted(date: .omitted, time: .shortened)
-        return "\(day) \(start) to \(end)"
+        return "\(day) \(ClockText.range(interval.start, interval.end))"
     }
 }
 
