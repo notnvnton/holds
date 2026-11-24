@@ -1,130 +1,430 @@
 import CalendarBridge
 import HoldsUI
 import SwiftUI
+import SyncCore
 
-/// Build B: a temporary home with the sync status and the activity log.
-/// My day replaces it in build C.
+/// My day, as in the mockups Day, 3 Days and Month: settings and sync status
+/// on top, the date and Today, the view switch, the day's summary, the grid
+/// that turns a page per swipe (or the month), and the legend. A tap opens an
+/// event in the system's event screen; a long press shows the event menu.
 struct HomeView: View {
     @Bindable var model: PhoneModel
+    @State private var state = MyDayState()
     @State private var showsSettings = false
 
     var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    StatusCard(model: model)
-                    if let message = model.message {
-                        Text(message)
-                            .font(.system(size: 14))
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 4)
-                    }
-                    ActivityCard(entries: model.engine?.log ?? [])
-                    Text("My day comes in the next build.")
-                        .font(.system(size: 13))
-                        .foregroundStyle(.tertiary)
-                        .frame(maxWidth: .infinity)
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Button {
+                    showsSettings = true
+                } label: {
+                    Image(systemName: "gearshape")
+                        .font(.system(size: 22))
+                        .foregroundStyle(Tone.link)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                 }
-                .padding(20)
+                .buttonStyle(.plain)
+                .accessibilityLabel("Settings")
+                Spacer()
+                StatusButton(model: model) { showsSettings = true }
             }
-            .scrollIndicators(.hidden)
-            .background(HoldsBackground())
-            .navigationTitle("Holds")
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button {
-                        showsSettings = true
-                    } label: {
-                        Image(systemName: "gearshape")
-                    }
-                    .tint(Tone.link)
-                    .accessibilityLabel("Settings")
+            .padding(.horizontal, -8)
+
+            HStack(alignment: .bottom, spacing: 12) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(subtitle)
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(Ink.secondary)
+                    Text(title)
+                        .font(.system(size: 26, weight: .semibold))
+                        .tracking(-0.39)
+                        .lineLimit(1)
                 }
+                Spacer(minLength: 0)
+                Button("Today") { state.goToday() }
+                    .buttonStyle(CapsuleGlassButtonStyle())
             }
-            .sheet(isPresented: $showsSettings) {
-                PhoneSettingsView(model: model)
-            }
-        }
-    }
-}
+            .padding(.top, -6)
 
-private struct StatusCard: View {
-    let model: PhoneModel
+            ViewSwitch(span: state.span) { state.setSpan($0) }
 
-    private var status: (symbol: String, color: Color, title: String, detail: String) {
-        guard model.isConfigured, let engine = model.engine else {
-            return ("gearshape.fill", HoldsPalette.amber, "Finish setup", "Choose your calendars in Settings.")
-        }
-        if model.isPaused {
-            return ("pause.circle.fill", .gray, "Paused", "Holds isn't changing your work calendar.")
-        }
-        if let error = engine.lastError {
-            return ("exclamationmark.triangle.fill", HoldsPalette.deleteRed, "Couldn't sync", error)
-        }
-        if engine.isPassing {
-            return ("arrow.triangle.2.circlepath.circle.fill", Tone.sage, "Updating", "Reading your calendars.")
-        }
-        let last = engine.lastPassAt.map { "Last updated \($0.formatted(date: .omitted, time: .shortened))." } ?? "Not updated yet."
-        if !model.isTestTarget {
-            return ("eye.circle.fill", HoldsPalette.amber, "Test mode",
-                    "Nothing is written: for now Holds writes only to “\(PhoneModel.testCalendarTitle)”. \(last)")
-        }
-        return ("checkmark.circle.fill", Tone.ok, "Up to date", last)
-    }
-
-    var body: some View {
-        let status = self.status
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(alignment: .top, spacing: 12) {
-                Image(systemName: status.symbol)
-                    .font(.system(size: 28))
-                    .foregroundStyle(status.color)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(status.title).font(.system(size: 18, weight: .semibold))
-                    Text(status.detail)
-                        .font(.system(size: 14))
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-            if let target = model.targetCalendar {
-                Text("Blocks go to \(target.title) · \(model.activeSourceIDs.count) personal calendar\(model.activeSourceIDs.count == 1 ? "" : "s")")
+            if state.span != .month {
+                Text(summary)
                     .font(.system(size: 13))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Ink.secondary)
             }
-            Button("Sync now") { model.syncNow() }
-                .buttonStyle(SagePrimaryButtonStyle())
-                .disabled(model.engine == nil || model.isPaused)
+            if let message = model.message {
+                Text(message)
+                    .font(.system(size: 13))
+                    .foregroundStyle(Ink.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            if state.span == .month {
+                MonthView(state: state, store: model.dayStore) { model.perform($0, on: $1) }
+                    .frame(maxHeight: .infinity, alignment: .top)
+            } else {
+                DayPager(state: state, store: model.dayStore, jump: state.jump,
+                         perform: { model.perform($0, on: $1) },
+                         create: { model.createPlan(at: $0) })
+                    .padding(.horizontal, -8)
+                    .frame(maxHeight: .infinity)
+            }
+
+            Legend()
+                .frame(maxWidth: .infinity)
         }
-        .padding(16)
-        .glassCard()
+        .padding(.horizontal, 20)
+        .confirmationDialog(
+            "\(model.seriesQuestion?.title ?? "") repeats",
+            // Closing the dialog may come before the tapped button's action;
+            // the cancel waits a turn so a real answer always wins.
+            isPresented: Binding(get: { model.seriesQuestion != nil },
+                                 set: { shown in
+                                     guard !shown else { return }
+                                     DispatchQueue.main.async { model.answerSeries(futureEvents: nil) }
+                                 }),
+            titleVisibility: .visible
+        ) {
+            let deleting = model.seriesQuestion?.newStart == nil
+            Button("Only this one", role: deleting ? .destructive : nil) { model.answerSeries(futureEvents: false) }
+            Button("This and all later ones", role: deleting ? .destructive : nil) {
+                model.answerSeries(futureEvents: true)
+            }
+            Button("Cancel", role: .cancel) { model.answerSeries(futureEvents: nil) }
+        }
+        .sheet(isPresented: $showsSettings) {
+            PhoneSettingsView(model: model)
+        }
+    }
+
+    // MARK: Header text
+
+    private var subtitle: String {
+        let calendar = Calendar.current
+        if state.span == .month {
+            return state.monthStart.formatted(.dateTime.year())
+        }
+        let days = state.days
+        guard let first = days.first, let last = days.last else { return "" }
+        if state.span == .threeDays {
+            return "\(Self.weekday(first)) to \(Self.weekday(last))"
+        }
+        if calendar.isDateInToday(first) { return "Today" }
+        if calendar.isDateInTomorrow(first) { return "Tomorrow" }
+        if calendar.isDateInYesterday(first) { return "Yesterday" }
+        let offset = calendar.dateComponents([.day], from: calendar.startOfDay(for: Date()), to: first).day ?? 0
+        return offset > 0 ? "In \(offset) days" : "\(-offset) days ago"
+    }
+
+    /// "Thu, 19 Nov"; for three days "19–21 Nov" or "30 Nov–2 Dec".
+    private var title: String {
+        if state.span == .month {
+            return state.monthStart.formatted(.dateTime.month(.wide))
+        }
+        let days = state.days
+        guard let first = days.first, let last = days.last else { return "" }
+        if state.span == .day {
+            return "\(Self.weekday(first)), \(Self.dayNumber(first)) \(Self.month(first))"
+        }
+        if Calendar.current.isDate(first, equalTo: last, toGranularity: .month) {
+            return "\(Self.dayNumber(first))–\(Self.dayNumber(last)) \(Self.month(last))"
+        }
+        return "\(Self.dayNumber(first)) \(Self.month(first))–\(Self.dayNumber(last)) \(Self.month(last))"
+    }
+
+    private static func weekday(_ date: Date) -> String { date.formatted(.dateTime.weekday(.abbreviated)) }
+    private static func dayNumber(_ date: Date) -> String { date.formatted(.dateTime.day()) }
+    private static func month(_ date: Date) -> String { date.formatted(.dateTime.month(.abbreviated)) }
+
+    /// "2 plans blocked at work · 1 not blocked yet · 3 meetings"
+    private var summary: String {
+        let items = state.days.flatMap { model.dayStore.box(for: $0).items }
+        let blocked = items.filter { $0.kind == .personal(.blocked) }.count
+        let pending = items.filter { $0.waitsForBlock() }.count
+        let meetings = items.filter { $0.kind == .work && !$0.isAllDay }.count
+        var parts: [String] = []
+        if blocked > 0 { parts.append("\(blocked) \(blocked == 1 ? "plan" : "plans") blocked at work") }
+        if pending > 0 { parts.append("\(pending) not blocked yet") }
+        if meetings > 0 { parts.append("\(meetings) \(meetings == 1 ? "meeting" : "meetings")") }
+        return parts.isEmpty ? "Nothing planned" : parts.joined(separator: " · ")
     }
 }
 
-private struct ActivityCard: View {
-    let entries: [EngineLogEntry]
+/// Text colours from the mockups.
+private enum Ink {
+    static let secondary = HoldsPalette.rgb(235, 235, 245, 0.62)
+}
+
+/// The sync status as a small circle. A tap syncs now, or opens Settings
+/// when there is nothing to sync yet.
+private struct StatusButton: View {
+    let model: PhoneModel
+    let openSettings: () -> Void
+    /// A pass with nothing to do ends within one frame, so after a tap the
+    /// arrows turn for a second: otherwise the tap looks ignored.
+    @State private var tapped = false
+
+    private enum Look {
+        case ok, updating, paused, setup, test, error(String)
+    }
+
+    private var look: Look {
+        guard model.isConfigured, let engine = model.engine else { return .setup }
+        if model.isPaused { return .paused }
+        if engine.isPassing || tapped { return .updating }
+        if let error = engine.lastError { return .error(error) }
+        if !model.isTestTarget { return .test }
+        return .ok
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Activity").font(.system(size: 17, weight: .medium))
-            if entries.isEmpty {
-                Text("Nothing yet.").font(.system(size: 14)).foregroundStyle(.secondary)
-            } else {
-                ForEach(entries.suffix(30).reversed()) { entry in
-                    HStack(alignment: .firstTextBaseline, spacing: 10) {
-                        Text(entry.date.formatted(date: .omitted, time: .standard))
-                            .font(.system(size: 12).monospacedDigit())
-                            .foregroundStyle(.tertiary)
-                        Text(entry.text)
-                            .font(.system(size: 13))
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
+        let look = self.look
+        Button {
+            switch look {
+            case .setup, .paused:
+                openSettings()
+            case .updating:
+                break
+            default:
+                tapped = true
+                model.syncNow()
+                Task {
+                    try? await Task.sleep(for: .seconds(1))
+                    tapped = false
                 }
             }
+        } label: {
+            ZStack {
+                Circle()
+                    .fill(fill(look))
+                    .overlay(Circle().strokeBorder(
+                        LinearGradient(colors: [Color.white.opacity(0.35), .clear], startPoint: .top, endPoint: .center),
+                        lineWidth: 0.5))
+                glyph(look)
+                    .foregroundStyle(.white)
+            }
+            .frame(width: 26, height: 26)
+            .frame(width: 44, height: 44)
+            .contentShape(Rectangle())
         }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .glassCard()
+        .buttonStyle(.plain)
+        .accessibilityLabel(label(look))
+    }
+
+    private func fill(_ look: Look) -> LinearGradient {
+        let colors: [Color]
+        switch look {
+        case .ok, .updating: colors = [HoldsPalette.rgb(111, 191, 142), HoldsPalette.rgb(78, 158, 110)]
+        case .paused: colors = [HoldsPalette.rgb(150, 150, 158), HoldsPalette.rgb(120, 120, 128)]
+        case .setup, .test: colors = [HoldsPalette.amber, HoldsPalette.amber.opacity(0.8)]
+        case .error: colors = [HoldsPalette.deleteRed, HoldsPalette.deleteRed.opacity(0.8)]
+        }
+        return LinearGradient(colors: colors, startPoint: .top, endPoint: .bottom)
+    }
+
+    @ViewBuilder
+    private func glyph(_ look: Look) -> some View {
+        switch look {
+        case .ok: Image(systemName: "checkmark").font(.system(size: 12, weight: .bold))
+        case .updating: Spinner()
+        case .paused: Image(systemName: "pause.fill").font(.system(size: 10, weight: .bold))
+        case .setup: Image(systemName: "gearshape.fill").font(.system(size: 13, weight: .semibold))
+        case .test: Image(systemName: "eye.fill").font(.system(size: 11, weight: .semibold))
+        case .error: Image(systemName: "exclamationmark").font(.system(size: 13, weight: .bold))
+        }
+    }
+
+    private func label(_ look: Look) -> String {
+        switch look {
+        case .ok:
+            let last = model.engine?.lastPassAt.map { " Last updated \(ClockText.time($0))." } ?? ""
+            return "Up to date.\(last) Tap to sync now"
+        case .updating: return "Updating"
+        case .paused: return "Paused. Tap to open Settings"
+        case .setup: return "Finish setup. Tap to open Settings"
+        case .test: return "Test mode: nothing is written. Tap to sync now"
+        case .error(let text): return "Couldn't sync: \(text). Tap to try again"
+        }
+    }
+}
+
+/// Two arrows turning while Holds reads the calendars. Runs only during a
+/// pass, a few seconds.
+private struct Spinner: View {
+    @State private var turning = false
+
+    var body: some View {
+        Image(systemName: "arrow.triangle.2.circlepath")
+            .font(.system(size: 12, weight: .bold))
+            .rotationEffect(.degrees(turning ? 360 : 0))
+            .animation(.linear(duration: 1).repeatForever(autoreverses: false), value: turning)
+            .onAppear { turning = true }
+    }
+}
+
+/// Day, 3 Days, Month, as in the mockups.
+private struct ViewSwitch: View {
+    let span: MyDayState.Span
+    let select: (MyDayState.Span) -> Void
+
+    var body: some View {
+        HStack(spacing: 2) {
+            segment("Day", isOn: span == .day) { select(.day) }
+            segment("3 Days", isOn: span == .threeDays) { select(.threeDays) }
+            segment("Month", isOn: span == .month) { select(.month) }
+        }
+        .padding(2)
+        .background {
+            let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+            shape.fill(LinearGradient(colors: [Color.white.opacity(0.07), Color.white.opacity(0.04)],
+                                      startPoint: .top, endPoint: .bottom))
+                .overlay(shape.strokeBorder(LinearGradient(colors: [Color.white.opacity(0.08), .clear],
+                                                           startPoint: .top, endPoint: .center), lineWidth: 0.5))
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("View")
+    }
+
+    private func segment(_ title: String, isOn: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 14, weight: .medium))
+                .foregroundStyle(.white)
+                .frame(maxWidth: .infinity, minHeight: 32)
+                .background {
+                    if isOn {
+                        let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        shape.fill(LinearGradient(colors: [Color.white.opacity(0.17), Color.white.opacity(0.10)],
+                                                  startPoint: .top, endPoint: .bottom))
+                            .overlay(shape.strokeBorder(LinearGradient(colors: [Color.white.opacity(0.2), .clear],
+                                                                       startPoint: .top, endPoint: .center),
+                                                        lineWidth: 0.5))
+                            .shadow(color: .black.opacity(0.3), radius: 1, y: 1)
+                    }
+                }
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(isOn ? .isSelected : [])
+    }
+}
+
+/// The Today button from the mockups: a small frosted capsule.
+private struct CapsuleGlassButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: 15, weight: .medium))
+            .foregroundStyle(.white)
+            .padding(.horizontal, 14)
+            .frame(minHeight: 34)
+            .background {
+                Capsule()
+                    .fill(LinearGradient(colors: [Color.white.opacity(0.13), Color.white.opacity(0.07)],
+                                         startPoint: .top, endPoint: .bottom))
+                    .overlay(Capsule().strokeBorder(LinearGradient(colors: [Color.white.opacity(0.16), .clear],
+                                                                   startPoint: .top, endPoint: .center),
+                                                    lineWidth: 0.5))
+                    .overlay(Capsule().fill(Color.white.opacity(configuration.isPressed ? 0.08 : 0)))
+            }
+            .contentShape(Capsule())
+    }
+}
+
+/// The move or deletion counting down, as on the Mac: what happens, the
+/// seconds left, and a ring that runs out around the Undo button. Nothing is
+/// written to the calendar before the ring is empty.
+struct UndoPill: View {
+    let change: PhonePendingChange
+    let undo: () -> Void
+    @State private var drained = false
+
+    private var headline: String {
+        guard let newStart = change.newStart else { return "\(change.title) will be deleted" }
+        return "\(change.title) moves to \(ClockText.time(newStart))"
+    }
+
+    private var began: Date { change.deadline.addingTimeInterval(-PhoneModel.undoSeconds) }
+
+    /// Share of the ring left when the pill appears.
+    private var startFraction: CGFloat {
+        CGFloat(max(change.deadline.timeIntervalSinceNow, 0) / PhoneModel.undoSeconds)
+    }
+
+    var body: some View {
+        HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(headline)
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                TimelineView(.periodic(from: began, by: 1)) { context in
+                    let seconds = Int(max(change.deadline.timeIntervalSince(context.date), 0).rounded(.up))
+                    Text(change.futureEvents
+                         ? "This and every later one, in \(seconds) s"
+                         : "In \(seconds) \(seconds == 1 ? "second" : "seconds")")
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(HoldsPalette.rgb(235, 235, 245, 0.62))
+                }
+            }
+            Button(action: undo) {
+                ZStack {
+                    Circle().stroke(Color.white.opacity(0.15), lineWidth: 3)
+                    Circle()
+                        .trim(from: 0, to: drained ? 0 : startFraction)
+                        .stroke(Tone.sage, style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                        .rotationEffect(.degrees(-90))
+                    Image(systemName: "arrow.uturn.backward")
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundStyle(.white)
+                }
+                .frame(width: 31, height: 31)
+                .frame(width: 44, height: 44)
+                .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Undo")
+        }
+        .padding(.leading, 16)
+        .padding(.trailing, 2)
+        .padding(.vertical, 2)
+        .background(Capsule().fill(HoldsPalette.rgb(51, 51, 54)))
+        .overlay(Capsule().strokeBorder(Color.white.opacity(0.14), lineWidth: 0.5))
+        .shadow(color: .black.opacity(0.45), radius: 9, y: 6)
+        .onAppear {
+            withAnimation(.linear(duration: max(change.deadline.timeIntervalSinceNow, 0))) { drained = true }
+        }
+    }
+}
+
+/// What the three kinds of event look like.
+private struct Legend: View {
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        HStack(spacing: 14) {
+            item(HoldsPalette.hold(scheme), dashed: false, "Blocked at work")
+            item(HoldsPalette.work(scheme), dashed: false, "Work")
+            item(HoldsPalette.hold(scheme), dashed: true, "Not blocked yet")
+        }
+        .font(.system(size: 12))
+        .foregroundStyle(Ink.secondary)
+    }
+
+    private func item(_ tint: HoldsPalette.Tint, dashed: Bool, _ text: String) -> some View {
+        HStack(spacing: 5) {
+            let shape = RoundedRectangle(cornerRadius: 3)
+            Group {
+                if dashed {
+                    shape.strokeBorder(tint.bar.opacity(0.78), style: StrokeStyle(lineWidth: 1, dash: [3, 2]))
+                } else {
+                    shape.fill(LinearGradient(colors: [tint.top, tint.bottom], startPoint: .top, endPoint: .bottom))
+                        .overlay(shape.strokeBorder(tint.bar, lineWidth: 0.5))
+                }
+            }
+            .frame(width: 11, height: 11)
+            Text(text)
+        }
     }
 }

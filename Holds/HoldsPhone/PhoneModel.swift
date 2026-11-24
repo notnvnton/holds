@@ -23,6 +23,26 @@ enum OnboardingStep {
     case promise, work, personal, preview, done
 }
 
+/// A move or a deletion waiting out the undo countdown. Nothing is written to
+/// the calendar until the countdown ends, as on the Mac.
+struct PhonePendingChange: Equatable {
+    let id = UUID()
+    let title: String
+    let info: MoveInfo
+    /// nil means the plan is being deleted.
+    let newStart: Date?
+    let futureEvents: Bool
+    let deadline: Date
+}
+
+/// A repeating plan is being moved or deleted: ask how far it goes.
+struct PhoneSeriesQuestion: Equatable {
+    let title: String
+    let info: MoveInfo
+    /// nil means the plan is being deleted.
+    let newStart: Date?
+}
+
 /// The iPhone's own model, written apart from the Mac's AppModel and
 /// following the same logic: the choices live in UserDefaults, and any
 /// change rebuilds one SyncEngine from them.
@@ -64,8 +84,14 @@ final class PhoneModel {
     private(set) var isAdding = false
     /// Set while the Remove all blocks question is on screen.
     private(set) var removeCount: Int?
+    /// The move or deletion counting down, and the question before it.
+    private(set) var pendingChange: PhonePendingChange?
+    private(set) var seriesQuestion: PhoneSeriesQuestion?
+    static let undoSeconds: TimeInterval = 10
 
     @ObservationIgnored private let bridge = CalendarBridge()
+    /// The days My day has read. Watched day by day, not through the model.
+    let dayStore = DayStore()
     @ObservationIgnored private let defaults = UserDefaults.standard
     @ObservationIgnored private var storeObserver: NSObjectProtocol?
     /// The engine runs only after the person agreed to add blocks.
@@ -97,6 +123,9 @@ final class PhoneModel {
         isPaused = defaults.bool(forKey: Keys.paused)
         engineEnabled = onboarded
         refresh()
+        dayStore.loader = { [weak self] start, end in
+            self?.dayItems(from: start, to: end)
+        }
     }
 
     // MARK: Access
@@ -125,6 +154,7 @@ final class PhoneModel {
         guard access == .full else {
             calendars = []
             stopEngine()
+            dayStore.reloadAll()
             return
         }
         observeStore()
@@ -146,7 +176,9 @@ final class PhoneModel {
         }
     }
 
+    /// Also on every calendar change, so My day follows it.
     private func reloadCalendars() {
+        defer { dayStore.reloadAll() }
         calendars = bridge.calendars().map {
             PhoneCalendar(
                 id: $0.calendarIdentifier,
@@ -326,6 +358,140 @@ final class PhoneModel {
         )
     }
 
+    // MARK: My day
+
+    /// One stretch of My day, merged as on the Mac: each personal plan once,
+    /// with its block as a status. nil when the calendars could not be read.
+    func dayItems(from start: Date, to end: Date) -> [DayItem]? {
+        guard access == .full, let targetID, targetCalendar != nil else { return [] }
+        do {
+            let snapshot = try bridge.snapshot(sourceIDs: activeSourceIDs, targetID: targetID, from: start, to: end)
+            return DayModel.items(sources: snapshot.sources, target: snapshot.target,
+                                  settings: settings(from: start, to: end), from: start, to: end)
+        } catch {
+            return nil
+        }
+    }
+
+    // MARK: Event actions
+
+    /// A tap or a menu line on an event in My day.
+    func perform(_ action: EventAction, on item: DayItem) {
+        switch action {
+        case .showDetails:
+            guard let event = ekEvent(for: item) else { return }
+            SystemEventScreens.showDetails(event)
+        case .edit:
+            guard let event = ekEvent(for: item) else { return }
+            // A countdown running on this plan is written first, so the
+            // editor shows what the person sees.
+            commitPendingChange()
+            SystemEventScreens.edit(event, store: bridge.store)
+        case .moveLater(let minutes):
+            guard let info = item.move else { return }
+            request(item, info: info, newStart: info.occurrenceStart.addingTimeInterval(Double(minutes) * 60))
+        case .delete:
+            guard let info = item.move else { return }
+            request(item, info: info, newStart: nil)
+        }
+    }
+
+    /// A new hour-long plan at `start`, in the system editor. Nothing is
+    /// saved until the person taps Add there; the engine then blocks it.
+    func createPlan(at start: Date) {
+        let calendar = activeSourceIDs
+            .compactMap { bridge.store.calendar(withIdentifier: $0) }
+            .first { $0.allowsContentModifications }
+        guard let calendar else {
+            message = "Choose a writable personal calendar in Settings to add plans."
+            return
+        }
+        commitPendingChange()
+        message = nil
+        let event = EKEvent(eventStore: bridge.store)
+        event.calendar = calendar
+        event.startDate = start
+        event.endDate = start.addingTimeInterval(3600)
+        SystemEventScreens.edit(event, store: bridge.store)
+    }
+
+    private func ekEvent(for item: DayItem) -> EKEvent? {
+        guard let ref = item.ref, let event = bridge.event(for: ref) else {
+            message = "Couldn't open this event: it changed a moment ago. Try again."
+            dayStore.reloadAll()
+            return nil
+        }
+        message = nil
+        return event
+    }
+
+    private func request(_ item: DayItem, info: MoveInfo, newStart: Date?) {
+        message = nil
+        if info.isRecurring {
+            seriesQuestion = PhoneSeriesQuestion(title: item.title, info: info, newStart: newStart)
+            updateMark()
+        } else {
+            startCountdown(title: item.title, info: info, newStart: newStart, futureEvents: false)
+        }
+    }
+
+    /// nil means Cancel.
+    func answerSeries(futureEvents: Bool?) {
+        guard let question = seriesQuestion else { return }
+        seriesQuestion = nil
+        updateMark()
+        guard let futureEvents else { return }
+        startCountdown(title: question.title, info: question.info, newStart: question.newStart,
+                       futureEvents: futureEvents)
+    }
+
+    func undoChange() {
+        pendingChange = nil
+        updateMark()
+    }
+
+    /// At the end of the countdown, and when Holds leaves the screen: iOS may
+    /// stop the app in the background, and the person still wanted the change.
+    func commitPendingChange() {
+        guard let change = pendingChange else { return }
+        pendingChange = nil
+        updateMark()
+        do {
+            if let newStart = change.newStart {
+                try bridge.moveEvent(change.info, to: newStart, futureEvents: change.futureEvents)
+            } else {
+                try bridge.deleteEvent(change.info, futureEvents: change.futureEvents)
+            }
+        } catch {
+            message = "Couldn't change “\(change.title)”: \(error)"
+        }
+        dayStore.reloadAll()
+    }
+
+    private func startCountdown(title: String, info: MoveInfo, newStart: Date?, futureEvents: Bool) {
+        // One change at a time: an earlier one still counting down is written now.
+        commitPendingChange()
+        let change = PhonePendingChange(title: title, info: info, newStart: newStart, futureEvents: futureEvents,
+                                        deadline: Date().addingTimeInterval(Self.undoSeconds))
+        pendingChange = change
+        updateMark()
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(Self.undoSeconds))
+            guard let self, self.pendingChange?.id == change.id else { return }
+            self.commitPendingChange()
+        }
+    }
+
+    private func updateMark() {
+        if let question = seriesQuestion {
+            dayStore.changing.set(question.info, newStart: question.newStart)
+        } else if let change = pendingChange {
+            dayStore.changing.set(change.info, newStart: change.newStart)
+        } else {
+            dayStore.changing.set(nil, newStart: nil)
+        }
+    }
+
     // MARK: Remove all blocks
 
     /// Past blocks go too, so nothing of Holds is left behind.
@@ -362,6 +528,8 @@ final class PhoneModel {
     // MARK: Engine
 
     private func restartEngine() {
+        // A new choice of calendars, block name or rules changes My day too.
+        dayStore.reloadAll()
         stopEngine()
         guard engineEnabled, isConfigured, let targetID else { return }
         let config = EngineConfig(

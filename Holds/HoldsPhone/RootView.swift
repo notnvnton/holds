@@ -1,4 +1,5 @@
 import CalendarBridge
+import HoldsUI
 import SwiftUI
 
 /// Onboarding until it is finished, then the home screen. Without full
@@ -11,12 +12,26 @@ struct RootView: View {
         ZStack {
             HoldsBackground()
             content
+            // The undo ring sits above everything on the home screen, apart
+            // from the grid's own views (build V1: it did not show inside My day).
+            if model.isOnboarded, model.access == .full, let change = model.pendingChange {
+                UndoPill(change: change) { model.undoChange() }
+                    .id(change.id)
+                    .padding(.trailing, 20)
+                    .padding(.bottom, 30)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                    .transition(.opacity.combined(with: .scale(scale: 0.95)))
+            }
         }
+        .animation(.easeOut(duration: 0.18), value: model.pendingChange)
         // Only the dark look is drawn so far; the light one comes later.
         .preferredColorScheme(.dark)
         .task { model.becameActive() }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { model.becameActive() }
+            // iOS may stop the app once it leaves the screen: a move or a
+            // deletion still counting down is written now.
+            if phase == .background { model.commitPendingChange() }
         }
     }
 

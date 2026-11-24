@@ -31,21 +31,110 @@ public struct NowLine: View {
 public struct EventBox: View {
     public enum Appearance: Sendable { case normal, ghost, lifted, moving }
 
+    /// Sizes of one look. The Mac look follows `scale`; iPhone has its own
+    /// sizes from the mockups, which one scale cannot reach.
+    public struct Style: Equatable {
+        public var titleSize: CGFloat
+        public var titleWeight: Font.Weight
+        public var titleKerning: CGFloat
+        public var detailSize: CGFloat
+        public var symbolSize: CGFloat
+        /// Below `smallHeight`: the title only. Below `tinyHeight`: a smaller
+        /// title with no padding.
+        public var smallHeight: CGFloat
+        public var tinyHeight: CGFloat
+        public var tinyTitleSize: CGFloat
+        public var tinySymbolSize: CGFloat
+        public var cornerRadius: CGFloat
+        public var barWidth: CGFloat
+        public var barInset: CGFloat
+        public var leading: CGFloat
+        public var trailing: CGFloat
+        public var top: CGFloat
+        public var bottom: CGFloat
+        public var smallTop: CGFloat
+        public var smallBottom: CGFloat
+        /// Outline strength of a plan being moved or deleted.
+        public var ghostStroke: Double = 0.4
+
+        public init(titleSize: CGFloat, titleWeight: Font.Weight, titleKerning: CGFloat, detailSize: CGFloat,
+                    symbolSize: CGFloat, smallHeight: CGFloat, tinyHeight: CGFloat, tinyTitleSize: CGFloat,
+                    tinySymbolSize: CGFloat, cornerRadius: CGFloat, barWidth: CGFloat, barInset: CGFloat,
+                    leading: CGFloat, trailing: CGFloat, top: CGFloat, bottom: CGFloat,
+                    smallTop: CGFloat, smallBottom: CGFloat) {
+            self.titleSize = titleSize
+            self.titleWeight = titleWeight
+            self.titleKerning = titleKerning
+            self.detailSize = detailSize
+            self.symbolSize = symbolSize
+            self.smallHeight = smallHeight
+            self.tinyHeight = tinyHeight
+            self.tinyTitleSize = tinyTitleSize
+            self.tinySymbolSize = tinySymbolSize
+            self.cornerRadius = cornerRadius
+            self.barWidth = barWidth
+            self.barInset = barInset
+            self.leading = leading
+            self.trailing = trailing
+            self.top = top
+            self.bottom = bottom
+            self.smallTop = smallTop
+            self.smallBottom = smallBottom
+        }
+
+        /// The Mac grid, unchanged since build A of stage 3.7.
+        public static func mac(scale: CGFloat = 1) -> Style {
+            Style(titleSize: 11.5 * scale, titleWeight: .semibold, titleKerning: -0.1, detailSize: 10.5 * scale,
+                  symbolSize: 8.5 * scale, smallHeight: 30 * scale, tinyHeight: 15 * scale,
+                  tinyTitleSize: 8.5 * scale, tinySymbolSize: 6.5 * scale, cornerRadius: 5, barWidth: 3,
+                  barInset: 2.5, leading: 10, trailing: 6, top: 3, bottom: 3, smallTop: 1, smallBottom: 1)
+        }
+
+        /// iPhone Day, from the mockup iDay: title 15 medium, time 12.5.
+        public static let phoneDay = Style(
+            titleSize: 15, titleWeight: .medium, titleKerning: -0.15, detailSize: 12.5, symbolSize: 11,
+            smallHeight: 36, tinyHeight: 15, tinyTitleSize: 11, tinySymbolSize: 8, cornerRadius: 7, barWidth: 3.5,
+            barInset: 3, leading: 12, trailing: 6, top: 4, bottom: 3, smallTop: 1, smallBottom: 0).ghost(0.75)
+
+        /// iPhone 3 Days, from the mockup i3Days: title 12.5 medium, time 11.
+        public static let phoneThreeDays = Style(
+            titleSize: 12.5, titleWeight: .medium, titleKerning: -0.125, detailSize: 11, symbolSize: 9,
+            smallHeight: 32, tinyHeight: 13, tinyTitleSize: 10, tinySymbolSize: 7, cornerRadius: 7, barWidth: 3.5,
+            barInset: 3, leading: 12, trailing: 6, top: 4, bottom: 3, smallTop: 1, smallBottom: 0).ghost(0.75)
+
+        /// The list under the iPhone month, from the mockup iMonth: 14.5 and 12.
+        public static let phoneList = Style(
+            titleSize: 14.5, titleWeight: .medium, titleKerning: -0.145, detailSize: 12, symbolSize: 10.5,
+            smallHeight: 34, tinyHeight: 15, tinyTitleSize: 11, tinySymbolSize: 8, cornerRadius: 7, barWidth: 3.5,
+            barInset: 3, leading: 12, trailing: 6, top: 4, bottom: 3, smallTop: 1, smallBottom: 0).ghost(0.75)
+
+        /// The same look with another outline strength for a plan being changed.
+        public func ghost(_ stroke: Double) -> Style {
+            var copy = self
+            copy.ghostStroke = stroke
+            return copy
+        }
+    }
+
     let item: DayItem
     let height: CGFloat
     var appearance: Appearance
     var isSelected: Bool
-    /// Text and symbol size: 1 on the Mac, larger on iPhone so a finger and an
-    /// eye at arm's length can use it. The small and tiny layouts scale with it.
-    var scale: CGFloat
+    var style: Style
 
+    /// The Mac look: text and symbols grow with `scale`.
     public init(item: DayItem, height: CGFloat, appearance: Appearance = .normal, isSelected: Bool = false,
                 scale: CGFloat = 1) {
+        self.init(item: item, height: height, appearance: appearance, isSelected: isSelected, style: .mac(scale: scale))
+    }
+
+    public init(item: DayItem, height: CGFloat, appearance: Appearance = .normal, isSelected: Bool = false,
+                style: Style) {
         self.item = item
         self.height = height
         self.appearance = appearance
         self.isSelected = isSelected
-        self.scale = scale
+        self.style = style
     }
     @Environment(\.colorScheme) private var scheme
 
@@ -99,9 +188,10 @@ public struct EventBox: View {
 
     public var body: some View {
         let tint = self.tint
+        let style = self.style
         let title = item.title.isEmpty ? "(No title)" : item.title
-        let small = height < 30 * scale
-        let tiny = height < 15 * scale
+        let small = height < style.smallHeight
+        let tiny = height < style.tinyHeight
         let detail: String? = {
             switch appearance {
             case .ghost, .lifted: return nil
@@ -113,25 +203,26 @@ public struct EventBox: View {
             HStack(spacing: tiny ? 2 : 4) {
                 if let symbol {
                     Image(systemName: symbol.name)
-                        .font(.system(size: (tiny ? 6.5 : 8.5) * scale, weight: .semibold))
+                        .font(.system(size: tiny ? style.tinySymbolSize : style.symbolSize, weight: .semibold))
                         .foregroundStyle(symbol.color ?? tint.title.opacity(0.85))
                 }
                 Text(title)
-                    .font(.system(size: (tiny ? 8.5 : 11.5) * scale, weight: .semibold))
-                    .kerning(-0.1)
+                    .font(.system(size: tiny ? style.tinyTitleSize : style.titleSize, weight: style.titleWeight))
+                    .kerning(style.titleKerning)
                     .foregroundStyle(tint.title)
                     .lineLimit(1)
             }
             if !small, let detail {
                 Text(detail)
-                    .font(.system(size: 10.5 * scale))
+                    .font(.system(size: style.detailSize))
                     .foregroundStyle(tint.detail)
                     .lineLimit(1)
             }
         }
-        .padding(.leading, 10)
-        .padding(.trailing, 6)
-        .padding(.vertical, tiny ? 0 : (small ? 1 : 3))
+        .padding(.leading, style.leading)
+        .padding(.trailing, style.trailing)
+        .padding(.top, tiny ? 0 : (small ? style.smallTop : style.top))
+        .padding(.bottom, tiny ? 0 : (small ? style.smallBottom : style.bottom))
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .opacity(appearance == .ghost ? 0.45 : (isPastPending ? 0.7 : 1))
         .background {
@@ -148,24 +239,24 @@ public struct EventBox: View {
         }
         .overlay(alignment: .leading) {
             if !isOutline {
-                RoundedRectangle(cornerRadius: 1.5)
+                RoundedRectangle(cornerRadius: style.barWidth / 2)
                     .fill(tint.bar)
-                    .frame(width: 3)
-                    .padding(.vertical, 2.5)
-                    .padding(.leading, 2.5)
+                    .frame(width: style.barWidth)
+                    .padding(.vertical, style.barInset)
+                    .padding(.leading, style.barInset)
             }
         }
         .overlay {
             if isOutline {
-                RoundedRectangle(cornerRadius: 5)
-                    .stroke(tint.bar.opacity(appearance == .ghost ? 0.4 : 0.75),
+                RoundedRectangle(cornerRadius: style.cornerRadius)
+                    .stroke(tint.bar.opacity(appearance == .ghost ? style.ghostStroke : 0.75),
                             style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
             }
         }
-        .clipShape(RoundedRectangle(cornerRadius: 5))
+        .clipShape(RoundedRectangle(cornerRadius: style.cornerRadius))
         .overlay {
             if isSelected {
-                RoundedRectangle(cornerRadius: 5).stroke(tint.bar.opacity(0.9), lineWidth: 1)
+                RoundedRectangle(cornerRadius: style.cornerRadius).stroke(tint.bar.opacity(0.9), lineWidth: 1)
             }
         }
         .shadow(color: .black.opacity(appearance == .lifted ? 0.35 : 0), radius: 8, y: 4)

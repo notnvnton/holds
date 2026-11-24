@@ -55,6 +55,22 @@ public struct MoveInfo: Equatable, Sendable {
     }
 }
 
+/// Where one occurrence of an event lives, to open it again on this device:
+/// any event, movable or not, personal or work. Valid only on this device and
+/// only until the calendars sync again; never used by the sync logic.
+public struct EventRef: Hashable, Sendable {
+    public let calendarID: String
+    public let eventID: String
+    /// Exact start of this occurrence, before rounding to the minute.
+    public let occurrenceStart: Date
+
+    public init(calendarID: String, eventID: String, occurrenceStart: Date) {
+        self.calendarID = calendarID
+        self.eventID = eventID
+        self.occurrenceStart = occurrenceStart
+    }
+}
+
 public struct SourceEvent: Sendable {
     /// Stable ID of the source calendar, taken from settings. No spaces, no colons.
     public var sourceID: String
@@ -68,6 +84,8 @@ public struct SourceEvent: Sendable {
     public var hasHoldsMarker: Bool
     /// Present when the person may move this event from the day view.
     public var move: MoveInfo?
+    /// Present when the event can be opened on this device.
+    public var ref: EventRef?
 
     public init(
         sourceID: String,
@@ -77,7 +95,8 @@ public struct SourceEvent: Sendable {
         isFree: Bool = false,
         isDeclined: Bool = false,
         hasHoldsMarker: Bool = false,
-        move: MoveInfo? = nil
+        move: MoveInfo? = nil,
+        ref: EventRef? = nil
     ) {
         self.sourceID = sourceID
         self.interval = interval
@@ -87,6 +106,7 @@ public struct SourceEvent: Sendable {
         self.isDeclined = isDeclined
         self.hasHoldsMarker = hasHoldsMarker
         self.move = move
+        self.ref = ref
     }
 }
 
@@ -98,13 +118,17 @@ public struct TargetEvent: Sendable {
     public var title: String
     public var notes: String?
     public var isAllDay: Bool
+    /// Present when the event can be opened on this device.
+    public var ref: EventRef?
 
-    public init(id: String, interval: Interval, title: String, notes: String? = nil, isAllDay: Bool = false) {
+    public init(id: String, interval: Interval, title: String, notes: String? = nil, isAllDay: Bool = false,
+                ref: EventRef? = nil) {
         self.id = id
         self.interval = interval
         self.title = title
         self.notes = notes
         self.isAllDay = isAllDay
+        self.ref = ref
     }
 }
 

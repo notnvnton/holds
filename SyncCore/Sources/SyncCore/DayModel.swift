@@ -25,15 +25,21 @@ public struct DayItem: Equatable, Sendable {
     /// The calendar's own id for the event, to open it in Apple Calendar.
     /// Set for work meetings; personal plans carry it in `move`.
     public let eventID: String?
+    /// Where to find this occurrence to show it: set for every event read from
+    /// the calendars, also the ones Holds may not move.
+    public let ref: EventRef?
 
     public init(kind: Kind, title: String, interval: Interval, isAllDay: Bool, move: MoveInfo? = nil,
-                eventID: String? = nil) {
+                eventID: String? = nil, ref: EventRef? = nil) {
         self.kind = kind
         self.title = title
         self.interval = interval
         self.isAllDay = isAllDay
         self.move = move
         self.eventID = eventID ?? move?.eventID
+        self.ref = ref ?? move.map {
+            EventRef(calendarID: $0.calendarID, eventID: $0.eventID, occurrenceStart: $0.occurrenceStart)
+        }
     }
 }
 
@@ -77,7 +83,7 @@ public enum DayModel {
                 meetingIntervals.insert(event.interval)
             }
             rows.append(DayItem(kind: .work, title: event.title, interval: event.interval, isAllDay: event.isAllDay,
-                                eventID: event.id))
+                                eventID: event.id, ref: event.ref))
         }
 
         for event in personal {
@@ -91,7 +97,7 @@ public enum DayModel {
             }
             rows.append(DayItem(
                 kind: .personal(status), title: event.title, interval: event.interval,
-                isAllDay: event.isAllDay, move: event.move))
+                isAllDay: event.isAllDay, move: event.move, ref: event.ref))
         }
 
         return rows.sorted { a, b in

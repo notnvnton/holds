@@ -1,0 +1,234 @@
+import HoldsUI
+import SwiftUI
+import SyncCore
+
+/// Month, as in the mockup iMonth: the month in a frosted card, a dot under
+/// days with personal plans, and the picked day's events below. The first
+/// tap picks a day, a second tap on it opens it as Day. A swipe across the
+/// card turns the month.
+struct MonthView: View {
+    let state: MyDayState
+    let store: DayStore
+    let perform: (EventAction, DayItem) -> Void
+    @State private var boxes: [DayBox] = []
+
+    var body: some View {
+        let days = Self.days(of: state.monthStart)
+        VStack(alignment: .leading, spacing: 12) {
+            MonthCard(month: state.monthStart, selected: state.monthSelected, boxes: boxes) { day in
+                state.pickInMonth(day)
+            }
+            DayList(box: store.box(for: state.monthSelected), perform: perform)
+            Spacer(minLength: 0)
+        }
+        // A swipe anywhere in Month turns it, the empty space under the list
+        // included (Anton, build V2). Alongside the day buttons: as a plain
+        // gesture the buttons took every touch (build V).
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .contentShape(Rectangle())
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 24)
+                .onEnded { value in
+                    let dx = value.translation.width
+                    guard abs(dx) > 60, abs(dx) > abs(value.translation.height) else { return }
+                    withAnimation(.easeOut(duration: 0.2)) { state.shiftMonth(by: dx < 0 ? 1 : -1) }
+                }
+        )
+        .onAppear { boxes = store.monthBoxes(days) }
+        .onChange(of: state.monthStart) { _, start in boxes = store.monthBoxes(Self.days(of: start)) }
+    }
+
+    /// 42 days from the start of the week that holds the 1st, as in MiniMonth.
+    static func days(of month: Date) -> [Date] {
+        let calendar = Calendar.current
+        let start = calendar.dateInterval(of: .month, for: month)?.start ?? month
+        let weekday = calendar.component(.weekday, from: start)
+        let offset = (weekday - calendar.firstWeekday + 7) % 7
+        let first = calendar.date(byAdding: .day, value: -offset, to: start) ?? start
+        return (0..<42).compactMap { calendar.date(byAdding: .day, value: $0, to: first) }
+    }
+}
+
+/// The month grid in its card. Sizes from the mockup: weekday letters 11,
+/// numbers 16 in 34-point circles, dots 5, rows 46 apart by 2.
+private struct MonthCard: View {
+    let month: Date
+    let selected: Date
+    let boxes: [DayBox]
+    let pick: (Date) -> Void
+
+    private var symbols: [String] {
+        let calendar = Calendar.current
+        let symbols = calendar.veryShortStandaloneWeekdaySymbols
+        let first = calendar.firstWeekday - 1
+        return Array(symbols[first...] + symbols[..<first])
+    }
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 22, style: .continuous)
+        let days = MonthView.days(of: month)
+        Grid(horizontalSpacing: 0, verticalSpacing: 2) {
+            GridRow {
+                ForEach(Array(symbols.enumerated()), id: \.offset) { _, symbol in
+                    Text(symbol)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(HoldsPalette.rgb(235, 235, 245, 0.34))
+                        .frame(maxWidth: .infinity)
+                }
+            }
+            ForEach(0..<6, id: \.self) { row in
+                GridRow {
+                    ForEach(0..<7, id: \.self) { column in
+                        let index = row * 7 + column
+                        let day = days[index]
+                        MonthCell(day: day, month: month, selected: selected,
+                                  box: index < boxes.count && boxes[index].day == day ? boxes[index] : nil) {
+                            pick(day)
+                        }
+                    }
+                }
+            }
+        }
+        .padding(.top, 12)
+        .padding(.horizontal, 10)
+        .padding(.bottom, 8)
+        .background {
+            shape.fill(LinearGradient(colors: [Color.white.opacity(0.075), Color.white.opacity(0.045)],
+                                      startPoint: .top, endPoint: .bottom))
+                .overlay(shape.strokeBorder(Color.white.opacity(0.06), lineWidth: 0.5))
+                .overlay(shape.strokeBorder(LinearGradient(colors: [Color.white.opacity(0.10), .clear],
+                                                           startPoint: .top, endPoint: .center), lineWidth: 0.5))
+        }
+    }
+}
+
+private struct MonthCell: View {
+    let day: Date
+    let month: Date
+    let selected: Date
+    /// Watched on its own, so a day read again redraws one cell.
+    let box: DayBox?
+    let pick: () -> Void
+
+    var body: some View {
+        let calendar = Calendar.current
+        let inMonth = calendar.isDate(day, equalTo: month, toGranularity: .month)
+        let isToday = calendar.isDateInToday(day)
+        let isSelected = calendar.isDate(day, inSameDayAs: selected)
+        Button(action: pick) {
+            VStack(spacing: 3) {
+                Text("\(calendar.component(.day, from: day))")
+                    .font(.system(size: 16, weight: inMonth ? .medium : .regular).monospacedDigit())
+                    .foregroundStyle(inMonth || isToday ? Color.white : HoldsPalette.rgb(235, 235, 245, 0.34))
+                    .frame(width: 34, height: 34)
+                    .background {
+                        if isToday {
+                            Circle().fill(LinearGradient(
+                                colors: [HoldsPalette.rgb(111, 168, 153), HoldsPalette.rgb(84, 138, 125)],
+                                startPoint: .top, endPoint: .bottom))
+                        } else if isSelected {
+                            Circle().strokeBorder(HoldsPalette.rgb(125, 189, 175), lineWidth: 1.5)
+                        }
+                    }
+                Circle()
+                    .fill(HoldsPalette.rgb(125, 176, 164))
+                    .frame(width: 5, height: 5)
+                    .opacity(inMonth && (box?.hasPersonalPlan ?? false) ? 1 : 0)
+            }
+            .frame(maxWidth: .infinity, minHeight: 46)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text(day, format: .dateTime.weekday(.wide).day().month(.wide)))
+        .accessibilityHint(isSelected ? "Tap again to open the day" : "")
+    }
+}
+
+/// The picked day's events: time on the left, the event card on the right.
+/// A tap opens the event, a long press shows the same menu as in the grid.
+private struct DayList: View {
+    let box: DayBox
+    let perform: (EventAction, DayItem) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                // "Fri, 20 Nov" as in the mockup and the Day title, whatever the region's order.
+                Text("\(box.day.formatted(.dateTime.weekday(.abbreviated))), \(box.day.formatted(.dateTime.day())) \(box.day.formatted(.dateTime.month(.abbreviated)))")
+                    .font(.system(size: 17, weight: .semibold))
+                Spacer()
+                Text("Tap again to open")
+                    .font(.system(size: 13))
+                    .foregroundStyle(HoldsPalette.rgb(235, 235, 245, 0.62))
+            }
+            // A scroll view only when the day does not fit: then the space
+            // under a short list is plain and the month swipe works there.
+            ViewThatFits(in: .vertical) {
+                rows
+                ScrollView { rows }
+                    .scrollIndicators(.hidden)
+            }
+        }
+    }
+
+    private var rows: some View {
+        VStack(spacing: 4) {
+            if box.isLoaded && box.items.isEmpty {
+                Text("Nothing planned")
+                    .font(.system(size: 15))
+                    .foregroundStyle(HoldsPalette.rgb(235, 235, 245, 0.62))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.top, 8)
+            }
+            ForEach(ListRow.rows(box.items)) { row in
+                DayListRow(item: row.item, perform: perform)
+            }
+        }
+    }
+}
+
+private struct DayListRow: View {
+    let item: DayItem
+    let perform: (EventAction, DayItem) -> Void
+
+    var body: some View {
+        Button {
+            if item.ref != nil { perform(.showDetails, item) }
+        } label: {
+            HStack(spacing: 10) {
+                Text(item.isAllDay ? "All day" : ClockText.time(item.interval.start))
+                    .font(.system(size: 13).monospacedDigit())
+                    .foregroundStyle(HoldsPalette.rgb(235, 235, 245, 0.62))
+                    .lineLimit(1)
+                    .fixedSize()
+                    .frame(minWidth: 48, alignment: .leading)
+                EventBox(item: item, height: 46, style: .phoneList)
+                    .frame(height: 46)
+            }
+            .frame(minHeight: 50)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .contextMenu {
+            EventMenuItems(item: item) { action in perform(action, item) }
+        }
+    }
+}
+
+/// One event of the list, with an id that stays with the event.
+private struct ListRow: Identifiable {
+    let id: String
+    let item: DayItem
+
+    /// Every event of a day in list order. All-day events come first, as in Calendar.
+    static func rows(_ items: [DayItem]) -> [ListRow] {
+        var seen: [String: Int] = [:]
+        let ordered = items.filter(\.isAllDay) + items.filter { !$0.isAllDay }
+        return ordered.map { item in
+            let base = GridEntry.key(for: item)
+            let count = seen[base, default: 0]
+            seen[base] = count + 1
+            return ListRow(id: count == 0 ? base : "\(base)#\(count)", item: item)
+        }
+    }
+}

@@ -155,7 +155,10 @@ public final class CalendarBridge {
                     isFree: event.availability == .free,
                     isDeclined: Self.isDeclinedByMe(event),
                     hasHoldsMarker: isBlock,
-                    move: move
+                    move: move,
+                    ref: event.eventIdentifier.map {
+                        EventRef(calendarID: sourceID, eventID: $0, occurrenceStart: event.startDate)
+                    }
                 ))
             }
         }
@@ -174,7 +177,10 @@ public final class CalendarBridge {
                 interval: Interval(start: event.startDate, end: event.endDate),
                 title: event.title ?? "",
                 notes: event.notes,
-                isAllDay: event.isAllDay
+                isAllDay: event.isAllDay,
+                ref: event.eventIdentifier.map {
+                    EventRef(calendarID: targetID, eventID: $0, occurrenceStart: event.startDate)
+                }
             ))
         }
 
@@ -233,6 +239,22 @@ public final class CalendarBridge {
 
         try store.commit()
         return result
+    }
+
+    /// The occurrence the person tapped, to show it in the system's event
+    /// screens. Unlike moving, any event qualifies. nil if it is gone or has
+    /// moved since the day was read.
+    public func event(for ref: EventRef) -> EKEvent? {
+        guard let calendar = try? calendar(id: ref.calendarID) else { return nil }
+        let predicate = store.predicateForEvents(
+            withStart: ref.occurrenceStart.addingTimeInterval(-60),
+            end: ref.occurrenceStart.addingTimeInterval(61),
+            calendars: [calendar]
+        )
+        return store.events(matching: predicate).first { event in
+            event.eventIdentifier == ref.eventID
+                && abs(event.startDate.timeIntervalSince(ref.occurrenceStart)) < 1
+        }
     }
 
     /// Finds the occurrence the person saw. Fails if it is no longer exactly

@@ -1,0 +1,132 @@
+import Foundation
+import HoldsUI
+import Observation
+import SyncCore
+
+/// One day of My day: its events, laid out once when they are read. Each
+/// page watches only its own days, so the sync status, the log or another
+/// day changing never redraws it.
+@Observable
+final class DayBox {
+    let day: Date
+    private(set) var items: [DayItem] = []
+    private(set) var entries: [GridEntry] = []
+    private(set) var isLoaded = false
+
+    init(day: Date) {
+        self.day = day
+    }
+
+    /// A personal plan on this day, for the dot in Month.
+    var hasPersonalPlan: Bool {
+        items.contains { if case .personal = $0.kind { return true } else { return false } }
+    }
+
+    func set(_ new: [DayItem]) {
+        if !isLoaded { isLoaded = true }
+        guard new != items else { return }
+        items = new
+        entries = GridEntry.entries(for: new)
+    }
+}
+
+/// The plan being moved or deleted while the undo countdown runs, so the grid
+/// can draw it as an outline at its old place and, for a move, at its new one.
+/// Only the events layer watches it.
+@Observable
+final class ChangeMark {
+    private(set) var info: MoveInfo?
+    private(set) var newStart: Date?
+
+    func set(_ info: MoveInfo?, newStart: Date?) {
+        if self.info != info { self.info = info }
+        if self.newStart != newStart { self.newStart = newStart }
+    }
+}
+
+/// The days My day has read, kept while they are near the page on screen.
+final class DayStore {
+    /// Reads a stretch of days from the calendars. nil when the read failed:
+    /// then the days keep what they had, because an empty answer is not "no events".
+    var loader: ((Date, Date) -> [DayItem]?)?
+    let changing = ChangeMark()
+
+    private var boxes: [Date: DayBox] = [:]
+    private var reloadScheduled = false
+
+    /// The day's box. A new one is read on the next turn of the run loop, so
+    /// the pager asking for a neighbour never waits for the calendars.
+    func box(for date: Date) -> DayBox {
+        let day = Calendar.current.startOfDay(for: date)
+        if let box = boxes[day] { return box }
+        let box = DayBox(day: day)
+        boxes[day] = box
+        Task { @MainActor [weak self] in self?.loadIfNeeded(box) }
+        return box
+    }
+
+    /// Reads these days right away: the first page needs its events to pick
+    /// the hour it opens on.
+    func loadNow(_ days: [Date]) {
+        for day in days { loadIfNeeded(box(for: day)) }
+    }
+
+    /// The 42 days of a month grid, read with one query instead of 42.
+    func monthBoxes(_ days: [Date]) -> [DayBox] {
+        let calendar = Calendar.current
+        let boxes = days.map { box(for: $0) }
+        guard let first = boxes.first?.day, let last = boxes.last?.day,
+              let end = calendar.date(byAdding: .day, value: 1, to: last),
+              let items = loader?(first, end)
+        else { return boxes }
+        for box in boxes {
+            let dayEnd = calendar.date(byAdding: .day, value: 1, to: box.day) ?? box.day.addingTimeInterval(86_400)
+            box.set(items.filter { $0.interval.overlaps(start: box.day, end: dayEnd) })
+        }
+        return boxes
+    }
+
+    /// After any calendar change. Bursts of changes are read once.
+    func reloadAll() {
+        guard !reloadScheduled else { return }
+        reloadScheduled = true
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(150))
+            guard let self else { return }
+            reloadScheduled = false
+            reloadEverything()
+        }
+    }
+
+    /// Forgets days far from the one on screen. Views still showing a day
+    /// hold its box themselves.
+    func prune(around date: Date) {
+        let keep: TimeInterval = 45 * 86_400
+        boxes = boxes.filter { abs($0.key.timeIntervalSince(date)) <= keep }
+    }
+
+    /// One read for the whole stretch the boxes cover, then split by day.
+    private func reloadEverything() {
+        let calendar = Calendar.current
+        let days = boxes.keys.sorted()
+        guard let first = days.first, let last = days.last,
+              let end = calendar.date(byAdding: .day, value: 1, to: last),
+              let items = loader?(first, end)
+        else { return }
+        for day in days {
+            guard let box = boxes[day] else { continue }
+            let dayEnd = calendar.date(byAdding: .day, value: 1, to: day) ?? day.addingTimeInterval(86_400)
+            box.set(items.filter { $0.interval.overlaps(start: day, end: dayEnd) })
+        }
+    }
+
+    private func loadIfNeeded(_ box: DayBox) {
+        if !box.isLoaded { load(box) }
+    }
+
+    private func load(_ box: DayBox) {
+        let end = Calendar.current.date(byAdding: .day, value: 1, to: box.day) ?? box.day.addingTimeInterval(86_400)
+        guard let items = loader?(box.day, end) else { return }
+        box.set(items)
+    }
+}
