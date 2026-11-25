@@ -17,15 +17,50 @@
     },
   ],
   "files": [
+    { "path": "HoldsWidgetExtension.entitlements" },
     { "kind": "folder", "path": "Holds", "target-membership": [ "Holds" ] },
-    { "kind": "folder", "path": "HoldsPhone", "target-membership": [ "HoldsPhone" ] },
-    { "kind": "group", "name": "Frameworks" },
     {
+      "kind": "folder",
+      "path": "HoldsPhone",
+      "target-membership": [
+        "HoldsPhone",
+      ],
+      "membership-exceptions": [
+        {
+          "target": "HoldsPhone",
+          "exclusions": [
+            "Info.plist",
+          ],
+        },
+      ],
+    }, {
+      "kind": "folder",
+      "path": "HoldsWidget",
+      "target-membership": [
+        "HoldsWidgetExtension",
+      ],
+      "membership-exceptions": [
+        {
+          "target": "HoldsWidgetExtension",
+          "exclusions": [
+            "Info.plist",
+          ],
+        },
+      ],
+    }, {
+      "kind": "group",
+      "name": "Frameworks",
+      "children": [
+        { "path": "<SDK>/System/Library/Frameworks/WidgetKit.framework", "target-membership": [ "HoldsWidgetExtension/frameworks" ] },
+        { "path": "<SDK>/System/Library/Frameworks/SwiftUI.framework", "target-membership": [ "HoldsWidgetExtension/frameworks" ] },
+      ],
+    }, {
       "kind": "group",
       "name": "Products",
       "children": [
         { "path": "<PRODUCTS>/Holds.app", "id": "000000000000000000000120", "type": "wrapper.application", "index": false },
         { "path": "<PRODUCTS>/HoldsPhone.app", "id": "5D2AADF730AE3ECC00F25ABA", "type": "wrapper.application", "index": false },
+        { "path": "<PRODUCTS>/HoldsWidgetExtension.appex", "id": "5D11774430B9B3F30044B972", "type": "wrapper.app-extension", "index": false, "target-membership": [ { "build-phase": "HoldsPhone/copy/Embed Foundation Extensions", "header-preservation": "remove-on-copy" } ] },
       ],
     },
   ],
@@ -57,7 +92,7 @@
         "ASSETCATALOG_COMPILER_APPICON_NAME": "Holds",
         "ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS": "NO",
         "CODE_SIGN_STYLE": "Automatic",
-        "CURRENT_PROJECT_VERSION": "1",
+        "CURRENT_PROJECT_VERSION": "2",
         "ENABLE_APP_SANDBOX": "YES",
         "ENABLE_HARDENED_RUNTIME[config=Debug]": "YES",
         "ENABLE_INCOMING_NETWORK_CONNECTIONS": "NO",
@@ -109,10 +144,18 @@
       "id": "5D2AADF630AE3ECC00F25ABA",
       "product": "Products/HoldsPhone.app",
       "product-type": "application",
+      "dependencies": [
+        "HoldsWidgetExtension",
+      ],
       "build-phases": [
         "compile-sources",
         "frameworks",
         "resources",
+        {
+          "kind": "copy",
+          "name": "Embed Foundation Extensions",
+          "bundle-base-path": "plugins-directory",
+        },
       ],
       "package-product-members": [
         {
@@ -130,13 +173,15 @@
         },
       ],
       "build-settings": {
-        "ASSETCATALOG_COMPILER_APPICON_NAME": "AppIcon",
+        "ASSETCATALOG_COMPILER_APPICON_NAME": "Holds",
         "ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME": "AccentColor",
+        "CODE_SIGN_ENTITLEMENTS": "HoldsPhone/HoldsPhone.entitlements",
         "CODE_SIGN_STYLE": "Automatic",
         "CURRENT_PROJECT_VERSION": "1",
         "DEVELOPMENT_TEAM": "U28AHSTDJ3",
         "ENABLE_PREVIEWS": "YES",
         "GENERATE_INFOPLIST_FILE": "YES",
+        "INFOPLIST_FILE": "HoldsPhone/Info.plist",
         "INFOPLIST_KEY_CFBundleDisplayName": "Holds",
         "INFOPLIST_KEY_NSCalendarsFullAccessUsageDescription": "Holds reads your personal plans and adds placeholder blocks to the calendar you choose",
         "INFOPLIST_KEY_UIApplicationSceneManifest_Generation": "YES",
@@ -152,6 +197,7 @@
         "MARKETING_VERSION": "0.1",
         "PRODUCT_BUNDLE_IDENTIFIER": "de.ahodge.Holds",
         "PRODUCT_NAME": "$(TARGET_NAME)",
+        "REGISTER_APP_GROUPS": "YES",
         "SDKROOT": "iphoneos",
         "STRING_CATALOG_GENERATE_SYMBOLS": "YES",
         "SUPPORTED_PLATFORMS": "iphoneos iphonesimulator",
@@ -160,6 +206,58 @@
         "SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD": "NO",
         "SWIFT_APPROACHABLE_CONCURRENCY": "YES",
         "SWIFT_DEFAULT_ACTOR_ISOLATION": "MainActor",
+        "SWIFT_EMIT_LOC_STRINGS": "YES",
+        "SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY": "YES",
+        "SWIFT_VERSION": "5.0",
+        "TARGETED_DEVICE_FAMILY": "1,2",
+        "VALIDATE_PRODUCT[config=Release]": "YES",
+      },
+    }, {
+      "name": "HoldsWidgetExtension",
+      "id": "5D11774330B9B3F30044B972",
+      "product": "Products/HoldsWidgetExtension.appex",
+      "product-type": "app-extension",
+      "build-phases": [
+        "compile-sources",
+        "frameworks",
+        "resources",
+      ],
+      "package-product-members": [
+        {
+          "package": "SyncCore",
+          "product-name": "HoldsUI",
+          "build-phase": { "build-phase": "frameworks" },
+        }, {
+          "package": "SyncCore",
+          "product-name": "SyncCore",
+          "build-phase": { "build-phase": "frameworks" },
+        },
+      ],
+      "build-settings": {
+        "ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME": "AccentColor",
+        "ASSETCATALOG_COMPILER_WIDGET_BACKGROUND_COLOR_NAME": "WidgetBackground",
+        "CODE_SIGN_ENTITLEMENTS": "HoldsWidgetExtension.entitlements",
+        "CODE_SIGN_STYLE": "Automatic",
+        "CURRENT_PROJECT_VERSION": "1",
+        "DEVELOPMENT_TEAM": "U28AHSTDJ3",
+        "GENERATE_INFOPLIST_FILE": "YES",
+        "INFOPLIST_FILE": "HoldsWidget/Info.plist",
+        "INFOPLIST_KEY_CFBundleDisplayName": "HoldsWidget",
+        "INFOPLIST_KEY_NSHumanReadableCopyright": "",
+        "IPHONEOS_DEPLOYMENT_TARGET": "17.6",
+        "LD_RUNPATH_SEARCH_PATHS": [
+          "$(inherited)",
+          "@executable_path/Frameworks",
+          "@executable_path/../../Frameworks",
+        ],
+        "MARKETING_VERSION": "1.0",
+        "PRODUCT_BUNDLE_IDENTIFIER": "de.ahodge.Holds.HoldsWidget",
+        "PRODUCT_NAME": "$(TARGET_NAME)",
+        "REGISTER_APP_GROUPS": "YES",
+        "SDKROOT": "iphoneos",
+        "SKIP_INSTALL": "YES",
+        "STRING_CATALOG_GENERATE_SYMBOLS": "YES",
+        "SWIFT_APPROACHABLE_CONCURRENCY": "YES",
         "SWIFT_EMIT_LOC_STRINGS": "YES",
         "SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY": "YES",
         "SWIFT_VERSION": "5.0",

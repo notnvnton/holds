@@ -6,7 +6,7 @@ import SyncCore
 /// My day, as in the mockups Day, 3 Days and Month: settings and sync status
 /// on top, the date and Today, the view switch, the day's summary, the grid
 /// that turns a page per swipe (or the month), and the legend. A tap opens an
-/// event in the system's event screen; a long press shows the event menu.
+/// event in Holds' own details; a long press shows the event menu.
 struct HomeView: View {
     @Bindable var model: PhoneModel
     @State private var state = MyDayState()
@@ -87,7 +87,7 @@ struct HomeView: View {
                                  }),
             titleVisibility: .visible
         ) {
-            let deleting = model.seriesQuestion?.newStart == nil
+            let deleting = model.seriesQuestion?.isDeleting ?? false
             Button("Only this one", role: deleting ? .destructive : nil) { model.answerSeries(futureEvents: false) }
             Button("This and all later ones", role: deleting ? .destructive : nil) {
                 model.answerSeries(futureEvents: true)
@@ -96,6 +96,13 @@ struct HomeView: View {
         }
         .sheet(isPresented: $showsSettings) {
             PhoneSettingsView(model: model)
+        }
+        // Details and Holds' own editor, one sheet for both (build E). What
+        // waits for the sheet to go runs once it is gone.
+        .sheet(isPresented: Binding(get: { model.sheet != nil },
+                                    set: { shown in if !shown { model.sheetWasSwipedAway() } }),
+               onDismiss: { model.sheetDidClose() }) {
+            EventSheetView(model: model)
         }
     }
 
@@ -342,6 +349,18 @@ struct UndoPill: View {
 
     private var headline: String {
         guard let newStart = change.newStart else { return "\(change.title) will be deleted" }
+        if let edit = change.edit {
+            // Only the time changed, with the same length: said as a move.
+            let sameLength = abs(edit.end.timeIntervalSince(edit.start)
+                - change.info.occurrenceEnd.timeIntervalSince(change.info.occurrenceStart)) < 1
+            let onlyMoved = sameLength && edit.calendarID == nil && !edit.isRenamed
+                && edit.start != change.info.occurrenceStart
+            if !onlyMoved { return "\(edit.title) will be updated" }
+        }
+        // Another day is named too (decision 2026-11-25): "Fri, 27 Nov, 10:00 AM".
+        if !Calendar.current.isDate(newStart, inSameDayAs: change.info.occurrenceStart) {
+            return "\(change.title) moves to \(DayText.short(newStart)), \(ClockText.time(newStart))"
+        }
         return "\(change.title) moves to \(ClockText.time(newStart))"
     }
 

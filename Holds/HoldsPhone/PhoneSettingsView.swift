@@ -1,6 +1,7 @@
 import CalendarBridge
 import HoldsUI
 import SwiftUI
+import UIKit
 
 /// Settings as in the approved mockup, built from the same cards and rows
 /// as onboarding: one look for every list in the app.
@@ -85,6 +86,35 @@ struct PhoneSettingsView: View {
                             .tint(Tone.toggle)
                             .padding(.horizontal, Space.card)
                             .frame(height: Space.rowHeight)
+                    }
+
+                    // Temporary, for the measurements of build G: when iOS
+                    // last ran Holds in the background, and its log to paste
+                    // into the chat. Not in the mockup; removed after stage 4.
+                    GroupCard(
+                        label: "Background test",
+                        note: "\(model.backgroundLog.count) line\(model.backgroundLog.count == 1 ? "" : "s") in the log. Temporary, for testing."
+                    ) {
+                        ValueRow(title: "Last background run",
+                                 value: model.lastBackgroundRun.map {
+                                     $0.formatted(.dateTime.day().month(.abbreviated).hour().minute())
+                                 } ?? "Not yet")
+                            .padding(.horizontal, Space.card)
+                        RowDivider()
+                        Button {
+                            UIPasteboard.general.string = model.backgroundLog.joined(separator: "\n")
+                            UINotificationFeedbackGenerator().notificationOccurred(.success)
+                        } label: {
+                            Text("Copy background log")
+                                .font(.system(size: 17))
+                                .foregroundStyle(Tone.link)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .frame(height: Space.rowHeight)
+                                .padding(.horizontal, Space.card)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(model.backgroundLog.isEmpty)
                     }
 
                     GroupCard(

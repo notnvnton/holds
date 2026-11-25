@@ -37,10 +37,16 @@ final class DayBox {
 final class ChangeMark {
     private(set) var info: MoveInfo?
     private(set) var newStart: Date?
+    /// Set by an edit from the editor, which may change the length and the
+    /// title too (build E). A move keeps both.
+    private(set) var newEnd: Date?
+    private(set) var newTitle: String?
 
-    func set(_ info: MoveInfo?, newStart: Date?) {
+    func set(_ info: MoveInfo?, newStart: Date?, newEnd: Date? = nil, newTitle: String? = nil) {
         if self.info != info { self.info = info }
         if self.newStart != newStart { self.newStart = newStart }
+        if self.newEnd != newEnd { self.newEnd = newEnd }
+        if self.newTitle != newTitle { self.newTitle = newTitle }
     }
 }
 

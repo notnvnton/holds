@@ -287,8 +287,19 @@ public final class CalendarBridge {
     }
 
     /// Renames and retimes one personal event, or this one and every later one.
-    public func updateEvent(_ info: MoveInfo, title: String, start: Date, end: Date, futureEvents: Bool) throws {
+    /// With `calendarID`, a single plan also moves to that calendar; a
+    /// repeating plan never does (not verified what EventKit does with one
+    /// occurrence in another calendar, decision 2026-11-25).
+    public func updateEvent(_ info: MoveInfo, title: String, start: Date, end: Date, futureEvents: Bool,
+                            calendarID: String? = nil) throws {
         let event = try occurrence(info)
+        if let calendarID, calendarID != info.calendarID {
+            let newCalendar = try calendar(id: calendarID)
+            guard newCalendar.allowsContentModifications, !event.hasRecurrenceRules, !info.isDetached else {
+                throw MoveError.notAllowed
+            }
+            event.calendar = newCalendar
+        }
         event.title = title
         event.startDate = start
         event.endDate = end

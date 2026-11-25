@@ -31,7 +31,11 @@ struct RootView: View {
             if phase == .active { model.becameActive() }
             // iOS may stop the app once it leaves the screen: a move or a
             // deletion still counting down is written now.
-            if phase == .background { model.commitPendingChange() }
+            if phase == .background {
+                model.commitPendingChange()
+                // The next background run is asked for each time Holds leaves the screen (build G).
+                model.scheduleBackgroundRefresh()
+            }
         }
     }
 

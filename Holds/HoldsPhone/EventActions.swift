@@ -9,6 +9,8 @@ enum EventAction: Equatable {
     case showDetails
     case edit
     case moveLater(minutes: Int)
+    /// A plan dragged to a new start.
+    case moveTo(Date)
     case delete
 }
 
@@ -24,7 +26,8 @@ struct EventMenuEntry: Identifiable {
 /// The long-press menu, with the same lines and words as on the Mac
 /// (approved mockup "iPhone v2 · Event menu on long press", 2026-11-24).
 /// Holds moves and deletes only plans it may change; work meetings are
-/// edited in the system's own editor, never by Holds.
+/// edited in the system's own editor, never by Holds. Edit… opens Holds'
+/// own editor (build E).
 enum EventMenu {
     static func groups(for item: DayItem) -> [[EventMenuEntry]] {
         var first: [EventMenuEntry] = []
@@ -104,20 +107,14 @@ struct EventMenuItems: View {
     }
 }
 
-/// The system's event screens: details with Edit, and the editor. Shown from
-/// the top of the app, so the grid and the Month list share one path.
+/// Apple's editor, for what Holds' own screens leave to it: work meetings,
+/// plans Holds can't change, and "More options in Calendar…" (repeats,
+/// alerts, guests). Deleting there can't be undone. Shown from the top of
+/// the app, so the grid and the Month list share one path. Since build E
+/// the details are Holds' own (`EventSheetView`).
 @MainActor
 enum SystemEventScreens {
     private static let delegate = Delegate()
-
-    /// Inside a navigation controller: alone it shows no Done button.
-    static func showDetails(_ event: EKEvent) {
-        let details = EKEventViewController()
-        details.event = event
-        details.allowsEditing = true
-        details.delegate = delegate
-        present(UINavigationController(rootViewController: details))
-    }
 
     static func edit(_ event: EKEvent, store: EKEventStore) {
         let editor = EKEventEditViewController()
@@ -137,11 +134,7 @@ enum SystemEventScreens {
         root.present(controller, animated: true)
     }
 
-    private final class Delegate: NSObject, EKEventViewDelegate, EKEventEditViewDelegate {
-        func eventViewController(_ controller: EKEventViewController, didCompleteWith action: EKEventViewAction) {
-            controller.dismiss(animated: true)
-        }
-
+    private final class Delegate: NSObject, EKEventEditViewDelegate {
         func eventEditViewController(_ controller: EKEventEditViewController,
                                      didCompleteWith action: EKEventEditViewAction) {
             controller.dismiss(animated: true)

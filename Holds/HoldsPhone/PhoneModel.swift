@@ -23,24 +23,40 @@ enum OnboardingStep {
     case promise, work, personal, preview, done
 }
 
-/// A move or a deletion waiting out the undo countdown. Nothing is written to
-/// the calendar until the countdown ends, as on the Mac.
+/// What Holds' own editor changes on an existing plan (build E).
+struct PlanEdit: Equatable {
+    let title: String
+    let start: Date
+    let end: Date
+    /// Another calendar for a single plan; nil keeps the calendar.
+    let calendarID: String?
+    /// The title is new, so the undo pill says "will be updated".
+    let isRenamed: Bool
+}
+
+/// A move, a deletion or an edit waiting out the undo countdown. Nothing is
+/// written to the calendar until the countdown ends, as on the Mac.
 struct PhonePendingChange: Equatable {
     let id = UUID()
     let title: String
     let info: MoveInfo
-    /// nil means the plan is being deleted.
+    /// nil means the plan is being deleted. For an edit, the new start.
     let newStart: Date?
     let futureEvents: Bool
     let deadline: Date
+    /// Set when the change comes from the editor.
+    var edit: PlanEdit? = nil
 }
 
-/// A repeating plan is being moved or deleted: ask how far it goes.
+/// A repeating plan is being moved, edited or deleted: ask how far it goes.
 struct PhoneSeriesQuestion: Equatable {
     let title: String
     let info: MoveInfo
-    /// nil means the plan is being deleted.
+    /// nil means the plan is being deleted. For an edit, the new start.
     let newStart: Date?
+    var edit: PlanEdit? = nil
+
+    var isDeleting: Bool { newStart == nil && edit == nil }
 }
 
 /// The iPhone's own model, written apart from the Mac's AppModel and
@@ -54,7 +70,7 @@ final class PhoneModel {
     /// "Holds Test": the two devices give one calendar different ids.
     /// Any other target runs as a dry run.
     static let testCalendarTitle = "Holds Test iPhone"
-    static let daysAhead = 30
+    static let daysAhead = SyncWindow.daysAhead
     static let titleChoices = ["Busy 🔒", "Busy", "Занят", "Personal"]
 
     private(set) var access: CalendarAccess = CalendarBridge.access
@@ -88,6 +104,11 @@ final class PhoneModel {
     private(set) var pendingChange: PhonePendingChange?
     private(set) var seriesQuestion: PhoneSeriesQuestion?
     static let undoSeconds: TimeInterval = 10
+    /// The details or the editor on screen, in one sheet (build E).
+    private(set) var sheet: EventSheet?
+    /// What to do once the sheet has gone: a system screen or the series
+    /// question cannot show while the sheet is still on screen.
+    @ObservationIgnored private var afterSheet: (() -> Void)?
 
     @ObservationIgnored private let bridge = CalendarBridge()
     /// The days My day has read. Watched day by day, not through the model.
@@ -106,6 +127,9 @@ final class PhoneModel {
         static let skipDeclined = "skipDeclined"
         static let onboarded = "onboarded"
         static let paused = "paused"
+        static let waitingDeletes = "waitingDeleteNonces"
+        static let backgroundLog = "backgroundLog"
+        static let lastBackground = "lastBackgroundRun"
     }
 
     init() {
@@ -141,6 +165,10 @@ final class PhoneModel {
     /// Launch and every return to the front: access may have changed in
     /// Settings, and coming back is a good moment to sync.
     func becameActive() {
+        // iOS may launch Holds straight into the background for a background
+        // run (build G): the screen's own start must not begin a normal pass
+        // then, with its 20-second wait. That run is `backgroundRefresh`.
+        guard UIApplication.shared.applicationState != .background else { return }
         refresh()
         if engine == nil {
             restartEngine()
@@ -379,40 +407,175 @@ final class PhoneModel {
     func perform(_ action: EventAction, on item: DayItem) {
         switch action {
         case .showDetails:
-            guard let event = ekEvent(for: item) else { return }
-            SystemEventScreens.showDetails(event)
+            guard settlePending(for: item), let event = ekEvent(for: item) else { return }
+            sheet = .details(EventDetails(item: item, event: event))
         case .edit:
-            guard let event = ekEvent(for: item) else { return }
-            // A countdown running on this plan is written first, so the
-            // editor shows what the person sees.
-            commitPendingChange()
-            SystemEventScreens.edit(event, store: bridge.store)
+            guard settlePending(for: item) else { return }
+            if item.move != nil {
+                openEditor(for: item, back: nil)
+            } else {
+                // Work meetings and plans Holds can't change: Apple's editor.
+                guard let event = ekEvent(for: item) else { return }
+                commitPendingChange()
+                SystemEventScreens.edit(event, store: bridge.store)
+            }
         case .moveLater(let minutes):
             guard let info = item.move else { return }
             request(item, info: info, newStart: info.occurrenceStart.addingTimeInterval(Double(minutes) * 60))
+        case .moveTo(let newStart):
+            guard let info = item.move else { return }
+            request(item, info: info, newStart: newStart)
         case .delete:
             guard let info = item.move else { return }
             request(item, info: info, newStart: nil)
         }
     }
 
-    /// A new hour-long plan at `start`, in the system editor. Nothing is
-    /// saved until the person taps Add there; the engine then blocks it.
+    /// A new hour-long plan at `start`, in Holds' own editor (decision
+    /// 2026-11-25). Nothing is saved until the person taps Add; the engine
+    /// then blocks it.
     func createPlan(at start: Date) {
-        let calendar = activeSourceIDs
-            .compactMap { bridge.store.calendar(withIdentifier: $0) }
-            .first { $0.allowsContentModifications }
-        guard let calendar else {
+        guard let calendar = planCalendars.first else {
             message = "Choose a writable personal calendar in Settings to add plans."
             return
         }
         commitPendingChange()
         message = nil
-        let event = EKEvent(eventStore: bridge.store)
-        event.calendar = calendar
-        event.startDate = start
-        event.endDate = start.addingTimeInterval(3600)
-        SystemEventScreens.edit(event, store: bridge.store)
+        sheet = .editor(PlanDraft(editing: nil, item: nil, back: nil, title: "", start: start,
+                                  end: start.addingTimeInterval(3600), calendarID: calendar.id,
+                                  isRecurring: false))
+    }
+
+    /// Personal calendars a plan can live in: the chosen ones Holds may write to.
+    var planCalendars: [PhoneCalendar] {
+        calendars.filter { activeSourceIDs.contains($0.id) && $0.isWritable }
+    }
+
+    // MARK: Details and editor (build E)
+
+    /// The editor on a plan Holds may change. From the details, Cancel goes
+    /// back to them.
+    func openEditor(for item: DayItem, back: EventDetails?) {
+        guard let info = item.move else { return }
+        message = nil
+        sheet = .editor(PlanDraft(editing: info, item: item, back: back, title: item.title,
+                                  start: info.occurrenceStart, end: info.occurrenceEnd,
+                                  calendarID: info.calendarID, isRecurring: info.isRecurring || info.isDetached))
+    }
+
+    /// Cancel in the editor: back to the details it came from, or closed.
+    func cancelEditor(_ draft: PlanDraft) {
+        if let back = draft.back {
+            sheet = .details(back)
+        } else {
+            closeSheet()
+        }
+    }
+
+    /// Save or Add. A new plan is written at once, as on the Mac. A change
+    /// to an existing plan waits out the undo ring, after the series
+    /// question for a repeating plan.
+    func saveEditor(_ draft: PlanDraft, title: String, start: Date, end: Date, calendarID: String) {
+        let name = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, end > start else { return }
+        guard let info = draft.editing, let item = draft.item else {
+            closeSheet()
+            do {
+                try bridge.createEvent(title: name, start: start, end: end, calendarID: calendarID)
+                message = nil
+            } catch {
+                message = "Couldn't add the plan: \(error)"
+            }
+            dayStore.reloadAll()
+            return
+        }
+        let edit = PlanEdit(title: name, start: start, end: end,
+                            calendarID: calendarID == info.calendarID ? nil : calendarID,
+                            isRenamed: name != item.title)
+        let unchanged = !edit.isRenamed && start == info.occurrenceStart && end == info.occurrenceEnd
+            && edit.calendarID == nil
+        closeSheet { [weak self] in
+            guard !unchanged else { return }
+            self?.requestEdit(item, info: info, edit: edit)
+        }
+    }
+
+    /// "More options in Calendar…": Apple's editor, for repeats, alerts and
+    /// guests. Changes not saved in Holds' editor are left behind.
+    func moreOptions(_ draft: PlanDraft, title: String, start: Date, end: Date, calendarID: String) {
+        closeSheet { [weak self] in
+            guard let self else { return }
+            commitPendingChange()
+            if let item = draft.item {
+                guard let event = ekEvent(for: item) else { return }
+                SystemEventScreens.edit(event, store: bridge.store)
+            } else {
+                let event = EKEvent(eventStore: bridge.store)
+                event.calendar = bridge.store.calendar(withIdentifier: calendarID)
+                event.title = title.trimmingCharacters(in: .whitespacesAndNewlines)
+                event.startDate = start
+                event.endDate = end > start ? end : start.addingTimeInterval(3600)
+                SystemEventScreens.edit(event, store: bridge.store)
+            }
+        }
+    }
+
+    /// A line in the details: the sheet closes first, then the action runs
+    /// as from the long-press menu (series question, undo ring).
+    func detailsAction(_ action: EventAction, on item: DayItem) {
+        closeSheet { [weak self] in self?.perform(action, on: item) }
+    }
+
+    /// "Open in Calendar" on a plan Holds can't change: Apple's editor.
+    func openInCalendar(_ item: DayItem) {
+        closeSheet { [weak self] in
+            guard let self, let event = ekEvent(for: item) else { return }
+            commitPendingChange()
+            SystemEventScreens.edit(event, store: bridge.store)
+        }
+    }
+
+    func closeSheet(then action: (() -> Void)? = nil) {
+        afterSheet = action
+        if sheet == nil {
+            sheetDidClose()
+        } else {
+            sheet = nil
+        }
+    }
+
+    /// Swiped down by the person: nothing waits for it. A sheet Holds closed
+    /// itself is already nil here, so what waits for it is kept.
+    func sheetWasSwipedAway() {
+        guard sheet != nil else { return }
+        afterSheet = nil
+        sheet = nil
+    }
+
+    /// From the sheet's own dismissal: runs what was waiting for it.
+    func sheetDidClose() {
+        let action = afterSheet
+        afterSheet = nil
+        action?()
+    }
+
+    /// A plan still counting down cannot be opened as it was: it is written
+    /// first, and the person opens it again from its new place.
+    private func settlePending(for item: DayItem) -> Bool {
+        guard let change = pendingChange, let info = item.move, change.info == info else { return true }
+        commitPendingChange()
+        message = "“\(change.title)” was just changed. Open it again to see it."
+        return false
+    }
+
+    private func requestEdit(_ item: DayItem, info: MoveInfo, edit: PlanEdit) {
+        message = nil
+        if info.isRecurring {
+            seriesQuestion = PhoneSeriesQuestion(title: edit.title, info: info, newStart: edit.start, edit: edit)
+            updateMark()
+        } else {
+            startCountdown(title: edit.title, info: info, newStart: edit.start, futureEvents: false, edit: edit)
+        }
     }
 
     private func ekEvent(for item: DayItem) -> EKEvent? {
@@ -442,7 +605,7 @@ final class PhoneModel {
         updateMark()
         guard let futureEvents else { return }
         startCountdown(title: question.title, info: question.info, newStart: question.newStart,
-                       futureEvents: futureEvents)
+                       futureEvents: futureEvents, edit: question.edit)
     }
 
     func undoChange() {
@@ -457,7 +620,10 @@ final class PhoneModel {
         pendingChange = nil
         updateMark()
         do {
-            if let newStart = change.newStart {
+            if let edit = change.edit {
+                try bridge.updateEvent(change.info, title: edit.title, start: edit.start, end: edit.end,
+                                       futureEvents: change.futureEvents, calendarID: edit.calendarID)
+            } else if let newStart = change.newStart {
                 try bridge.moveEvent(change.info, to: newStart, futureEvents: change.futureEvents)
             } else {
                 try bridge.deleteEvent(change.info, futureEvents: change.futureEvents)
@@ -468,11 +634,12 @@ final class PhoneModel {
         dayStore.reloadAll()
     }
 
-    private func startCountdown(title: String, info: MoveInfo, newStart: Date?, futureEvents: Bool) {
+    private func startCountdown(title: String, info: MoveInfo, newStart: Date?, futureEvents: Bool,
+                                edit: PlanEdit? = nil) {
         // One change at a time: an earlier one still counting down is written now.
         commitPendingChange()
         let change = PhonePendingChange(title: title, info: info, newStart: newStart, futureEvents: futureEvents,
-                                        deadline: Date().addingTimeInterval(Self.undoSeconds))
+                                        deadline: Date().addingTimeInterval(Self.undoSeconds), edit: edit)
         pendingChange = change
         updateMark()
         Task { [weak self] in
@@ -484,12 +651,59 @@ final class PhoneModel {
 
     private func updateMark() {
         if let question = seriesQuestion {
-            dayStore.changing.set(question.info, newStart: question.newStart)
+            dayStore.changing.set(question.info, newStart: question.newStart, newEnd: question.edit?.end,
+                                  newTitle: question.edit?.title)
         } else if let change = pendingChange {
-            dayStore.changing.set(change.info, newStart: change.newStart)
+            dayStore.changing.set(change.info, newStart: change.newStart, newEnd: change.edit?.end,
+                                  newTitle: change.edit?.title)
         } else {
             dayStore.changing.set(nil, newStart: nil)
         }
+    }
+
+    // MARK: Background (build G)
+
+    /// The last background runs, newest last, for the temporary rows in
+    /// Settings. Kept between launches; the 40 newest lines.
+    private(set) var backgroundLog: [String] = UserDefaults.standard.stringArray(forKey: Keys.backgroundLog) ?? []
+    private(set) var lastBackgroundRun: Date? = UserDefaults.standard.object(forKey: Keys.lastBackground) as? Date
+
+    /// One pass while iOS lets Holds run in the background. The engine is
+    /// started for it if the app was not open, and stopped again afterwards,
+    /// so nothing else waits in the background.
+    func backgroundRefresh() async {
+        let started = Date()
+        lastBackgroundRun = started
+        defaults.set(started, forKey: Keys.lastBackground)
+        refresh()
+        guard isOnboarded, engineEnabled, isConfigured else {
+            noteBackground("Background run skipped: Holds is not set up")
+            return
+        }
+        if engine == nil { restartEngine() }
+        guard let engine else { return }
+        await engine.runOnce(.background, deferDeletes: true)
+        defaults.set(Array(engine.waitingDeleteNonces), forKey: Keys.waitingDeletes)
+        let lines = engine.log
+            .filter { $0.date >= started && !$0.text.hasPrefix("Started") }
+            .map(\.text)
+        noteBackground(lines.isEmpty ? "Background run: nothing to report" : lines.joined(separator: " · "))
+        if UIApplication.shared.applicationState != .active {
+            stopEngine()
+        }
+    }
+
+    /// When Holds leaves the screen: the next background run is asked for.
+    func scheduleBackgroundRefresh() {
+        guard isOnboarded, let problem = BackgroundRefresh.schedule() else { return }
+        noteBackground("Couldn't ask iOS for a background run: \(problem)")
+    }
+
+    func noteBackground(_ text: String) {
+        let stamp = Date().formatted(.dateTime.day().month(.abbreviated).hour().minute())
+        backgroundLog.append("\(stamp) · \(text)")
+        if backgroundLog.count > 40 { backgroundLog.removeFirst(backgroundLog.count - 40) }
+        defaults.set(backgroundLog, forKey: Keys.backgroundLog)
     }
 
     // MARK: Remove all blocks
@@ -545,6 +759,8 @@ final class PhoneModel {
             schedulerIdentifier: "de.ahodge.holds.phone.sync"
         )
         let newEngine = SyncEngine(bridge: bridge, config: config)
+        // Deletions a background pass saw once wait for the next one (build G).
+        newEngine.waitingDeleteNonces = Set(defaults.stringArray(forKey: Keys.waitingDeletes) ?? [])
         newEngine.start()
         if isPaused { newEngine.setPaused(true) }
         engine = newEngine

@@ -27,6 +27,15 @@ final class MyDayState {
     /// The event lifted by the long-press menu: hidden in the grid meanwhile,
     /// because the lifted copy is a picture and iOS does not hide the original.
     var liftedKey: String?
+
+    /// A plan being dragged: drawn as an outline at its old time and as
+    /// "Moving here" at the quarter hour under the finger.
+    struct DragMove: Equatable {
+        let key: String
+        let info: MoveInfo
+        let newStart: Date
+    }
+    var dragMove: DragMove?
     /// Month: the first of the month on screen, and the day picked in it.
     private(set) var monthStart: Date
     private(set) var monthSelected: Date
@@ -245,7 +254,8 @@ struct DayPager: UIViewControllerRepresentable {
 /// the scroll view: one tap recogniser and one long-press menu, both finding
 /// the event from the frames, so nothing on the events gets in the way of
 /// scrolling.
-final class DayPageController: UIViewController, UIScrollViewDelegate, UIContextMenuInteractionDelegate {
+final class DayPageController: UIViewController, UIScrollViewDelegate, UIContextMenuInteractionDelegate,
+    UIDragInteractionDelegate, UIDropInteractionDelegate {
     let start: Date
     let span: MyDayState.Span
     private let state: MyDayState
@@ -359,6 +369,14 @@ final class DayPageController: UIViewController, UIScrollViewDelegate, UIContext
         doubleTap.numberOfTapsRequired = 2
         scrollView.addGestureRecognizer(doubleTap)
         scrollView.addInteraction(UIContextMenuInteraction(delegate: self))
+        // The system's drag, on the same view as the menu: holding lifts the
+        // plan and shows the menu, moving the finger closes the menu and
+        // drags (decision 2026-11-24). The scroll view scrolls by itself near
+        // its edges during a system drag. Off by default on iPhone.
+        let drag = UIDragInteraction(delegate: self)
+        drag.isEnabled = true
+        scrollView.addInteraction(drag)
+        scrollView.addInteraction(UIDropInteraction(delegate: self))
     }
 
     override func viewIsAppearing(_ animated: Bool) {
@@ -415,7 +433,7 @@ final class DayPageController: UIViewController, UIScrollViewDelegate, UIContext
         return nil
     }
 
-    /// A tap selects the event and opens it in the system's event screen;
+    /// A tap selects the event and opens Holds' own details (build E);
     /// a tap on empty time clears the selection.
     @objc private func tapped(_ recognizer: UITapGestureRecognizer) {
         guard let gridView = grid?.view, let map = hitMap() else { return }
@@ -534,6 +552,149 @@ final class DayPageController: UIViewController, UIScrollViewDelegate, UIContext
         preview(for: identifier)
     }
 
+    // MARK: Dragging a plan (build D0 within its day, D1 across the days of the page)
+
+    private struct DragStart {
+        let key: String
+        let item: DayItem
+        let info: MoveInfo
+        /// The plan's own day on the page.
+        let dayIndex: Int
+        /// Where the finger was in the grid when the drag began.
+        let touchY: CGFloat
+    }
+    private var dragStart: DragStart?
+    /// The last place shown, for the drop animation: the new start and its day.
+    private var dropStart: (start: Date, index: Int)?
+    private let tick = UISelectionFeedbackGenerator()
+
+    /// Only plans Holds may move can be dragged: not work meetings, not
+    /// plans with guests, not read-only calendars (the same rule as the menu).
+    func dragInteraction(_ interaction: UIDragInteraction, itemsForBeginning session: UIDragSession) -> [UIDragItem] {
+        guard let gridView = grid?.view, let map = hitMap() else { return [] }
+        let point = session.location(in: gridView)
+        guard let id = map.id(at: point, slop: 0), let item = item(withID: id), let info = item.move,
+              let index = boxes.firstIndex(where: { $0.entries.contains { $0.id == id } })
+        else { return [] }
+        dragStart = DragStart(key: id, item: item, info: info, dayIndex: index, touchY: point.y)
+        dropStart = nil
+        let dragItem = UIDragItem(itemProvider: NSItemProvider())
+        dragItem.localObject = id as NSString
+        return [dragItem]
+    }
+
+    func dragInteraction(_ interaction: UIDragInteraction, previewForLifting item: UIDragItem,
+                         session: UIDragSession) -> UITargetedDragPreview? {
+        guard let id = item.localObject as? NSString, let lift = liftPicture(for: id as String) else { return nil }
+        let parameters = UIDragPreviewParameters()
+        parameters.backgroundColor = .clear
+        parameters.visiblePath = UIBezierPath(roundedRect: lift.view.bounds, cornerRadius: style.cornerRadius)
+        return UITargetedDragPreview(view: lift.view, parameters: parameters,
+                                     target: UIDragPreviewTarget(container: lift.container, center: lift.center))
+    }
+
+    /// Plans never leave Holds.
+    func dragInteraction(_ interaction: UIDragInteraction,
+                         sessionIsRestrictedToDraggingApplication session: UIDragSession) -> Bool {
+        true
+    }
+
+    func dragInteraction(_ interaction: UIDragInteraction, sessionWillBegin session: UIDragSession) {
+        guard let start = dragStart else { return }
+        state.liftedKey = nil
+        state.selectedKey = start.key
+        state.dragMove = MyDayState.DragMove(key: start.key, info: start.info, newStart: start.info.occurrenceStart)
+        tick.prepare()
+    }
+
+    func dragInteraction(_ interaction: UIDragInteraction, session: UIDragSession,
+                         didEndWith operation: UIDropOperation) {
+        dragStart = nil
+        state.dragMove = nil
+    }
+
+    func dropInteraction(_ interaction: UIDropInteraction, canHandle session: UIDropSession) -> Bool {
+        session.localDragSession != nil && dragStart != nil
+    }
+
+    func dropInteraction(_ interaction: UIDropInteraction, sessionDidUpdate session: UIDropSession) -> UIDropProposal {
+        guard let start = dragStart, let gridView = grid?.view else { return UIDropProposal(operation: .cancel) }
+        let newStart = dragTarget(session.location(in: gridView), start).start
+        let move = MyDayState.DragMove(key: start.key, info: start.info, newStart: newStart)
+        if state.dragMove != move {
+            if state.dragMove != nil { tick.selectionChanged() }
+            state.dragMove = move
+        }
+        return UIDropProposal(operation: .move)
+    }
+
+    /// Off the grid: the plan goes back to its time if dropped there.
+    func dropInteraction(_ interaction: UIDropInteraction, sessionDidExit session: UIDropSession) {
+        guard let start = dragStart else { return }
+        state.dragMove = MyDayState.DragMove(key: start.key, info: start.info, newStart: start.info.occurrenceStart)
+    }
+
+    /// The drop goes the way of "Move 15 minutes later": the question for a
+    /// repeating plan, then the 10-second undo ring. Nothing is written here.
+    func dropInteraction(_ interaction: UIDropInteraction, performDrop session: UIDropSession) {
+        guard let start = dragStart, let gridView = grid?.view else { return }
+        let target = dragTarget(session.location(in: gridView), start)
+        let newStart = target.start
+        dropStart = target
+        state.dragMove = nil
+        guard abs(newStart.timeIntervalSince(start.info.occurrenceStart)) >= 60 else { return }
+        perform(.moveTo(newStart), start.item)
+    }
+
+    /// The lifted plan settles onto its new place.
+    func dropInteraction(_ interaction: UIDropInteraction, previewForDropping item: UIDragItem,
+                         withDefault defaultPreview: UITargetedDragPreview) -> UITargetedDragPreview? {
+        guard let start = dragStart, let gridView = grid?.view else { return nil }
+        let newStart = dropStart?.start ?? start.info.occurrenceStart
+        let index = dropStart?.index ?? start.dayIndex
+        let width = metrics.dayWidth(total: gridView.bounds.width, days: boxes.count)
+        let duration = start.info.occurrenceEnd.timeIntervalSince(start.info.occurrenceStart)
+        let rect = metrics.rect(for: Interval(start: newStart, end: newStart.addingTimeInterval(duration)),
+                                dayStart: boxes[index].day, width: width)
+            .offsetBy(dx: CGFloat(index) * width, dy: 0)
+        return defaultPreview.retargetedPreview(
+            with: UIDragPreviewTarget(container: gridView, center: CGPoint(x: rect.midX, y: rect.midY)))
+    }
+
+    /// The new start under the finger. The day is the column under the
+    /// finger (in Day, always the plan's own); the time is the vertical drag
+    /// distance in whole quarter hours, kept inside that day, as on the Mac.
+    /// Moving to another day keeps the clock time, so the plan lands level
+    /// with the finger.
+    private func dragTarget(_ point: CGPoint, _ start: DragStart) -> (start: Date, index: Int) {
+        let index = dayIndex(atX: point.x)
+        let duration = start.info.occurrenceEnd.timeIntervalSince(start.info.occurrenceStart)
+        let base = Calendar.current.date(byAdding: .day, value: index - start.dayIndex,
+                                         to: start.info.occurrenceStart) ?? start.info.occurrenceStart
+        let shift = metrics.clamp(minutes: metrics.snappedMinutes(forDistance: point.y - start.touchY),
+                                  start: base, end: base.addingTimeInterval(duration),
+                                  dayStart: boxes[index].day)
+        return (base.addingTimeInterval(Double(shift) * 60), index)
+    }
+
+    /// The day column under a point; over the hour labels, the first day.
+    private func dayIndex(atX pointX: CGFloat) -> Int {
+        guard boxes.count > 1, let gridView = grid?.view else { return 0 }
+        let x = pointX - (metrics.labelWidth + metrics.gap)
+        let width = metrics.dayWidth(total: gridView.bounds.width, days: boxes.count)
+        guard x > 0, width > 0 else { return 0 }
+        return min(Int(x / width), boxes.count - 1)
+    }
+
+    /// A picture of one event as it is drawn in the grid, for lifting it.
+    private func liftPicture(for id: String) -> (view: UIView, container: UIView, center: CGPoint)? {
+        guard let gridView = grid?.view,
+              let frame = hitMap()?.frames.first(where: { $0.id == id })?.rect else { return nil }
+        let picture = gridView.resizableSnapshotView(from: frame, afterScreenUpdates: false, withCapInsets: .zero)
+            ?? UIView(frame: CGRect(origin: .zero, size: frame.size))
+        return (picture, gridView, CGPoint(x: frame.midX, y: frame.midY))
+    }
+
     /// The event alone lifts, not the whole page: a picture of its frame.
     /// On empty time, the new plan lifts as a dashed hour.
     private func preview(for identifier: any NSCopying) -> UITargetedPreview? {
@@ -582,8 +743,8 @@ struct PageGrid: View {
             ZStack(alignment: .topLeading) {
                 DayGridBackground(metrics: metrics, days: boxes.map(\.day), style: .phone)
                 ForEach(Array(boxes.enumerated()), id: \.element.day) { index, box in
-                    DayEvents(box: box, index: index, metrics: metrics, dayWidth: width, state: state, mark: mark,
-                              style: style)
+                    DayEvents(box: box, index: index, pageBoxes: boxes, metrics: metrics, dayWidth: width,
+                              state: state, mark: mark, style: style)
                     if Calendar.current.isDateInToday(box.day) {
                         PhoneNowLine(dayStart: box.day, hourHeight: metrics.hourHeight,
                                      x: gridX + CGFloat(index) * width, width: width)
@@ -601,6 +762,8 @@ struct PageGrid: View {
 private struct DayEvents: View {
     let box: DayBox
     let index: Int
+    /// Every day of the page, for the title of a plan moving in from another day.
+    let pageBoxes: [DayBox]
     let metrics: GridMetrics
     let dayWidth: CGFloat
     let state: MyDayState
@@ -611,11 +774,12 @@ private struct DayEvents: View {
         let selected = state.selectedKey
         let lifted = state.liftedKey
         let changing = mark.info
+        let dragged = state.dragMove?.key
         ZStack(alignment: .topLeading) {
             ForEach(box.entries) { entry in
                 let rect = metrics.frame(for: entry, dayStart: box.day, dayIndex: index, dayWidth: dayWidth)
                 let isSelected = selected == entry.id
-                let isChanging = changing != nil && entry.item.move == changing
+                let isChanging = (changing != nil && entry.item.move == changing) || dragged == entry.id
                 EventBox(item: entry.item, height: rect.height, appearance: isChanging ? .ghost : .normal,
                          isSelected: isSelected && !isChanging, style: style)
                     .frame(width: rect.width, height: rect.height)
@@ -636,11 +800,28 @@ private struct DayEvents: View {
 
     /// A plan moving onto this day, drawn at its new time until the move is written.
     private var movedHere: DayItem? {
-        guard let info = mark.info, let newStart = mark.newStart else { return nil }
+        let info: MoveInfo
+        let newStart: Date
+        var newEnd: Date?
+        var newTitle: String?
+        if let drag = state.dragMove {
+            guard drag.newStart != drag.info.occurrenceStart else { return nil }
+            info = drag.info
+            newStart = drag.newStart
+        } else if let markInfo = mark.info, let markStart = mark.newStart {
+            info = markInfo
+            newStart = markStart
+            // An edit from the editor brings its own end and title (build E).
+            newEnd = mark.newEnd
+            newTitle = mark.newTitle
+        } else {
+            return nil
+        }
         let dayEnd = Calendar.current.date(byAdding: .day, value: 1, to: box.day) ?? box.day.addingTimeInterval(86_400)
         guard newStart >= box.day, newStart < dayEnd else { return nil }
-        let end = newStart.addingTimeInterval(info.occurrenceEnd.timeIntervalSince(info.occurrenceStart))
-        let title = box.entries.first { $0.item.move == info }?.item.title ?? ""
+        let end = newEnd ?? newStart.addingTimeInterval(info.occurrenceEnd.timeIntervalSince(info.occurrenceStart))
+        // The plan may come from another day of the page (build D1).
+        let title = newTitle ?? pageBoxes.flatMap(\.entries).first { $0.item.move == info }?.item.title ?? ""
         return DayItem(kind: .personal(.pending), title: title, interval: Interval(start: newStart, end: end),
                        isAllDay: false)
     }

@@ -89,7 +89,7 @@ final class AppModel {
     /// a calendar with this name. Any other target runs as a dry run.
     static let testCalendarTitle = "Holds Test"
     static let timerChoices = [5, 15, 30, 60]
-    static let daysAhead = 30
+    static let daysAhead = SyncWindow.daysAhead
 
     private(set) var access: AccessState = .unknown
     private(set) var calendars: [CalendarInfo] = []
