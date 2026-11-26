@@ -8,6 +8,12 @@ import SwiftUI
 /// Why the Dock icon: a menu-bar-only app is not reliably brought to the
 /// front, so its window can open behind other apps (checked on Fable,
 /// 2026-11-18, Apple forum thread 836619).
+///
+/// Build Zh (2026-11-26): a closed window is let go, with its SwiftUI views,
+/// and the next Open builds a fresh one. Before, the hidden window stayed in
+/// memory until Holds quit (measured: about 146 to 160 MB in the menu bar,
+/// IOSurface 45 to 59 MB, 477 AppKit views alive with the window closed).
+/// The window still opens where it was: its frame is saved by name.
 @MainActor
 final class CalendarWindowController: NSObject, NSWindowDelegate {
     static let shared = CalendarWindowController()
@@ -45,12 +51,13 @@ final class CalendarWindowController: NSObject, NSWindowDelegate {
         window.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
         window.toolbarStyle = .unified
         window.title = "Holds"
+        // Holds lets go of the window itself, below, once it has closed.
         window.isReleasedWhenClosed = false
         window.minSize = NSSize(width: 760, height: 520)
         window.setContentSize(NSSize(width: 1180, height: 760))
         window.delegate = self
         window.center()
-        // Opens where it was last time.
+        // Opens where it was last time, also after the window was let go.
         window.setFrameAutosaveName("HoldsCalendarWindow")
         return window
     }
@@ -59,5 +66,16 @@ final class CalendarWindowController: NSObject, NSWindowDelegate {
         // Leaves the Dock unless the person keeps Holds there.
         model?.windowDidClose()
         model?.applyDockPolicy()
+
+        // Build Zh: let the closed window go. Not inside this callback, where
+        // AppKit is still closing it, but right after. If it was opened
+        // again in between, it stays.
+        guard let closing = notification.object as? NSWindow, closing === window else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.window === closing, !closing.isVisible else { return }
+            closing.delegate = nil
+            closing.contentViewController = nil
+            self.window = nil
+        }
     }
 }

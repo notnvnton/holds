@@ -7,7 +7,8 @@ struct HoldsPhoneApp: App {
     /// The background task is registered while the app launches, before it
     /// finishes launching, as iOS requires (build G).
     init() {
-        let model = PhoneModel()
+        // The same model the Shortcuts action uses (stage 5).
+        let model = PhoneModel.shared
         _model = State(initialValue: model)
         BackgroundRefresh.register(model: model)
     }

@@ -28,7 +28,11 @@ struct RootView: View {
         .preferredColorScheme(.dark)
         .task { model.becameActive() }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active { model.becameActive() }
+            if phase == .active {
+                model.becameActive()
+                // Build G1: every time Holds comes onto the screen, in the background log.
+                if model.isOnboarded { model.noteOpened() }
+            }
             // iOS may stop the app once it leaves the screen: a move or a
             // deletion still counting down is written now.
             if phase == .background {

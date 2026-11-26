@@ -65,6 +65,10 @@ struct PhoneSeriesQuestion: Equatable {
 @Observable
 @MainActor
 final class PhoneModel {
+    /// One model for the app and the Shortcuts action (stage 5): the action
+    /// may start Holds without a screen, and then it is the first to ask.
+    static let shared = PhoneModel()
+
 
     /// Until stage 6 the iPhone writes only here, apart from the Mac's
     /// "Holds Test": the two devices give one calendar different ids.
@@ -664,7 +668,7 @@ final class PhoneModel {
     // MARK: Background (build G)
 
     /// The last background runs, newest last, for the temporary rows in
-    /// Settings. Kept between launches; the 40 newest lines.
+    /// Settings. Kept between launches; the 200 newest lines (build G1).
     private(set) var backgroundLog: [String] = UserDefaults.standard.stringArray(forKey: Keys.backgroundLog) ?? []
     private(set) var lastBackgroundRun: Date? = UserDefaults.standard.object(forKey: Keys.lastBackground) as? Date
 
@@ -682,27 +686,105 @@ final class PhoneModel {
         }
         if engine == nil { restartEngine() }
         guard let engine else { return }
+        // Build G1: what this run can see, read separately just before the pass.
+        noteBackground("Background run. \(readout())")
         await engine.runOnce(.background, deferDeletes: true)
         defaults.set(Array(engine.waitingDeleteNonces), forKey: Keys.waitingDeletes)
-        let lines = engine.log
-            .filter { $0.date >= started && !$0.text.hasPrefix("Started") }
-            .map(\.text)
-        noteBackground(lines.isEmpty ? "Background run: nothing to report" : lines.joined(separator: " · "))
         if UIApplication.shared.applicationState != .active {
             stopEngine()
         }
     }
 
+    /// Build G1: one line on what the calendars look like right now. The
+    /// phone's lock state, the calendars, the plans read per chosen calendar,
+    /// and the blocks in the target, with how many come from the chosen calendars.
+    func readout() -> String {
+        let lock = UIApplication.shared.isProtectedDataAvailable ? "unlocked" : "locked"
+        let state: String
+        switch UIApplication.shared.applicationState {
+        case .active: state = "on screen"
+        case .inactive: state = "inactive"
+        case .background: state = "in background"
+        @unknown default: state = "unknown"
+        }
+        guard let targetID else { return "Phone \(lock), \(state), no work calendar" }
+        let now = Date()
+        let end = now.addingTimeInterval(Double(Self.daysAhead) * 86_400)
+        do {
+            let snapshot = try bridge.snapshot(sourceIDs: activeSourceIDs, targetID: targetID, from: now, to: end)
+            let perCalendar = activeSourceIDs.map { id in
+                let title = calendars.first { $0.id == id }?.title ?? "?"
+                let count = snapshot.sources.filter { $0.sourceID == id && !$0.hasHoldsMarker }.count
+                return "\(title) \(count)"
+            }
+            let markers = snapshot.target.compactMap { Marker(notes: $0.notes) }
+            let fromChosen = markers.filter { activeSourceIDs.contains($0.sourceID) }.count
+            return "Phone \(lock), \(state). \(calendars.count) calendars visible, \(activeSourceIDs.count) chosen. "
+                + "Plans read: \(perCalendar.joined(separator: ", ")). "
+                + "Target: \(snapshot.target.count) events, \(markers.count) Holds blocks, \(fromChosen) of them from chosen calendars"
+        } catch {
+            return "Phone \(lock), \(state). Read failed: \(error)"
+        }
+    }
+
+    /// A pass that changed something, or any background pass. "In sync"
+    /// passes on screen are left out, so the log keeps a day.
+    private func noteEngine(_ text: String) {
+        let isBackground = text.contains("(background)")
+        guard isBackground || !(text.hasSuffix("in sync") || text.hasPrefix("Started") || text == "Stopped") else {
+            return
+        }
+        noteBackground(text)
+    }
+
+    /// Build G1: the app came onto the screen.
+    func noteOpened() {
+        noteBackground("Opened. \(readout())")
+    }
+
+    /// Stage 5, trial build: one pass for the "Sync Holds" action. Off screen
+    /// it works like a background run (deletions wait for the next run) and,
+    /// for now, skips while the iPhone is locked. On screen it is a normal
+    /// pass. Everything goes into the background log.
+    func syncFromShortcut() async {
+        let onScreen = UIApplication.shared.applicationState == .active
+        refresh()
+        noteBackground("Shortcut run. \(readout())")
+        guard isOnboarded, engineEnabled, isConfigured else {
+            noteBackground("Shortcut run skipped: Holds is not set up")
+            return
+        }
+        if !onScreen, !UIApplication.shared.isProtectedDataAvailable {
+            noteBackground("Shortcut run skipped: iPhone is locked")
+            return
+        }
+        if engine == nil { restartEngine() }
+        guard let engine else { return }
+        if onScreen {
+            await engine.runOnce(.manual, deferDeletes: false)
+        } else {
+            await engine.runOnce(.background, deferDeletes: true)
+            defaults.set(Array(engine.waitingDeleteNonces), forKey: Keys.waitingDeletes)
+            if UIApplication.shared.applicationState != .active {
+                stopEngine()
+            }
+        }
+    }
+
     /// When Holds leaves the screen: the next background run is asked for.
     func scheduleBackgroundRefresh() {
-        guard isOnboarded, let problem = BackgroundRefresh.schedule() else { return }
-        noteBackground("Couldn't ask iOS for a background run: \(problem)")
+        guard isOnboarded else { return }
+        if let problem = BackgroundRefresh.schedule() {
+            noteBackground("Left the screen. Couldn't ask iOS for a background run: \(problem)")
+        } else {
+            noteBackground("Left the screen. Asked iOS for a background run in 15 minutes or later")
+        }
     }
 
     func noteBackground(_ text: String) {
         let stamp = Date().formatted(.dateTime.day().month(.abbreviated).hour().minute())
         backgroundLog.append("\(stamp) · \(text)")
-        if backgroundLog.count > 40 { backgroundLog.removeFirst(backgroundLog.count - 40) }
+        if backgroundLog.count > 200 { backgroundLog.removeFirst(backgroundLog.count - 200) }
         defaults.set(backgroundLog, forKey: Keys.backgroundLog)
     }
 
@@ -761,6 +843,11 @@ final class PhoneModel {
         let newEngine = SyncEngine(bridge: bridge, config: config)
         // Deletions a background pass saw once wait for the next one (build G).
         newEngine.waitingDeleteNonces = Set(defaults.stringArray(forKey: Keys.waitingDeletes) ?? [])
+        // Build G1, for the measurements: every pass that changed something,
+        // on screen or in the background, goes into the background log too.
+        newEngine.onLog = { [weak self] entry in
+            self?.noteEngine(entry.text)
+        }
         newEngine.start()
         if isPaused { newEngine.setPaused(true) }
         engine = newEngine
