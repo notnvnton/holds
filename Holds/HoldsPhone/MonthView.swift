@@ -18,7 +18,9 @@ struct MonthView: View {
             MonthCard(month: state.monthStart, selected: state.monthSelected, boxes: boxes) { day in
                 state.pickInMonth(day)
             }
-            DayList(box: store.box(for: state.monthSelected), perform: perform)
+            DayList(box: store.box(for: state.monthSelected), perform: perform, ticks: store.ticks,
+                    openReminder: { store.openReminder?($0) },
+                    tickReminder: { store.tickReminder?($0) })
             Spacer(minLength: 0)
         }
         // A swipe anywhere in Month turns it, the empty space under the list
@@ -149,6 +151,10 @@ private struct MonthCell: View {
 private struct DayList: View {
     let box: DayBox
     let perform: (EventAction, DayItem) -> Void
+    /// Reminders with a time sit between the events by time (build 5E).
+    let ticks: ReminderTicks
+    let openReminder: (ReminderItem) -> Void
+    let tickReminder: (ReminderItem) -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -173,15 +179,21 @@ private struct DayList: View {
 
     private var rows: some View {
         VStack(spacing: 4) {
-            if box.isLoaded && box.items.isEmpty {
+            if box.isLoaded && box.items.isEmpty && box.reminders.isEmpty {
                 Text("Nothing planned")
                     .font(.system(size: 15))
                     .foregroundStyle(HoldsPalette.rgb(235, 235, 245, 0.62))
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.top, 8)
             }
-            ForEach(ListRow.rows(box.items)) { row in
-                DayListRow(item: row.item, perform: perform)
+            ForEach(MonthLine.lines(ListRow.rows(box.items), box.reminders)) { line in
+                switch line {
+                case .event(let row):
+                    DayListRow(item: row.item, perform: perform)
+                case .reminder(let reminder):
+                    ReminderListRow(reminder: reminder, done: ticks.isOn(reminder.id),
+                                    open: openReminder, tick: tickReminder)
+                }
             }
         }
     }
@@ -230,5 +242,36 @@ private struct ListRow: Identifiable {
             seen[base] = count + 1
             return ListRow(id: count == 0 ? base : "\(base)#\(count)", item: item)
         }
+    }
+}
+
+/// A line of the Month list: an event or a reminder (build 5E). All-day
+/// events first, then events and reminders by time; at the same time the
+/// event comes first.
+private enum MonthLine: Identifiable {
+    case event(ListRow)
+    case reminder(ReminderItem)
+
+    var id: String {
+        switch self {
+        case .event(let row): return row.id
+        case .reminder(let reminder): return "reminder|\(reminder.id)"
+        }
+    }
+
+    static func lines(_ rows: [ListRow], _ reminders: [ReminderItem]) -> [MonthLine] {
+        let allDay = rows.filter(\.item.isAllDay).map(MonthLine.event)
+        var timed = rows.filter { !$0.item.isAllDay }
+        var rest = reminders.sorted { $0.due < $1.due }
+        var merged: [MonthLine] = []
+        while !timed.isEmpty || !rest.isEmpty {
+            if let row = timed.first, rest.first.map({ row.item.interval.start <= $0.due }) ?? true {
+                merged.append(.event(row))
+                timed.removeFirst()
+            } else {
+                merged.append(.reminder(rest.removeFirst()))
+            }
+        }
+        return allDay + merged
     }
 }

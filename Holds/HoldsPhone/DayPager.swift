@@ -260,6 +260,8 @@ final class DayPageController: UIViewController, UIScrollViewDelegate, UIContext
     let span: MyDayState.Span
     private let state: MyDayState
     private let boxes: [DayBox]
+    /// For a tap on a reminder (build 5E).
+    private let store: DayStore
     private let metrics: GridMetrics
     private let perform: (EventAction, DayItem) -> Void
     private let create: (Date) -> Void
@@ -282,15 +284,18 @@ final class DayPageController: UIViewController, UIScrollViewDelegate, UIContext
         self.create = create
         let days = (0..<span.pageDays).compactMap { Calendar.current.date(byAdding: .day, value: $0, to: start) }
         boxes = days.map { store.box(for: $0) }
+        self.store = store
         metrics = span == .threeDays ? .phoneThreeDays : .phoneDay
         let style: EventBox.Style = span == .threeDays ? .phoneThreeDays : .phoneDay
         self.style = style
         self.mark = store.changing
+        self.ticks = store.ticks
         super.init(nibName: nil, bundle: nil)
     }
 
     private let style: EventBox.Style
     private let mark: ChangeMark
+    private let ticks: ReminderTicks
 
     @available(*, unavailable)
     required init?(coder: NSCoder) {
@@ -310,7 +315,7 @@ final class DayPageController: UIViewController, UIScrollViewDelegate, UIContext
         view.addSubview(scrollView)
 
         let grid = UIHostingController(rootView: PageGrid(boxes: boxes, metrics: metrics, state: state,
-                                                          mark: mark, style: style))
+                                                          mark: mark, ticks: ticks, style: style))
         grid.safeAreaRegions = []
         grid.view.backgroundColor = .clear
         // Touches go to the scroll view: scrolling, the tap and the menu.
@@ -437,11 +442,42 @@ final class DayPageController: UIViewController, UIScrollViewDelegate, UIContext
     /// a tap on empty time clears the selection.
     @objc private func tapped(_ recognizer: UITapGestureRecognizer) {
         guard let gridView = grid?.view, let map = hitMap() else { return }
+        // A reminder lies over the events at its time (build 5E).
+        let point = recognizer.location(in: gridView)
+        if let hit = reminderUnder(point, in: gridView) {
+            state.selectedKey = nil
+            // In Day the circle and 44 pt around it tick the reminder (build 5F);
+            // 3 Days is too narrow for that, a tap there opens the sheet.
+            if !hit.compact, point.x <= hit.rect.minX + ReminderLook.tickZone {
+                store.tickReminder?(hit.reminder)
+            } else {
+                store.openReminder?(hit.reminder)
+            }
+            return
+        }
         let id = map.id(at: recognizer.location(in: gridView))
         state.selectedKey = id
         if let id, let item = item(withID: id), item.ref != nil {
             perform(.showDetails, item)
         }
+    }
+
+    /// The reminder under a point, the last drawn first, with its row and
+    /// whether the row is the narrow one of 3 Days.
+    private func reminderUnder(_ point: CGPoint, in gridView: UIView)
+        -> (reminder: ReminderItem, rect: CGRect, compact: Bool)? {
+        let width = metrics.dayWidth(total: gridView.bounds.width, days: boxes.count)
+        let compact = ReminderLook.isCompact(dayWidth: width)
+        for (index, box) in boxes.enumerated() {
+            for reminder in box.reminders.reversed() {
+                let rect = ReminderLook.rect(for: reminder, dayStart: box.day, dayIndex: index, dayWidth: width,
+                                             metrics: metrics)
+                // 44 pt tall in Day: the row is 22 pt, so 11 pt above and below.
+                let reach: CGFloat = compact ? -4 : -11
+                if rect.insetBy(dx: 0, dy: reach).contains(point) { return (reminder, rect, compact) }
+            }
+        }
+        return nil
     }
 
     /// A double tap on empty time: a new plan there, straight in the editor.
@@ -734,6 +770,7 @@ struct PageGrid: View {
     let metrics: GridMetrics
     let state: MyDayState
     let mark: ChangeMark
+    let ticks: ReminderTicks
     let style: EventBox.Style
 
     var body: some View {
@@ -744,7 +781,7 @@ struct PageGrid: View {
                 DayGridBackground(metrics: metrics, days: boxes.map(\.day), style: .phone)
                 ForEach(Array(boxes.enumerated()), id: \.element.day) { index, box in
                     DayEvents(box: box, index: index, pageBoxes: boxes, metrics: metrics, dayWidth: width,
-                              state: state, mark: mark, style: style)
+                              state: state, mark: mark, ticks: ticks, style: style)
                     if Calendar.current.isDateInToday(box.day) {
                         PhoneNowLine(dayStart: box.day, hourHeight: metrics.hourHeight,
                                      x: gridX + CGFloat(index) * width, width: width)
@@ -768,6 +805,7 @@ private struct DayEvents: View {
     let dayWidth: CGFloat
     let state: MyDayState
     let mark: ChangeMark
+    let ticks: ReminderTicks
     let style: EventBox.Style
 
     var body: some View {
@@ -791,6 +829,15 @@ private struct DayEvents: View {
                 let rect = metrics.rect(for: moved.interval, dayStart: box.day, width: dayWidth)
                     .offsetBy(dx: CGFloat(index) * dayWidth, dy: 0)
                 EventBox(item: moved, height: rect.height, appearance: .moving, style: style)
+                    .frame(width: rect.width, height: rect.height)
+                    .offset(x: rect.minX, y: rect.minY)
+            }
+            // Reminders over the events, at their time (build 5E).
+            ForEach(box.reminders) { reminder in
+                let rect = ReminderLook.rect(for: reminder, dayStart: box.day, dayIndex: index,
+                                             dayWidth: dayWidth, metrics: metrics)
+                ReminderChip(reminder: reminder, compact: ReminderLook.isCompact(dayWidth: dayWidth),
+                             done: ticks.isOn(reminder.id))
                     .frame(width: rect.width, height: rect.height)
                     .offset(x: rect.minX, y: rect.minY)
             }

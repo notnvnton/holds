@@ -11,6 +11,8 @@ final class DayBox {
     let day: Date
     private(set) var items: [DayItem] = []
     private(set) var entries: [GridEntry] = []
+    /// Reminders with a time on this day, when they are switched on (build 5E).
+    private(set) var reminders: [ReminderItem] = []
     private(set) var isLoaded = false
 
     init(day: Date) {
@@ -20,6 +22,11 @@ final class DayBox {
     /// A personal plan on this day, for the dot in Month.
     var hasPersonalPlan: Bool {
         items.contains { if case .personal = $0.kind { return true } else { return false } }
+    }
+
+    func setReminders(_ new: [ReminderItem]) {
+        guard new != reminders else { return }
+        reminders = new
     }
 
     func set(_ new: [DayItem]) {
@@ -50,12 +57,35 @@ final class ChangeMark {
     }
 }
 
+/// Reminders ticked a moment ago (build 5F): drawn with a check until they
+/// are written as done, so a second tap can still undo it. Only the reminder
+/// rows and the reminder sheet watch it.
+@Observable
+final class ReminderTicks {
+    private(set) var ids: Set<String> = []
+
+    func isOn(_ id: String) -> Bool {
+        ids.contains(id)
+    }
+
+    func set(_ id: String, on: Bool) {
+        if on { ids.insert(id) } else { ids.remove(id) }
+    }
+}
+
 /// The days My day has read, kept while they are near the page on screen.
 final class DayStore {
     /// Reads a stretch of days from the calendars. nil when the read failed:
     /// then the days keep what they had, because an empty answer is not "no events".
     var loader: ((Date, Date) -> [DayItem]?)?
     let changing = ChangeMark()
+    /// A tap on a reminder in the grid or the month list (build 5E).
+    var openReminder: ((ReminderItem) -> Void)?
+    /// A tap on a reminder's circle: done, or undone within 0.6 s (build 5F).
+    var tickReminder: ((ReminderItem) -> Void)?
+    let ticks = ReminderTicks()
+    /// Every reminder read, split onto the days as they are shown.
+    private var reminders: [ReminderItem] = []
 
     private var boxes: [Date: DayBox] = [:]
     private var reloadScheduled = false
@@ -66,6 +96,7 @@ final class DayStore {
         let day = Calendar.current.startOfDay(for: date)
         if let box = boxes[day] { return box }
         let box = DayBox(day: day)
+        box.setReminders(ReminderItem.on(day, in: reminders))
         boxes[day] = box
         Task { @MainActor [weak self] in self?.loadIfNeeded(box) }
         return box
@@ -90,6 +121,14 @@ final class DayStore {
             box.set(items.filter { $0.interval.overlaps(start: box.day, end: dayEnd) })
         }
         return boxes
+    }
+
+    /// New reminders, or none once they are switched off (build 5E).
+    func setReminders(_ new: [ReminderItem]) {
+        reminders = new
+        for (day, box) in boxes {
+            box.setReminders(ReminderItem.on(day, in: new))
+        }
     }
 
     /// After any calendar change. Bursts of changes are read once.

@@ -1,0 +1,340 @@
+import Foundation
+
+/// What the My day widget shows (stage 5, build 5B). The iPhone app writes it
+/// into the shared App Group after calendar changes and passes; the widget
+/// only reads it. Today and tomorrow, so the widget turns over at midnight
+/// without the app.
+public struct WidgetSnapshot: Codable, Equatable, Sendable {
+
+    /// A row's state, as My day draws it.
+    public enum Status: String, Codable, Sendable {
+        /// A personal plan colleagues see as a block.
+        case blocked
+        /// A personal plan still waiting for its block.
+        case pending
+        /// A personal plan left unblocked on purpose by a skip rule.
+        case notBlocked
+        /// A work meeting.
+        case work
+        /// A reminder with a time (build 5E): a moment, never blocked.
+        case reminder
+    }
+
+    public struct Item: Codable, Equatable, Sendable {
+        public let title: String
+        public let start: Date
+        public let end: Date
+        public let isAllDay: Bool
+        public let status: Status
+        /// Where the app finds the event to open its details.
+        public let calendarID: String?
+        public let eventID: String?
+        public let occurrenceStart: Date?
+
+        public init(title: String, start: Date, end: Date, isAllDay: Bool, status: Status,
+                    ref: EventRef? = nil) {
+            self.title = title
+            self.start = start
+            self.end = end
+            self.isAllDay = isAllDay
+            self.status = status
+            self.calendarID = ref?.calendarID
+            self.eventID = ref?.eventID
+            self.occurrenceStart = ref?.occurrenceStart
+        }
+
+        public var ref: EventRef? {
+            guard let calendarID, let eventID, let occurrenceStart else { return nil }
+            return EventRef(calendarID: calendarID, eventID: eventID, occurrenceStart: occurrenceStart)
+        }
+
+        public var isPersonal: Bool { status != .work && status != .reminder }
+
+        /// Over by now.
+        public func isPast(at now: Date) -> Bool { end <= now }
+
+        /// Started and not over yet.
+        public func isGoingOn(at now: Date) -> Bool { start <= now && end > now }
+    }
+
+    /// "2 plans blocked at work · 1 not blocked yet · 3 meetings", as numbers.
+    public struct Summary: Equatable, Sendable {
+        public let blocked: Int
+        public let pending: Int
+        public let meetings: Int
+    }
+
+    public let madeAt: Date
+    public let items: [Item]
+
+    /// Without a new snapshot for this long, the widget says so instead of
+    /// its summary line (decision 2026-11-27).
+    public static let staleAfter: TimeInterval = 6 * 3600
+
+    /// WidgetKit wants entries about 5 minutes apart at least ("Keeping a
+    /// widget up to date"); closer moments are folded into the earlier one.
+    public static let minimumEntryGap: TimeInterval = 5 * 60
+
+    /// From this hour the quiet line speaks of the evening (decision 2026-11-27).
+    public static let eveningHour = 17
+
+    /// What the widget says once nothing is on or still to come today
+    /// (decision 2026-11-27, in place of "No more plans today").
+    public struct Quiet: Equatable, Sendable {
+        public enum Mood: Equatable, Sendable {
+            /// The day's plans are over and it is still daytime: "Time to chill".
+            case chill
+            /// From 17:00: "Evening's all yours".
+            case evening
+            /// Nothing timed today at all, before 17:00: "A free day".
+            case freeDay
+        }
+
+        public let mood: Mood
+        /// Today had timed rows, all of them over now.
+        public let hadRows: Bool
+        /// Tomorrow's first timed row, if there is one.
+        public let tomorrow: Item?
+    }
+
+    public init(madeAt: Date, items: [Item]) {
+        self.madeAt = madeAt
+        self.items = items
+    }
+
+    /// From the merged rows of My day, the same ones the app shows, and the
+    /// reminders with a time when they are switched on (build 5E). A
+    /// reminder is a moment: it starts and ends at its time.
+    public init(madeAt: Date, dayItems: [DayItem], reminders: [ReminderItem] = []) {
+        let items = dayItems.map { row -> Item in
+            let status: Status
+            switch row.kind {
+            case .work: status = .work
+            case .personal(.blocked): status = .blocked
+            case .personal(.pending): status = .pending
+            case .personal(.notBlocked): status = .notBlocked
+            }
+            return Item(title: row.title, start: row.interval.start, end: row.interval.end,
+                        isAllDay: row.isAllDay, status: status, ref: row.ref)
+        }
+        let moments = reminders.map {
+            Item(title: $0.title, start: $0.due, end: $0.due, isAllDay: false, status: .reminder)
+        }
+        self.init(madeAt: madeAt, items: items + moments)
+    }
+
+    public func isStale(at now: Date) -> Bool {
+        now.timeIntervalSince(madeAt) >= Self.staleAfter
+    }
+
+    /// The day's rows: all-day ones first, then by start.
+    public func items(on day: Date, calendar: Calendar = .current) -> [Item] {
+        let start = calendar.startOfDay(for: day)
+        guard let end = calendar.date(byAdding: .day, value: 1, to: start) else { return [] }
+        return items
+            .filter { $0.end > start && $0.start < end }
+            .sorted { a, b in
+                if a.isAllDay != b.isAllDay { return a.isAllDay }
+                if a.start != b.start { return a.start < b.start }
+                return a.title < b.title
+            }
+    }
+
+    /// Today's timed rows still going on or still to come, in order.
+    public func upcoming(at now: Date, calendar: Calendar = .current) -> [Item] {
+        items(on: now, calendar: calendar).filter { !$0.isAllDay && $0.end > now }
+    }
+
+    /// The next row to start today; what Small and the Lock Screen show.
+    /// One already going on is not "next".
+    public func next(at now: Date, calendar: Calendar = .current) -> Item? {
+        upcoming(at: now, calendar: calendar).first { $0.start > now }
+    }
+
+    /// The row after `next`, for the third line on the Lock Screen.
+    public func afterNext(at now: Date, calendar: Calendar = .current) -> Item? {
+        let later = upcoming(at: now, calendar: calendar).filter { $0.start > now }
+        return later.count > 1 ? later[1] : nil
+    }
+
+    /// The row going on right now, if any; the Lock Screen shows it as "Now".
+    public func goingOn(at now: Date, calendar: Calendar = .current) -> Item? {
+        upcoming(at: now, calendar: calendar).first { $0.isGoingOn(at: now) }
+    }
+
+    /// nil while something is on or still to come today.
+    public func quiet(at now: Date, calendar: Calendar = .current) -> Quiet? {
+        guard upcoming(at: now, calendar: calendar).isEmpty else { return nil }
+        let hadRows = items(on: now, calendar: calendar).contains { !$0.isAllDay }
+        let mood: Quiet.Mood
+        if calendar.component(.hour, from: now) >= Self.eveningHour {
+            mood = .evening
+        } else {
+            mood = hadRows ? .chill : .freeDay
+        }
+        let tomorrow = calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: now))
+            .flatMap { day in items(on: day, calendar: calendar).first { !$0.isAllDay && $0.start >= day } }
+        return Quiet(mood: mood, hadRows: hadRows, tomorrow: tomorrow)
+    }
+
+    /// "2 more today" under the next row in Small.
+    public func moreAfterNext(at now: Date, calendar: Calendar = .current) -> Int {
+        max(0, upcoming(at: now, calendar: calendar).filter { $0.start > now }.count - 1)
+    }
+
+    /// Counted as in My day: a past plan without its block no longer waits
+    /// for one, and all-day work events are not meetings.
+    public func summary(on day: Date, now: Date, calendar: Calendar = .current) -> Summary {
+        let rows = items(on: day, calendar: calendar)
+        return Summary(
+            blocked: rows.filter { $0.status == .blocked }.count,
+            pending: rows.filter { $0.status == .pending && !$0.isPast(at: now) }.count,
+            meetings: rows.filter { $0.status == .work && !$0.isAllDay }.count
+        )
+    }
+
+    /// When the widget must redraw on its own: now, every start and end still
+    /// to come today and tomorrow, the next midnight, and 17:00, when the
+    /// quiet line turns to the evening.
+    public func entryDates(from now: Date, calendar: Calendar = .current) -> [Date] {
+        let today = calendar.startOfDay(for: now)
+        guard let tomorrow = calendar.date(byAdding: .day, value: 1, to: today),
+              let horizon = calendar.date(byAdding: .day, value: 2, to: today)
+        else { return [now] }
+
+        var moments: Set<Date> = [tomorrow]
+        for day in [today, tomorrow] {
+            if let evening = calendar.date(bySettingHour: Self.eveningHour, minute: 0, second: 0, of: day), evening > now {
+                moments.insert(evening)
+            }
+        }
+        for item in items where !item.isAllDay {
+            for moment in [item.start, item.end] where moment > now && moment < horizon {
+                moments.insert(moment)
+            }
+        }
+
+        var dates = [now]
+        for moment in moments.sorted() where moment.timeIntervalSince(dates[dates.count - 1]) >= Self.minimumEntryGap {
+            dates.append(moment)
+        }
+        return dates
+    }
+}
+
+/// The snapshot file and the widget's own notes, in the App Group both the
+/// app and the widget can reach.
+public enum WidgetSnapshotStore {
+    public static let appGroup = "group.de.ahodge.holds"
+    static let fileName = "widget-snapshot.json"
+    static let notesKey = "widgetNotes"
+
+    public static var fileURL: URL? {
+        FileManager.default
+            .containerURL(forSecurityApplicationGroupIdentifier: appGroup)?
+            .appendingPathComponent(fileName)
+    }
+
+    public static func load() -> WidgetSnapshot? {
+        guard let url = fileURL, let data = try? Data(contentsOf: url) else { return nil }
+        return try? JSONDecoder().decode(WidgetSnapshot.self, from: data)
+    }
+
+    @discardableResult
+    public static func save(_ snapshot: WidgetSnapshot) -> Bool {
+        guard let url = fileURL, let data = try? JSONEncoder().encode(snapshot) else { return false }
+        #if os(iOS)
+        // Readable once the iPhone has been unlocked after a restart, so the
+        // widget and the Lock Screen can show it while the phone is locked.
+        let options: Data.WritingOptions = [.atomic, .completeFileProtectionUntilFirstUserAuthentication]
+        #else
+        let options: Data.WritingOptions = [.atomic]
+        #endif
+        do {
+            try data.write(to: url, options: options)
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    /// A line from the widget for the app's background log (build 5B: can the
+    /// widget read the calendars itself?). The newest 20 are kept.
+    public static func noteFromWidget(_ text: String, at date: Date = Date()) {
+        guard let defaults = UserDefaults(suiteName: appGroup) else { return }
+        var notes = defaults.stringArray(forKey: notesKey) ?? []
+        notes.append("\(date.timeIntervalSinceReferenceDate)|\(text)")
+        if notes.count > 20 { notes.removeFirst(notes.count - 20) }
+        defaults.set(notes, forKey: notesKey)
+    }
+
+    /// The widget's notes, oldest first, and forgets them.
+    public static func takeWidgetNotes() -> [(date: Date, text: String)] {
+        guard let defaults = UserDefaults(suiteName: appGroup) else { return [] }
+        let notes = defaults.stringArray(forKey: notesKey) ?? []
+        defaults.removeObject(forKey: notesKey)
+        return notes.compactMap { line in
+            guard let bar = line.firstIndex(of: "|"),
+                  let seconds = Double(line[..<bar])
+            else { return nil }
+            return (Date(timeIntervalSinceReferenceDate: seconds), String(line[line.index(after: bar)...]))
+        }
+    }
+}
+
+/// The links a widget tap opens Holds with.
+public enum WidgetLink {
+    public static let scheme = "holds"
+
+    public enum Destination: Equatable, Sendable {
+        /// The app on My day.
+        case myDay
+        /// The New plan editor ("+").
+        case newPlan
+        /// One event's details.
+        case event(EventRef)
+    }
+
+    public static func url(_ destination: Destination) -> URL {
+        var parts = URLComponents()
+        parts.scheme = scheme
+        switch destination {
+        case .myDay:
+            parts.host = "myday"
+        case .newPlan:
+            parts.host = "new"
+        case .event(let ref):
+            parts.host = "event"
+            parts.queryItems = [
+                URLQueryItem(name: "calendar", value: ref.calendarID),
+                URLQueryItem(name: "event", value: ref.eventID),
+                // Seconds since 2001, the way Date keeps them, so the start
+                // comes back to the same instant.
+                URLQueryItem(name: "start", value: String(ref.occurrenceStart.timeIntervalSinceReferenceDate)),
+            ]
+        }
+        return parts.url ?? URL(string: "\(scheme)://myday")!
+    }
+
+    public static func destination(of url: URL) -> Destination? {
+        guard url.scheme == scheme,
+              let parts = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        else { return nil }
+        switch parts.host {
+        case "myday":
+            return .myDay
+        case "new":
+            return .newPlan
+        case "event":
+            let query = parts.queryItems ?? []
+            func value(_ name: String) -> String? { query.first { $0.name == name }?.value }
+            guard let calendarID = value("calendar"), let eventID = value("event"),
+                  let seconds = value("start").flatMap(Double.init)
+            else { return nil }
+            return .event(EventRef(calendarID: calendarID, eventID: eventID,
+                                   occurrenceStart: Date(timeIntervalSinceReferenceDate: seconds)))
+        default:
+            return nil
+        }
+    }
+}

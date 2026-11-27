@@ -17,6 +17,15 @@
 			</array>
 		</dict>
 	</array>
+	<key>INAlternativeAppNames</key>
+	<array>
+		<dict>
+			<key>INAlternativeAppName</key>
+			<string>Holds app</string>
+			<key>INAlternativeAppNamePronunciationHint</key>
+			<string>holdz app</string>
+		</dict>
+	</array>
 	<key>NSRemindersFullAccessUsageDescription</key>
 	<string>Holds shows your reminders with a time in My day and the widget, and marks them done when you ask.</string>
 	<key>UIBackgroundModes</key>

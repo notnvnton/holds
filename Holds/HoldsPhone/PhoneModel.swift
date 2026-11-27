@@ -1,6 +1,7 @@
 import CalendarBridge
 import EventKit
 import Foundation
+import HoldsUI
 import Observation
 import SyncCore
 import UIKit
@@ -87,6 +88,11 @@ final class PhoneModel {
     private(set) var skipDeclined: Bool
     private(set) var isOnboarded: Bool
     private(set) var isPaused: Bool
+    /// Reminders with a time in My day and the widget (build 5E). Off until
+    /// the person turns it on in Settings, which asks for access then.
+    private(set) var showReminders: Bool
+    /// A tapped reminder's sheet.
+    var reminderSheet: ReminderItem?
     private(set) var engine: SyncEngine?
     /// A one-line outcome to show, such as the result of Remove all blocks.
     private(set) var message: String?
@@ -117,10 +123,20 @@ final class PhoneModel {
     @ObservationIgnored private let bridge = CalendarBridge()
     /// The days My day has read. Watched day by day, not through the model.
     let dayStore = DayStore()
+    /// Today and tomorrow for the My day widget (build 5B).
+    @ObservationIgnored private let widgetFeed = WidgetFeed()
+    /// Set at the end of init: the app's own launch reads calendars before
+    /// iOS has said whether Holds is on screen.
+    @ObservationIgnored private var isLaunched = false
     @ObservationIgnored private let defaults = UserDefaults.standard
     @ObservationIgnored private var storeObserver: NSObjectProtocol?
     /// The engine runs only after the person agreed to add blocks.
     @ObservationIgnored private var engineEnabled: Bool
+    /// The reminders last read; nil before the first read of this launch, so
+    /// the widget keeps the ones it has meanwhile.
+    @ObservationIgnored private var reminderCache: [ReminderItem]?
+    /// Reminders ticked in the last 0.6 s, waiting to be written as done.
+    @ObservationIgnored private var tickTasks: [String: Task<Void, Never>] = [:]
 
     private enum Keys {
         static let sources = "sourceCalendarIDs"
@@ -134,6 +150,7 @@ final class PhoneModel {
         static let waitingDeletes = "waitingDeleteNonces"
         static let backgroundLog = "backgroundLog"
         static let lastBackground = "lastBackgroundRun"
+        static let showReminders = "showReminders"
     }
 
     init() {
@@ -149,11 +166,19 @@ final class PhoneModel {
         skipDeclined = defaults.object(forKey: Keys.skipDeclined) as? Bool ?? true
         isOnboarded = onboarded
         isPaused = defaults.bool(forKey: Keys.paused)
+        showReminders = defaults.bool(forKey: Keys.showReminders)
         engineEnabled = onboarded
         refresh()
         dayStore.loader = { [weak self] start, end in
             self?.dayItems(from: start, to: end)
         }
+        dayStore.openReminder = { [weak self] reminder in
+            self?.reminderSheet = reminder
+        }
+        dayStore.tickReminder = { [weak self] reminder in
+            self?.tickReminder(reminder)
+        }
+        isLaunched = true
     }
 
     // MARK: Access
@@ -210,7 +235,10 @@ final class PhoneModel {
 
     /// Also on every calendar change, so My day follows it.
     private func reloadCalendars() {
-        defer { dayStore.reloadAll() }
+        defer {
+            dayStore.reloadAll()
+            reloadReminders()
+        }
         calendars = bridge.calendars().map {
             PhoneCalendar(
                 id: $0.calendarIdentifier,
@@ -219,6 +247,97 @@ final class PhoneModel {
                 isWritable: $0.allowsContentModifications
             )
         }
+        // The widget follows every change while Holds is on screen: those
+        // redraws cost the widget nothing (build 5B). In the background it
+        // gets one snapshot after the pass instead.
+        if isLaunched, UIApplication.shared.applicationState == .active {
+            publishWidget()
+        }
+    }
+
+    // MARK: Reminders (build 5E)
+
+    /// Access to reminders was refused or limited: Settings says so.
+    var remindersBlocked: Bool {
+        let access = CalendarBridge.remindersAccess
+        return access == .denied || access == .restricted || access == .writeOnly
+    }
+
+    /// The switch in Settings. Turning it on asks for access the first time.
+    func setShowReminders(_ on: Bool) async {
+        if on {
+            var status = CalendarBridge.remindersAccess
+            if status == .notDetermined {
+                status = await bridge.requestRemindersAccess()
+            }
+            guard status == .full else {
+                showReminders = false
+                defaults.set(false, forKey: Keys.showReminders)
+                return
+            }
+        }
+        showReminders = on
+        defaults.set(on, forKey: Keys.showReminders)
+        reloadReminders()
+        if !on { publishWidget() }
+    }
+
+    /// Reads the reminders with a time from 45 days back to 400 ahead, the
+    /// stretch My day can show, and hands them to the days and the widget.
+    func reloadReminders() {
+        guard showReminders, CalendarBridge.remindersAccess == .full else {
+            reminderCache = []
+            dayStore.setReminders([])
+            return
+        }
+        let calendar = Calendar.current
+        let today = calendar.startOfDay(for: Date())
+        guard let from = calendar.date(byAdding: .day, value: -45, to: today),
+              let to = calendar.date(byAdding: .day, value: 400, to: today)
+        else { return }
+        Task { [weak self] in
+            guard let self else { return }
+            let found = await bridge.reminders(from: from, to: to)
+            guard showReminders, found != reminderCache else { return }
+            reminderCache = found
+            dayStore.setReminders(found)
+            if UIApplication.shared.applicationState == .active {
+                publishWidget()
+            }
+        }
+    }
+
+    /// A tap on a reminder's circle (build 5F, mockup "Tap the circle"): a
+    /// check at once, written as done after 0.6 s. A second tap before then
+    /// takes the check back and nothing is written.
+    func tickReminder(_ reminder: ReminderItem) {
+        let ticks = dayStore.ticks
+        if let pending = tickTasks.removeValue(forKey: reminder.id) {
+            pending.cancel()
+            ticks.set(reminder.id, on: false)
+            return
+        }
+        ticks.set(reminder.id, on: true)
+        tickTasks[reminder.id] = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(600))
+            guard !Task.isCancelled, let self else { return }
+            tickTasks[reminder.id] = nil
+            dayStore.ticks.set(reminder.id, on: false)
+            completeReminder(reminder)
+        }
+    }
+
+    /// "Mark as done" in the reminder's sheet: completed in Reminders itself.
+    func completeReminder(_ reminder: ReminderItem) {
+        do {
+            try bridge.completeReminder(id: reminder.id)
+        } catch {
+            message = "Couldn't mark “\(reminder.title)” as done: it changed a moment ago."
+        }
+        reminderSheet = nil
+        reminderCache = reminderCache?.filter { $0.id != reminder.id }
+        dayStore.setReminders(reminderCache ?? [])
+        publishWidget()
     }
 
     // MARK: Calendars
@@ -690,6 +809,7 @@ final class PhoneModel {
         noteBackground("Background run. \(readout())")
         await engine.runOnce(.background, deferDeletes: true)
         defaults.set(Array(engine.waitingDeleteNonces), forKey: Keys.waitingDeletes)
+        publishWidget()
         if UIApplication.shared.applicationState != .active {
             stopEngine()
         }
@@ -746,29 +866,63 @@ final class PhoneModel {
     /// it works like a background run (deletions wait for the next run) and,
     /// for now, skips while the iPhone is locked. On screen it is a normal
     /// pass. Everything goes into the background log.
-    func syncFromShortcut() async {
+    func syncFromShortcut() async -> String {
         let onScreen = UIApplication.shared.applicationState == .active
         refresh()
         noteBackground("Shortcut run. \(readout())")
         guard isOnboarded, engineEnabled, isConfigured else {
             noteBackground("Shortcut run skipped: Holds is not set up")
-            return
+            return "Holds isn't set up yet. Open Holds to finish setting it up."
         }
         if !onScreen, !UIApplication.shared.isProtectedDataAvailable {
             noteBackground("Shortcut run skipped: iPhone is locked")
-            return
+            return "Your iPhone is locked. Unlock it and ask again."
         }
         if engine == nil { restartEngine() }
-        guard let engine else { return }
+        guard let engine else { return "Holds couldn't start syncing. Open Holds to check." }
         if onScreen {
             await engine.runOnce(.manual, deferDeletes: false)
+            publishWidget()
         } else {
             await engine.runOnce(.background, deferDeletes: true)
             defaults.set(Array(engine.waitingDeleteNonces), forKey: Keys.waitingDeletes)
-            if UIApplication.shared.applicationState != .active {
-                stopEngine()
-            }
+            publishWidget()
         }
+        let reply = Self.syncReply(engine)
+        if !onScreen, UIApplication.shared.applicationState != .active {
+            stopEngine()
+        }
+        return reply
+    }
+
+    /// What Siri says after "Sync Holds" (build 5F2): Anton found the silent
+    /// run confusing on 2026-11-27.
+    private static func syncReply(_ engine: SyncEngine) -> String {
+        if engine.isPaused { return "Holds is paused. Resume it in Holds Settings." }
+        if engine.lastError != nil { return "Couldn't read your calendars just now. Nothing was removed." }
+        if let held = engine.heldBackDeletes {
+            return "Holds held back \(counted(held, "removal")) because it looks like a mass delete. Open Holds to check."
+        }
+        let changes = engine.lastChanges
+        var parts: [String] = []
+        if changes.created > 0 { parts.append("blocked \(counted(changes.created, "new plan"))") }
+        if changes.deleted > 0 { parts.append("removed \(counted(changes.deleted, "block"))") }
+        if changes.renamed > 0 { parts.append("renamed \(counted(changes.renamed, "block"))") }
+        var reply = parts.isEmpty ? "Holds is in sync." : sentence(parts)
+        if changes.waiting > 0 {
+            let verb = changes.waiting == 1 ? "waits" : "wait"
+            reply += " \(counted(changes.waiting, "removal").capitalizedFirst) \(verb) for the next sync."
+        }
+        return reply
+    }
+
+    private static func counted(_ count: Int, _ noun: String) -> String {
+        "\(count) \(noun)\(count == 1 ? "" : "s")"
+    }
+
+    /// "Blocked 1 new plan, removed 2 blocks."
+    private static func sentence(_ parts: [String]) -> String {
+        parts.joined(separator: ", ").capitalizedFirst + "."
     }
 
     /// When Holds leaves the screen: the next background run is asked for.
@@ -781,11 +935,102 @@ final class PhoneModel {
         }
     }
 
-    func noteBackground(_ text: String) {
-        let stamp = Date().formatted(.dateTime.day().month(.abbreviated).hour().minute())
+    func noteBackground(_ text: String, at date: Date = Date()) {
+        let stamp = date.formatted(.dateTime.day().month(.abbreviated).hour().minute())
         backgroundLog.append("\(stamp) · \(text)")
         if backgroundLog.count > 200 { backgroundLog.removeFirst(backgroundLog.count - 200) }
         defaults.set(backgroundLog, forKey: Keys.backgroundLog)
+    }
+
+    // MARK: Add plan from Shortcuts and Siri (build 5C)
+
+    /// The "Add plan" action: a personal plan in the first chosen calendar
+    /// Holds may write to, as "+" does, then one pass, so its block follows
+    /// at once and the widget shows it. Returns what Siri says back.
+    func addPlanFromShortcut(title: String, start: Date, minutes: Int) async -> String {
+        refresh()
+        let name = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard isOnboarded, isConfigured else {
+            return "Holds isn't set up yet. Open Holds to finish setting it up."
+        }
+        guard !name.isEmpty else { return "The plan needs a name." }
+        guard let calendar = planCalendars.first else {
+            return "Choose a personal calendar Holds can write to in Holds Settings."
+        }
+        let end = start.addingTimeInterval(Double(min(max(minutes, 5), 720)) * 60)
+        do {
+            try bridge.createEvent(title: name, start: start, end: end, calendarID: calendar.id)
+        } catch {
+            noteBackground("Add plan failed: \(error)")
+            return "Couldn't add the plan: \(error.localizedDescription)"
+        }
+        noteBackground("Add plan: \(name), \(DayText.short(start)), \(ClockText.range(start, end))")
+        _ = await syncFromShortcut()
+
+        let added = "Added \(name): \(DayText.short(start)), \(ClockText.range(start, end))."
+        let slot = Interval(start: start, end: end)
+        let day = Calendar.current.startOfDay(for: start)
+        guard let dayEnd = Calendar.current.date(byAdding: .day, value: 1, to: day),
+              let row = dayItems(from: day, to: dayEnd)?.first(where: {
+                  $0.interval == slot && $0.title == name && $0.ref?.calendarID == calendar.id
+              })
+        else { return added }
+        switch row.kind {
+        case .personal(.blocked): return added + " Colleagues now see that time as busy."
+        case .personal(.pending): return added + " Holds will block it at work shortly."
+        default: return added
+        }
+    }
+
+    // MARK: Widget (build 5B)
+
+    /// Today and tomorrow for the My day widget, from the same rows My day shows.
+    func publishWidget() {
+        guard isOnboarded, isConfigured else { return }
+        let calendar = Calendar.current
+        let today = calendar.startOfDay(for: Date())
+        guard let end = calendar.date(byAdding: .day, value: 2, to: today) else { return }
+        // nil while not read yet in this launch: the widget keeps its own.
+        let reminders: [ReminderItem]? = showReminders
+            ? reminderCache?.filter { $0.due >= today && $0.due < end }
+            : []
+        widgetFeed.publish(dayItems(from: today, to: end), reminders: reminders)
+    }
+
+    /// What the widget wrote about itself, into the background log: can it
+    /// read the calendars on its own (decision 3, stage 5)?
+    func collectWidgetNotes() {
+        for note in WidgetSnapshotStore.takeWidgetNotes() {
+            noteBackground(note.text, at: note.date)
+        }
+    }
+
+    /// A tap in the widget: "+" opens the New plan editor, a row opens that
+    /// event's details, anything else just opens My day.
+    func open(_ url: URL) {
+        guard isOnboarded, access == .full else { return }
+        switch WidgetLink.destination(of: url) {
+        case .newPlan?:
+            let now = Date()
+            let nextHour = Calendar.current.dateInterval(of: .hour, for: now)?.end ?? now
+            createPlan(at: nextHour)
+        case .event(let ref)?:
+            let calendar = Calendar.current
+            let day = calendar.startOfDay(for: ref.occurrenceStart)
+            guard let end = calendar.date(byAdding: .day, value: 1, to: day),
+                  let item = dayItems(from: day, to: end)?.first(where: { row in
+                      guard let rowRef = row.ref else { return false }
+                      return rowRef.calendarID == ref.calendarID && rowRef.eventID == ref.eventID
+                          && abs(rowRef.occurrenceStart.timeIntervalSince(ref.occurrenceStart)) < 1
+                  })
+            else {
+                message = "Couldn't open this event: it changed a moment ago. Try again."
+                return
+            }
+            perform(.showDetails, on: item)
+        case .myDay?, nil:
+            break
+        }
     }
 
     // MARK: Remove all blocks
@@ -856,5 +1101,12 @@ final class PhoneModel {
     private func stopEngine() {
         engine?.stop()
         engine = nil
+    }
+}
+
+private extension String {
+    /// "blocked 1 new plan" → "Blocked 1 new plan"; numbers stay as they are.
+    var capitalizedFirst: String {
+        prefix(1).uppercased() + dropFirst()
     }
 }

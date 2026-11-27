@@ -27,11 +27,17 @@ struct RootView: View {
         // Only the dark look is drawn so far; the light one comes later.
         .preferredColorScheme(.dark)
         .task { model.becameActive() }
+        // A tap in the My day widget (build 5B).
+        .onOpenURL { model.open($0) }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
                 model.becameActive()
                 // Build G1: every time Holds comes onto the screen, in the background log.
-                if model.isOnboarded { model.noteOpened() }
+                if model.isOnboarded {
+                    model.noteOpened()
+                    // Build 5B: what the widget noted about itself since.
+                    model.collectWidgetNotes()
+                }
             }
             // iOS may stop the app once it leaves the screen: a move or a
             // deletion still counting down is written now.

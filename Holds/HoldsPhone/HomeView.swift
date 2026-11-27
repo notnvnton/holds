@@ -72,7 +72,7 @@ struct HomeView: View {
                     .frame(maxHeight: .infinity)
             }
 
-            Legend()
+            Legend(showsReminders: model.showReminders)
                 .frame(maxWidth: .infinity)
         }
         .padding(.horizontal, 20)
@@ -103,6 +103,10 @@ struct HomeView: View {
                                     set: { shown in if !shown { model.sheetWasSwipedAway() } }),
                onDismiss: { model.sheetDidClose() }) {
             EventSheetView(model: model)
+        }
+        // A reminder's own sheet (build 5E).
+        .sheet(item: $model.reminderSheet) { reminder in
+            ReminderSheet(model: model, reminder: reminder)
         }
     }
 
@@ -419,15 +423,25 @@ struct UndoPill: View {
 
 /// What the three kinds of event look like.
 private struct Legend: View {
+    /// With reminders on, a fourth entry and a little less room (build 5E).
+    var showsReminders = false
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
-        HStack(spacing: 14) {
+        HStack(spacing: showsReminders ? 9 : 14) {
             item(HoldsPalette.hold(scheme), dashed: false, "Blocked at work")
             item(HoldsPalette.work(scheme), dashed: false, "Work")
             item(HoldsPalette.hold(scheme), dashed: true, "Not blocked yet")
+            if showsReminders {
+                HStack(spacing: 5) {
+                    Image(systemName: "circle")
+                        .font(.system(size: 10, weight: .medium))
+                    Text("Reminder")
+                }
+            }
         }
-        .font(.system(size: 12))
+        .font(.system(size: showsReminders ? 11.5 : 12))
+        .lineLimit(1)
         .foregroundStyle(Ink.secondary)
     }
 

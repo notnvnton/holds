@@ -23,6 +23,24 @@ struct PhoneSettingsView: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.section) {
+                    // Build 5D: first, so the steps skimmed in onboarding are
+                    // easy to find again (Anton, 2026-11-27 22:13).
+                    GroupCard(label: "Quick access", note: "Set up once. Each opens the steps again.") {
+                        NavigationLink {
+                            HowToView(topic: .shortcut)
+                        } label: {
+                            NavRow(title: "Shortcut and Siri", subtitle: "Blocks follow when you close Calendar")
+                        }
+                        .buttonStyle(.plain)
+                        RowDivider()
+                        NavigationLink {
+                            HowToView(topic: .widget)
+                        } label: {
+                            NavRow(title: "Widget", subtitle: "Your day on the Home and Lock Screen")
+                        }
+                        .buttonStyle(.plain)
+                    }
+
                     GroupCard(
                         label: "Write blocks to",
                         note: model.isTestTarget || model.targetCalendar == nil
@@ -46,6 +64,24 @@ struct PhoneSettingsView: View {
                         )
                     }
 
+                    // Build 5E, mockup iSettings: reminders with a time in
+                    // My day and the widget, never blocked.
+                    GroupCard(
+                        label: "Reminders",
+                        note: model.remindersBlocked
+                            ? "Holds can't see your reminders. Turn on Full Access in Settings, Holds, Reminders."
+                            : "Reminders with a time appear in My day and the widget. Only you see them: Holds never blocks time for them. Turning this on asks for access to Reminders."
+                    ) {
+                        Toggle("Show reminders", isOn: Binding(
+                            get: { model.showReminders },
+                            set: { on in Task { await model.setShowReminders(on) } }
+                        ))
+                        .font(.system(size: 17))
+                        .tint(Tone.toggle)
+                        .padding(.horizontal, Space.card)
+                        .frame(height: Space.rowHeight)
+                    }
+
                     GroupCard(label: "Block name", note: "Never copied: titles, notes, locations, guests.") {
                         TextField("Busy 🔒", text: $model.titleDraft)
                             .font(.system(size: 17))
@@ -61,7 +97,7 @@ struct PhoneSettingsView: View {
 
                     GroupCard(
                         label: "Sync",
-                        note: "Holds updates when you open it, and in the background when iOS allows. iOS sets that pace."
+                        note: "Holds updates when you open it, and in the background when iOS allows. iOS sets that pace. The shortcut updates blocks each time you close Calendar."
                     ) {
                         ValueRow(title: "Last updated",
                                  value: model.engine?.lastPassAt.map(ClockText.time) ?? "Not yet")
@@ -199,6 +235,32 @@ private struct ValueRow: View {
             }
         }
         .frame(height: Space.rowHeight)
+        .contentShape(Rectangle())
+    }
+}
+
+/// A row with a title, a subtitle and a chevron, as in Quick access.
+private struct NavRow: View {
+    let title: String
+    let subtitle: String
+
+    var body: some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.system(size: 17))
+                    .foregroundStyle(.primary)
+                Text(subtitle)
+                    .font(.system(size: 13))
+                    .foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 8)
+            Image(systemName: "chevron.right")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(.tertiary)
+        }
+        .padding(.horizontal, Space.card)
+        .padding(.vertical, Space.rowBand)
         .contentShape(Rectangle())
     }
 }

@@ -367,6 +367,8 @@ private struct PreviewStep: View {
 private struct DoneStep: View {
     let model: PhoneModel
     @State private var showsPace = false
+    /// Build 5D: the how-to sheets from the mockup iOnb5 and iHowTo.
+    @State private var howTo: HowTo?
 
     private var result: String {
         let target = model.targetCalendar?.title ?? "your work calendar"
@@ -415,7 +417,12 @@ private struct DoneStep: View {
                 .accessibilityLabel("How often blocks update")
                 if showsPace {
                     PaceRow(title: "This iPhone", text: "When you open Holds, and in the background when iOS allows. iOS sets that pace.")
+                    PaceRow(title: "With the shortcut", text: "Each time you close Calendar.")
                     PaceRow(title: "Holds on a Mac", text: "Within minutes, while the Mac is awake.")
+                    Button("Set up the shortcut, 1 minute") { howTo = .shortcut }
+                        .font(.system(size: 15, weight: .medium))
+                        .foregroundStyle(Tone.link)
+                        .frame(minHeight: 44)
                 }
             }
             .padding(.horizontal, Space.card)
@@ -454,7 +461,25 @@ private struct DoneStep: View {
             }
             .padding(Space.card)
             .glassCard()
+
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Put My day on your Home Screen").font(.system(size: 15, weight: .medium))
+                    Text("Your day at a glance, no doubles.")
+                        .font(.system(size: 13))
+                        .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 8)
+                Button("Add widget") { howTo = .widget }
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(Tone.link)
+                    .frame(minHeight: 44)
+            }
+            .padding(.horizontal, Space.card)
+            .padding(.vertical, 10)
+            .glassCard(radius: 22)
         }
+        .sheet(item: $howTo) { HowToSheet(topic: $0) }
     }
 }
 

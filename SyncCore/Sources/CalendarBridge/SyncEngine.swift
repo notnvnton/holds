@@ -72,6 +72,23 @@ public enum PassReason: String, Sendable {
     case start, change, timer, wake, manual, followUp = "follow-up", background
 }
 
+/// What the last pass changed (stage 5, build 5F2), so "Sync Holds" can say
+/// it aloud. Two writes in one pass (the immediate part, then the confirmed
+/// deletions) add up.
+public struct PassChanges: Sendable, Equatable {
+    public var created = 0
+    public var deleted = 0
+    public var renamed = 0
+    /// Deletions a deferred pass left for the next one.
+    public var waiting = 0
+
+    public init() {}
+
+    public var isEmpty: Bool {
+        created == 0 && deleted == 0 && renamed == 0
+    }
+}
+
 public struct EngineLogEntry: Identifiable, Sendable {
     public let id = UUID()
     public let date: Date
@@ -95,6 +112,8 @@ public final class SyncEngine {
     /// Set when a pass wanted to delete many blocks at once and stopped.
     public private(set) var heldBackDeletes: Int?
     public private(set) var log: [EngineLogEntry] = []
+    /// Set fresh by every pass (build 5F2).
+    public private(set) var lastChanges = PassChanges()
     /// Marker codes of deletions a deferred pass wanted but could not confirm
     /// (see `runOnce`). The next deferred pass confirms against them. The app
     /// saves them between launches and sets them back after start.
@@ -189,6 +208,8 @@ public final class SyncEngine {
         while isPassing {
             try? await Task.sleep(nanoseconds: 200_000_000)
         }
+        // A paused engine skips the pass; then nothing from an older pass is reported.
+        lastChanges = PassChanges()
         await pass(reason, deferDeletes: deferDeletes)
     }
 
@@ -250,6 +271,7 @@ public final class SyncEngine {
             return
         }
         isPassing = true
+        lastChanges = PassChanges()
         defer {
             isPassing = false
             if let next = queuedReason {
@@ -273,6 +295,7 @@ public final class SyncEngine {
                 let seen = waitingDeleteNonces
                 plan = first.plan.confirmingDeletes(seenBefore: seen)
                 waitingDeleteNonces = first.plan.waitingNonces(seenBefore: seen)
+                lastChanges.waiting = waitingDeleteNonces.count
                 if !waitingDeleteNonces.isEmpty {
                     note("\(label(reason)): \(waitingDeleteNonces.count) deletion(s) wait for the next pass")
                 }
@@ -323,6 +346,9 @@ public final class SyncEngine {
             return
         }
         let result = try bridge.apply(plan, snapshot: snapshot, targetID: config.targetID, blockTitle: config.blockTitle)
+        lastChanges.created += result.created
+        lastChanges.deleted += result.deleted
+        lastChanges.renamed += result.renamed
         note("\(label(reason)): created \(result.created), deleted \(result.deleted), renamed \(result.renamed)")
         for line in result.skipped { note("  skipped: \(line)") }
     }
