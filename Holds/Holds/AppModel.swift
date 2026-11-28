@@ -278,8 +278,12 @@ final class AppModel {
         }
         // Build 6G: the shared setup, also before the calendars can be read,
         // so "Use your iPhone setup?" can show on a new Mac.
-        cloud.onChange = { [weak self] remote in self?.syncSetup(remote) }
+        cloud.onChange = { [weak self] remote in
+            self?.refreshCloudState()
+            self?.syncSetup(remote)
+        }
         cloud.start()
+        refreshCloudState()
         syncSetup()
         Task { await self.requestAccess() }
     }
@@ -584,6 +588,13 @@ final class AppModel {
     }
 
     /// Privacy & Security, Reminders.
+    /// Build D4: "Not syncing" → System Settings, Apple Account.
+    func openICloudSettings() {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.systempreferences.AppleIDSettings") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
     func openRemindersPrivacy() {
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Reminders") {
             NSWorkspace.shared.open(url)
@@ -1240,6 +1251,20 @@ final class AppModel {
         let now = Date()
         defaults.set(now, forKey: Keys.setupSynced)
         settingsSyncedAt = now
+        refreshCloudState()
+    }
+
+    /// Build D4 (mockup S6hCloudStatus): signed in to iCloud here, and when
+    /// and where the shared setup last changed, for the status in Settings.
+    private(set) var cloudAvailable = true
+    private(set) var cloudLastChange: Date?
+    private(set) var cloudLastDevice: String?
+
+    private func refreshCloudState() {
+        cloudAvailable = cloud.isAvailable
+        let saved = cloud.read()
+        cloudLastChange = saved?.savedAt
+        cloudLastDevice = saved?.device
     }
 
     /// A work calendar chosen in Settings: the shared one changes, unless the

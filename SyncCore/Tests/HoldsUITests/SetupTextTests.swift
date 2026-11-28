@@ -29,4 +29,35 @@ final class SetupTextTests: XCTestCase {
         XCTAssertEqual(SetupText.body(from: "iPhone"), "Holds is already set up on your iPhone. Copy the same settings here in one tap.")
         XCTAssertEqual(SetupText.useButton(from: "Mac"), "Use Mac setup")
     }
+
+    // Build D4, mockup S6hCloudStatus: what "In sync" says.
+
+    private var berlin: Calendar {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "Europe/Berlin")!
+        return calendar
+    }
+
+    func testCloudDetailNamesTheOtherDevice() {
+        let now = Date(timeIntervalSince1970: 1_795_886_000)
+        let change = now.addingTimeInterval(-7_200)
+        let text = SetupText.cloudDetail(here: "Mac", lastChange: change, by: "iPhone", now: now, calendar: berlin)
+        XCTAssertEqual(text, "Your Holds settings are saved in iCloud and match this Mac. Last change: today at \(ClockText.time(change)), on iPhone.")
+    }
+
+    func testCloudDetailOnThisDeviceAndYesterday() {
+        let now = Date(timeIntervalSince1970: 1_795_886_000)
+        let change = now.addingTimeInterval(-86_400)
+        let text = SetupText.cloudDetail(here: "iPhone", lastChange: change, by: "iPhone", now: now, calendar: berlin)
+        XCTAssertEqual(text, "Your Holds settings are saved in iCloud and match this iPhone. Last change: yesterday at \(ClockText.time(change)), on this iPhone.")
+        XCTAssertEqual(SetupText.cloudDetail(here: "Mac", lastChange: nil, by: nil),
+                       "Your Holds settings are saved in iCloud and match this Mac.")
+    }
+
+    func testCloudOffNote() {
+        XCTAssertEqual(SetupText.cloudOffNote(here: "Mac"),
+                       "This Mac isn't signed in to iCloud, so Holds keeps its settings only here. Sign in to iCloud and they match your iPhone again.")
+        XCTAssertEqual(SetupText.cloudOffNote(here: "iPhone"),
+                       "This iPhone isn't signed in to iCloud, so Holds keeps its settings only here. Sign in to iCloud in Settings and they match your Mac again.")
+    }
 }

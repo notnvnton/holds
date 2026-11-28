@@ -53,8 +53,8 @@ struct SettingsView: View {
                 }
 
                 // Build 6G, mockup S6Mac: after the calendars, as on iPhone.
-                if let synced = model.settingsSyncedAt {
-                    CloudSection(synced: synced)
+                if model.settingsSyncedAt != nil {
+                    CloudSection(model: model)
                 }
 
                 // Build 6D, mockup S6dMacReminders: the same card as on iPhone,

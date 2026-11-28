@@ -67,20 +67,46 @@ struct SetupOfferCard: View {
     }
 }
 
-/// Build 6G, mockups S6Mac and S6iPhone: "iCloud · Settings synced 11:42",
-/// no switch. Shown once this Mac uses the shared setup.
+/// Build 6G, mockups S6Mac and S6iPhone: iCloud in Settings, no switch.
+/// Shown once this Mac uses the shared setup. Build D4 (mockup
+/// S6hCloudStatus): "In sync" with a check or "Not syncing" with a warning;
+/// the pointer on the row shows what is checked and the last change.
 struct CloudSection: View {
-    let synced: Date
+    let model: AppModel
 
     var body: some View {
         Section(SetupText.cloudLabel) {
             LabeledContent(SetupText.cloudRow) {
-                Text(SetupText.syncedTime(synced))
-                    .monospacedDigit()
+                CloudBadge(ok: model.cloudAvailable)
             }
-            Text(SetupText.cloudNote)
-                .font(.caption)
-                .foregroundStyle(.secondary)
+            .help(model.cloudAvailable
+                  ? SetupText.cloudDetail(here: AppModel.deviceName, lastChange: model.cloudLastChange, by: model.cloudLastDevice)
+                  : "")
+            if model.cloudAvailable {
+                Text(SetupText.cloudNote)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else {
+                Text(SetupText.cloudOffNote(here: AppModel.deviceName))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Button("Open System Settings…") { model.openICloudSettings() }
+            }
+        }
+    }
+}
+
+/// The check or the warning, with its word (build D4).
+struct CloudBadge: View {
+    let ok: Bool
+
+    var body: some View {
+        HStack(spacing: 5) {
+            Image(systemName: ok ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                .foregroundStyle(ok
+                    ? HoldsPalette.adaptive(dark: HoldsPalette.rgb(125, 189, 175), light: HoldsPalette.rgb(63, 133, 119))
+                    : HoldsPalette.adaptive(dark: HoldsPalette.rgb(224, 164, 88), light: HoldsPalette.rgb(158, 104, 22)))
+            Text(ok ? SetupText.cloudInSync : SetupText.cloudOff)
         }
     }
 }

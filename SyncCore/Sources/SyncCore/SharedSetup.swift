@@ -214,6 +214,7 @@ public enum SetupSync {
 public final class SetupCloud {
     private let store = NSUbiquitousKeyValueStore.default
     private var observer: NSObjectProtocol?
+    private var identityObserver: NSObjectProtocol?
     /// A change from another device, the first download, or a new iCloud account.
     public var onChange: ((SharedSetup?) -> Void)?
 
@@ -228,6 +229,15 @@ public final class SetupCloud {
         guard observer == nil else { return }
         observer = NotificationCenter.default.addObserver(
             forName: NSUbiquitousKeyValueStore.didChangeExternallyNotification, object: store, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.onChange?(self.read())
+            }
+        }
+        // Build D4: signing in or out of iCloud changes the status in Settings.
+        identityObserver = NotificationCenter.default.addObserver(
+            forName: .NSUbiquityIdentityDidChange, object: nil, queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }

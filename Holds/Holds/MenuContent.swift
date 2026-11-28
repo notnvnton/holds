@@ -312,9 +312,12 @@ struct MenuContent: View {
             Button(model.isPaused ? "Resume" : "Pause") { model.setPaused(!model.isPaused) }
                 .disabled(model.engine == nil)
             Spacer()
+            // D2.1 (Anton 2026-11-28 18:32): the menu closes when Settings
+            // opens, as menu bar windows do, instead of staying over it.
             Button("Settings…") {
                 NSApp.activate()
                 openSettings()
+                dismiss()
             }
             // Build D1 (mockup S6gMacQuit, Anton 2026-11-28 17:58): Quit
             // in view, where Activity was; the log moved to Settings, Help.

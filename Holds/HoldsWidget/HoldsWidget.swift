@@ -365,21 +365,34 @@ private struct DateMark: View {
                 .fixedSize()
             IconStroke()
                 .frame(width: size * 0.5, height: size + 4)
+            // Build 6I (mockup S6iWidgetDate, variant A, Anton 2026-11-28
+            // 18:52): the month in small grey words over the weekday, so the
+            // date is whole. Same height as before; the month line is never
+            // wider than the weekday, so the width doesn't grow either.
             ViewThatFits(in: .horizontal) {
-                weekday(.wide)
-                weekday(.abbreviated)
+                words(.wide, .wide)
+                words(.abbreviated, .wide)
+                words(.abbreviated, .abbreviated)
             }
             .frame(height: size + 4, alignment: .bottom)
         }
         .frame(height: size + 4)
     }
 
-    private func weekday(_ style: Date.FormatStyle.Symbol.Weekday) -> some View {
-        Text(date.formatted(.dateTime.weekday(style)))
-            .font(.system(size: 13, weight: .bold))
-            .lineLimit(1)
-            .fixedSize()
-            .padding(.bottom, 2)
+    private func words(_ weekday: Date.FormatStyle.Symbol.Weekday,
+                       _ month: Date.FormatStyle.Symbol.Month) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text(date.formatted(.dateTime.month(month)))
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundStyle(Ink.secondary)
+                .lineLimit(1)
+                .fixedSize()
+            Text(date.formatted(.dateTime.weekday(weekday)))
+                .font(.system(size: 13, weight: .bold))
+                .lineLimit(1)
+                .fixedSize()
+        }
+        .padding(.bottom, 2)
     }
 }
 

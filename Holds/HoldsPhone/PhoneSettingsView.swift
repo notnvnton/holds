@@ -11,6 +11,8 @@ struct PhoneSettingsView: View {
     @Environment(\.dismiss) private var dismiss
     /// The source waiting for "Remove …?" (build 6V).
     @State private var removing: SourceEntry?
+    /// Build D4: the bubble that says what "In sync" means.
+    @State private var cloudInfo = false
 
     private var targetTitle: String {
         model.targetCalendar?.title ?? "your work calendar"
@@ -106,10 +108,20 @@ struct PhoneSettingsView: View {
                     }
 
                     // Build 6G, mockup S6iPhone: after the calendars, no switch.
-                    if let synced = model.settingsSyncedAt {
-                        GroupCard(label: SetupText.cloudLabel, note: SetupText.cloudNote) {
-                            ValueRow(title: SetupText.cloudRow, value: SetupText.syncedTime(synced))
-                                .padding(.horizontal, Space.card)
+                    // Build D4, mockup S6hCloudStatus: "In sync" or "Not syncing";
+                    // a tap on the row shows what is checked and the last
+                    // change, as the tooltip does on Mac.
+                    if model.settingsSyncedAt != nil {
+                        GroupCard(label: SetupText.cloudLabel,
+                                  note: model.cloudAvailable ? SetupText.cloudNote : SetupText.cloudOffNote(here: PhoneModel.deviceName)) {
+                            Button { if model.cloudAvailable { cloudInfo = true } } label: {
+                                CloudStatusRow(ok: model.cloudAvailable, showsInfo: $cloudInfo,
+                                               detail: SetupText.cloudDetail(here: PhoneModel.deviceName,
+                                                                             lastChange: model.cloudLastChange,
+                                                                             by: model.cloudLastDevice))
+                            }
+                            .buttonStyle(.plain)
+                            .padding(.horizontal, Space.card)
                         }
                     }
 
@@ -304,6 +316,54 @@ private struct ValueRow: View {
                 Image(systemName: "chevron.right")
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(.tertiary)
+            }
+        }
+        .frame(height: Space.rowHeight)
+        .contentShape(Rectangle())
+    }
+}
+
+/// "Settings" and its status (build D4): a check and "In sync" with an info
+/// mark, or a warning and "Not syncing".
+private struct CloudStatusRow: View {
+    let ok: Bool
+    @Binding var showsInfo: Bool
+    let detail: String
+
+    var body: some View {
+        HStack(spacing: 7) {
+            Text(SetupText.cloudRow)
+                .font(.system(size: 17))
+                .foregroundStyle(.primary)
+            Spacer(minLength: 8)
+            // D4.1 (Anton 18:49: the bubble pointed at the middle of the row):
+            // the bubble hangs off the status itself, its arrow under the
+            // info mark.
+            HStack(spacing: 7) {
+                Image(systemName: ok ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                    .foregroundStyle(ok ? Tone.sage
+                                        : HoldsPalette.adaptive(dark: HoldsPalette.rgb(224, 164, 88), light: HoldsPalette.rgb(158, 104, 22)))
+                Text(ok ? SetupText.cloudInSync : SetupText.cloudOff)
+                    .font(.system(size: 17))
+                    .foregroundStyle(.secondary)
+                if ok {
+                    Image(systemName: "info.circle")
+                        .font(.system(size: 15))
+                        .foregroundStyle(.tertiary)
+                }
+            }
+            // D4.2 (Anton 18:58 «слева»): the bubble opens to the left of the
+            // status, its arrow on its right edge pointing at it. Below the
+            // row iOS pushed it against the screen edge (18:55). The edge is
+            // honoured since the iOS 18 SDK; before, iOS chose it.
+            .popover(isPresented: $showsInfo, attachmentAnchor: .rect(.bounds), arrowEdge: .trailing) {
+                Text(detail)
+                    .font(.system(size: 13))
+                    .foregroundStyle(.primary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(width: 210, alignment: .leading)
+                    .padding(12)
+                    .presentationCompactAdaptation(.popover)
             }
         }
         .frame(height: Space.rowHeight)

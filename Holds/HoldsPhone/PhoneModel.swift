@@ -213,8 +213,12 @@ final class PhoneModel {
         engineEnabled = onboarded
         // Build 6G: the shared setup, also before calendar access, so
         // "Use your Mac setup?" can be the first screen on a new iPhone.
-        cloud.onChange = { [weak self] remote in self?.syncSetup(remote) }
+        cloud.onChange = { [weak self] remote in
+            self?.refreshCloudState()
+            self?.syncSetup(remote)
+        }
         cloud.start()
+        refreshCloudState()
         refresh()
         syncSetup()
         dayStore.loader = { [weak self] start, end in
@@ -1333,6 +1337,20 @@ final class PhoneModel {
         let now = Date()
         defaults.set(now, forKey: Keys.setupSynced)
         settingsSyncedAt = now
+        refreshCloudState()
+    }
+
+    /// Build D4 (mockup S6hCloudStatus): signed in to iCloud here, and when
+    /// and where the shared setup last changed, for the status in Settings.
+    private(set) var cloudAvailable = true
+    private(set) var cloudLastChange: Date?
+    private(set) var cloudLastDevice: String?
+
+    private func refreshCloudState() {
+        cloudAvailable = cloud.isAvailable
+        let saved = cloud.read()
+        cloudLastChange = saved?.savedAt
+        cloudLastDevice = saved?.device
     }
 
     /// A work calendar chosen here: the shared one changes, unless the shared
