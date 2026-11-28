@@ -189,12 +189,22 @@ final class AppModel {
     @ObservationIgnored private var tickTasks: [String: Task<Void, Never>] = [:]
     private(set) var monthMarks: Set<Date> = []
     /// Set by the menu bar window while it is on screen.
-    var isMenuOpen = false
+    var isMenuOpen = false {
+        // A question asked in the menu goes with it when the menu closes.
+        didSet { if !isMenuOpen, quitPlace == .menu { quitPlace = nil } }
+    }
 
     /// Quitting stops the sync, so it is confirmed first.
-    private(set) var isAskingToQuit = false
+    /// Where "Quit Holds?" shows: only where Quit was asked for (build D1.1,
+    /// Anton 2026-11-28 18:02: with the window and the menu both open, the
+    /// question showed in both). The menu wins while it is open, because its
+    /// Quit button is the one that was pressed; Cmd+Q in the window closes
+    /// the menu first.
+    enum QuitPlace { case menu, window }
+    private(set) var quitPlace: QuitPlace?
+    var isAskingToQuit: Bool { quitPlace != nil }
     private(set) var quitConfirmed = false
-    /// How this run started, shown in Activity to check login detection.
+    /// How this run started, copied with the sync log (build D1) to check login detection.
     var launchNote = ""
 
     @ObservationIgnored private let bridge = CalendarBridge()
@@ -811,12 +821,16 @@ final class AppModel {
     /// Asked by the app before it quits. Shows the question where the person
     /// can see it: the open window or the menu bar window.
     func askToQuit() {
-        isAskingToQuit = true
-        if !isWindowOpen && !isMenuOpen { openWindow() }
+        if isMenuOpen {
+            quitPlace = .menu
+        } else {
+            if !isWindowOpen { openWindow() }
+            quitPlace = .window
+        }
     }
 
     func cancelQuit() {
-        isAskingToQuit = false
+        quitPlace = nil
     }
 
     /// The calendar a plan lives in, for the side panel.
@@ -827,7 +841,7 @@ final class AppModel {
 
     func confirmQuit() {
         quitConfirmed = true
-        isAskingToQuit = false
+        quitPlace = nil
         NSApp.terminate(nil)
     }
 
@@ -1123,6 +1137,25 @@ final class AppModel {
         } else {
             NSApp.setActivationPolicy(.accessory)
         }
+    }
+
+    /// Build D1 (mockup S6gMacQuit): the engine's last 100 steps for the
+    /// clipboard, with how this run started on top, so a problem can be
+    /// pasted into a message. The log lives in memory and is gone after
+    /// Quit. Temporary, for testing: removed before the App Store, with the
+    /// Background test card on iPhone.
+    func copySyncLog() {
+        let info = Bundle.main.infoDictionary
+        let version = info?["CFBundleShortVersionString"] as? String ?? "?"
+        let build = info?["CFBundleVersion"] as? String ?? "?"
+        var lines = ["Holds \(version) (\(build)) on Mac · \(launchNote)"]
+        for entry in engine?.log ?? [] {
+            let stamp = entry.date.formatted(.dateTime.day().month(.abbreviated).hour().minute().second())
+            lines.append("\(stamp) · \(entry.text)")
+        }
+        if engine?.log.isEmpty ?? true { lines.append("No sync steps yet.") }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(lines.joined(separator: "\n"), forType: .string)
     }
 
     func setLaunchAtLogin(_ on: Bool) {

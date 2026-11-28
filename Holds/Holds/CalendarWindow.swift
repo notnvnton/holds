@@ -106,11 +106,11 @@ struct CalendarWindow: View {
                 .frame(width: 440)
         }
         .overlay {
-            if model.isAskingToQuit {
+            if model.quitPlace == .window {
                 QuitOverlay(model: model)
             }
         }
-        .animation(.easeOut(duration: 0.18), value: model.isAskingToQuit)
+        .animation(.easeOut(duration: 0.18), value: model.quitPlace)
         // The system's own right panel, like Calendar's: only in Day, where
         // there is room. 3 Days and Week need the full width.
         .inspector(isPresented: Binding(
@@ -586,15 +586,17 @@ private struct PanelEventCard: View {
     }
 }
 
-/// "Quit Holds?" over a softly dimmed window, shared by the big window and the menu bar.
+/// "Quit Holds?", shared by the big window and the menu bar. Build D1.3
+/// (Anton 2026-11-28 18:09: the menu "не должно менять оттенок"): no
+/// frosted, dimmed layer under the card any more, the window keeps its
+/// look, as behind a macOS sheet. The card is opaque with its own shadow.
+/// An all but invisible layer still takes the clicks around the card.
 struct QuitOverlay: View {
     let model: AppModel
-    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         ZStack {
-            Rectangle().fill(.ultraThinMaterial).opacity(0.7)
-            Color.black.opacity(scheme == .dark ? 0.25 : 0.08)
+            Color.black.opacity(0.001)
             QuitCard(onQuit: { model.confirmQuit() }, onCancel: {
                 withAnimation(.easeOut(duration: 0.18)) { model.cancelQuit() }
             })

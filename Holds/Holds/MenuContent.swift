@@ -10,7 +10,6 @@ struct MenuContent: View {
     @Environment(\.openSettings) private var openSettings
     @Environment(\.dismiss) private var dismiss
     @State private var hostWindow: NSWindow?
-    @State private var showActivity = false
     @Environment(\.colorScheme) private var scheme
     /// Which way the last day change went, so the new day slides in from that side.
     @State private var forward = true
@@ -24,53 +23,49 @@ struct MenuContent: View {
                 .zIndex(1)
             notice
             if model.isConfigured {
-                if showActivity {
-                    activity
-                } else {
-                    dayBar
-                    ZStack {
-                        VStack(alignment: .leading, spacing: 10) {
-                            summary
-                            DayTimeline(
-                                model: model,
-                                days: [model.selectedDay],
-                                items: [model.selectedDay: model.dayItems],
-                                reminders: [model.selectedDay: model.reminders(on: model.selectedDay)],
-                                surface: .menuBar,
-                                openInWindow: { openFullWindow(on: $0) }
-                            )
-                                .overlay(alignment: .bottomTrailing) {
-                                    if let move = model.pendingMove {
-                                        UndoPill(move: move) {
-                                            withAnimation(.easeOut(duration: 0.15)) { model.undoMove() }
-                                        }
-                                        .padding(8)
-                                        .transition(.opacity.combined(with: .move(edge: .bottom)))
+                dayBar
+                ZStack {
+                    VStack(alignment: .leading, spacing: 10) {
+                        summary
+                        DayTimeline(
+                            model: model,
+                            days: [model.selectedDay],
+                            items: [model.selectedDay: model.dayItems],
+                            reminders: [model.selectedDay: model.reminders(on: model.selectedDay)],
+                            surface: .menuBar,
+                            openInWindow: { openFullWindow(on: $0) }
+                        )
+                            .overlay(alignment: .bottomTrailing) {
+                                if let move = model.pendingMove {
+                                    UndoPill(move: move) {
+                                        withAnimation(.easeOut(duration: 0.15)) { model.undoMove() }
                                     }
+                                    .padding(8)
+                                    .transition(.opacity.combined(with: .move(edge: .bottom)))
                                 }
-                                .overlay {
-                                    if let question = model.seriesQuestion {
-                                        ZStack {
-                                            Color.black.opacity(scheme == .dark ? 0.45 : 0.25)
-                                            SeriesCard(question: question) { answer in
-                                                withAnimation(.easeOut(duration: 0.15)) {
-                                                    model.answerSeries(futureEvents: answer)
-                                                }
+                            }
+                            .overlay {
+                                if let question = model.seriesQuestion {
+                                    ZStack {
+                                        Color.black.opacity(scheme == .dark ? 0.45 : 0.25)
+                                        SeriesCard(question: question) { answer in
+                                            withAnimation(.easeOut(duration: 0.15)) {
+                                                model.answerSeries(futureEvents: answer)
                                             }
                                         }
-                                        .clipShape(RoundedRectangle(cornerRadius: 8))
-                                        .transition(.opacity)
                                     }
+                                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                                    .transition(.opacity)
                                 }
-                                .animation(.easeOut(duration: 0.18), value: model.pendingMove)
-                                .animation(.easeOut(duration: 0.15), value: model.seriesQuestion)
-                        }
-                        .id(model.selectedDay)
-                        .transition(.push(from: forward ? .trailing : .leading))
+                            }
+                            .animation(.easeOut(duration: 0.18), value: model.pendingMove)
+                            .animation(.easeOut(duration: 0.15), value: model.seriesQuestion)
                     }
-                    .clipped()
-                    legend
+                    .id(model.selectedDay)
+                    .transition(.push(from: forward ? .trailing : .leading))
                 }
+                .clipped()
+                legend
             }
             Divider()
             footer
@@ -95,11 +90,11 @@ struct MenuContent: View {
         }
         .animation(.easeOut(duration: 0.15), value: model.reminderCard)
         .overlay {
-            if model.isAskingToQuit {
+            if model.quitPlace == .menu {
                 QuitOverlay(model: model)
             }
         }
-        .animation(.easeOut(duration: 0.18), value: model.isAskingToQuit)
+        .animation(.easeOut(duration: 0.18), value: model.quitPlace)
         .background(WindowReader { hostWindow = $0 })
         .onAppear {
             model.isMenuOpen = true
@@ -154,7 +149,7 @@ struct MenuContent: View {
 
     private func handleScroll(_ event: NSEvent) {
         // Only swipes over this window; the big window handles its own.
-        guard model.isConfigured, !showActivity, let hostWindow, event.window === hostWindow else { return }
+        guard model.isConfigured, let hostWindow, event.window === hostWindow else { return }
         // Ignore the glide after the fingers leave the trackpad: one swipe, one day.
         guard event.momentumPhase.isEmpty else { return }
         switch event.phase {
@@ -308,37 +303,6 @@ struct MenuContent: View {
         }
     }
 
-    // MARK: Activity
-
-    private var activity: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Text("Recent activity")
-                Spacer()
-                Text(model.launchNote)
-            }
-            .font(.caption)
-            .foregroundStyle(.secondary)
-            ScrollView {
-                VStack(alignment: .leading, spacing: 4) {
-                    ForEach(Array((model.engine?.log ?? []).suffix(30).reversed())) { entry in
-                        HStack(alignment: .firstTextBaseline, spacing: 8) {
-                            Text(ClockText.time(entry.date))
-                                .monospacedDigit()
-                                .foregroundStyle(.secondary)
-                            Text(entry.text)
-                        }
-                        .font(.caption)
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .frame(height: 340)
-            Button("Quit Holds") { NSApp.terminate(nil) }
-                .buttonStyle(HoldsButtonStyle(fill: false, compact: true))
-        }
-    }
-
     // MARK: Footer
 
     private var footer: some View {
@@ -348,11 +312,18 @@ struct MenuContent: View {
             Button(model.isPaused ? "Resume" : "Pause") { model.setPaused(!model.isPaused) }
                 .disabled(model.engine == nil)
             Spacer()
-            Button(showActivity ? "Day" : "Activity") { showActivity.toggle() }
-                .disabled(!model.isConfigured)
             Button("Settings…") {
                 NSApp.activate()
                 openSettings()
+            }
+            // Build D1 (mockup S6gMacQuit, Anton 2026-11-28 17:58): Quit
+            // in view, where Activity was; the log moved to Settings, Help.
+            // D1.2: asks right here instead of going through the system's
+            // terminate first, which took the panel's focus while the
+            // question appeared, and Cancel needed several clicks (Anton's
+            // recording 18:05). The system quit comes only after "Quit".
+            Button("Quit") {
+                withAnimation(.easeOut(duration: 0.18)) { model.askToQuit() }
             }
         }
         .buttonStyle(HoldsButtonStyle(fill: false, compact: true))

@@ -5,6 +5,8 @@ import SyncCore
 struct SettingsView: View {
     let model: AppModel
     @State private var titleDraft = ""
+    /// "Copied" on the log button for two seconds (build D1).
+    @State private var logCopied = false
 
     var body: some View {
         Form {
@@ -144,6 +146,26 @@ struct SettingsView: View {
                     if let message = model.setupMessage {
                         Text(message).foregroundStyle(.red)
                     }
+                }
+
+                // Build D1 (mockup S6gMacQuit): the sync log, moved here from
+                // the menu bar's Activity. Temporary, for testing.
+                Section("Help") {
+                    HStack {
+                        Text("Sync log")
+                        Spacer()
+                        Button(logCopied ? "Copied" : "Copy log") {
+                            model.copySyncLog()
+                            logCopied = true
+                            Task {
+                                try? await Task.sleep(for: .seconds(2))
+                                logCopied = false
+                            }
+                        }
+                    }
+                    Text("The last 100 sync steps on this Mac. When blocks look wrong, copy them and paste them into a message. Temporary, for testing.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
             }
         }
