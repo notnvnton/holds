@@ -41,7 +41,9 @@ nonisolated struct SyncAloudIntent: AppIntent {
     static var title: LocalizedStringResource { "Sync Holds and tell me" }
 
     static var description: IntentDescription {
-        IntentDescription("For Siri: syncs like Sync Holds, then says what it did. For automations, use Sync Holds, which runs silently.")
+        // No "Siri" in a description: App Store Connect turns the build
+        // away with ITMS-90626 (build T1, 2026-11-28).
+        IntentDescription("Blocks your work calendar for new and changed personal plans, then tells you what changed. For automations, use Sync Holds: it works silently.")
     }
 
     static var openAppWhenRun: Bool { false }
