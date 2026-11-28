@@ -146,6 +146,10 @@ public struct SyncSettings: Sendable {
     public var massDeleteLimit: Double
     /// The mass-delete brake only applies from this many deletions up.
     public var massDeleteMinimum: Int
+    /// Sources the person removed (build 6V.2). Their blocks go at once, on
+    /// any device, without the brake and without a second read: the removal
+    /// was asked for, not a calendar that failed to load.
+    public var removedSourceIDs: Set<String>
 
     public init(
         blockTitle: String = "Busy 🔒",
@@ -156,7 +160,8 @@ public struct SyncSettings: Sendable {
         skipFree: Bool = true,
         skipDeclined: Bool = true,
         massDeleteLimit: Double = 0.5,
-        massDeleteMinimum: Int = 5
+        massDeleteMinimum: Int = 5,
+        removedSourceIDs: Set<String> = []
     ) {
         self.blockTitle = blockTitle
         self.visibleSourceIDs = visibleSourceIDs
@@ -167,5 +172,6 @@ public struct SyncSettings: Sendable {
         self.skipDeclined = skipDeclined
         self.massDeleteLimit = massDeleteLimit
         self.massDeleteMinimum = massDeleteMinimum
+        self.removedSourceIDs = removedSourceIDs
     }
 }

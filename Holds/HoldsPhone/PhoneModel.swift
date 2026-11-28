@@ -81,7 +81,15 @@ final class PhoneModel {
     private(set) var access: CalendarAccess = CalendarBridge.access
     private(set) var calendars: [PhoneCalendar] = []
     private(set) var targetID: String?
-    private(set) var sourceIDs: Set<String>
+    /// Build 6V: the personal calendars as sources with their own keys, and
+    /// how each one is found on this iPhone.
+    private(set) var book = SourceBook()
+    private(set) var sourceStates: [String: SourceState] = [:]
+    /// "Which “Home” do you mean?" or "Pick a calendar for …".
+    private(set) var sourceQuestion: SourceQuestion?
+    @ObservationIgnored private var dismissedQuestions: Set<String> = []
+    /// False until the book is read, or moved over from the old list of ids.
+    @ObservationIgnored private var bookReady = false
     private(set) var blockTitle: String
     private(set) var skipAllDay: Bool
     private(set) var skipFree: Bool
@@ -91,6 +99,10 @@ final class PhoneModel {
     /// Reminders with a time in My day and the widget (build 5E). Off until
     /// the person turns it on in Settings, which asks for access then.
     private(set) var showReminders: Bool
+    /// Build M: week numbers in Month and the first day of the week, kept
+    /// under the same keys as on the Mac (`WeekPrefs`), for stage 6.
+    private(set) var showWeekNumbers: Bool
+    private(set) var weekStart: WeekStart
     /// A tapped reminder's sheet.
     var reminderSheet: ReminderItem?
     private(set) var engine: SyncEngine?
@@ -140,6 +152,7 @@ final class PhoneModel {
 
     private enum Keys {
         static let sources = "sourceCalendarIDs"
+        static let book = "sourceBook"
         static let target = "targetCalendarID"
         static let title = "blockTitle"
         static let skipAllDay = "skipAllDay"
@@ -157,7 +170,9 @@ final class PhoneModel {
         let defaults = UserDefaults.standard
         let title = defaults.string(forKey: Keys.title) ?? "Busy 🔒"
         let onboarded = defaults.bool(forKey: Keys.onboarded)
-        sourceIDs = Set(defaults.stringArray(forKey: Keys.sources) ?? [])
+        let savedBook = defaults.data(forKey: Keys.book).flatMap { try? JSONDecoder().decode(SourceBook.self, from: $0) }
+        book = savedBook ?? SourceBook()
+        bookReady = savedBook != nil
         targetID = defaults.string(forKey: Keys.target)
         blockTitle = title
         titleDraft = title
@@ -167,6 +182,8 @@ final class PhoneModel {
         isOnboarded = onboarded
         isPaused = defaults.bool(forKey: Keys.paused)
         showReminders = defaults.bool(forKey: Keys.showReminders)
+        showWeekNumbers = WeekPrefs.showsNumbers(in: defaults)
+        weekStart = WeekPrefs.start(in: defaults)
         engineEnabled = onboarded
         refresh()
         dayStore.loader = { [weak self] start, end in
@@ -247,6 +264,7 @@ final class PhoneModel {
                 isWritable: $0.allowsContentModifications
             )
         }
+        updateSources()
         // The widget follows every change while Holds is on screen: those
         // redraws cost the widget nothing (build 5B). In the background it
         // gets one snapshot after the pass instead.
@@ -261,6 +279,21 @@ final class PhoneModel {
     var remindersBlocked: Bool {
         let access = CalendarBridge.remindersAccess
         return access == .denied || access == .restricted || access == .writeOnly
+    }
+
+    /// The system calendar with the first weekday from Settings, for Month.
+    var weekCalendar: Calendar {
+        weekStart.calendar()
+    }
+
+    func setShowWeekNumbers(_ on: Bool) {
+        showWeekNumbers = on
+        defaults.set(on, forKey: WeekPrefs.numbersKey)
+    }
+
+    func setWeekStart(_ start: WeekStart) {
+        weekStart = start
+        defaults.set(start.rawValue, forKey: WeekPrefs.startKey)
     }
 
     /// The switch in Settings. Turning it on asks for access the first time.
@@ -360,22 +393,136 @@ final class PhoneModel {
         calendars.filter { $0.id != targetID }
     }
 
+    static let deviceName = "iPhone"
+
+    /// Calendars on this iPhone that are linked to a source.
+    var sourceIDs: Set<String> {
+        Set(book.linkedCalendarIDs(sourceStates))
+    }
+
     /// Selected personal calendars that exist on this iPhone right now.
     var activeSourceIDs: [String] {
         calendars.map(\.id).filter { sourceIDs.contains($0) && $0 != targetID }
+    }
+
+    /// Calendar id to the key of its source, for the markers.
+    var sourceKeys: [String: String] {
+        book.keysByCalendar(sourceStates)
+    }
+
+    /// The keys of `activeSourceIDs`: what the read events carry.
+    var activeKeys: [String] {
+        activeSourceIDs.compactMap { sourceKeys[$0] }
+    }
+
+    /// Sources with no calendar on this iPhone, for Settings.
+    var unlinkedSources: [SourceEntry] {
+        book.unlinked(sourceStates)
+    }
+
+    private var localCalendars: [LocalCalendar] {
+        calendars.map { LocalCalendar(id: $0.id, title: $0.title) }
+    }
+
+    // MARK: Sources (build 6V)
+
+    /// Finds every source on this iPhone again. Moves the old list of
+    /// calendar ids over once, and restarts the sync when what was found changes.
+    private func updateSources() {
+        guard access == .full, !calendars.isEmpty else { return }
+        if !bookReady {
+            book = SourceBook.migrated(from: defaults.stringArray(forKey: Keys.sources) ?? [],
+                                       calendars: localCalendars, targetID: targetID, device: Self.deviceName)
+            bookReady = true
+            saveBook()
+        }
+        let states = book.states(calendars: localCalendars, targetID: targetID)
+        if book.adopt(states, calendars: localCalendars) { saveBook() }
+        let changed = states != sourceStates
+        sourceStates = states
+        if changed, engine != nil { restartEngine() }
+        refreshQuestion()
+    }
+
+    /// The same-name question waits here until a screen shows it. A pick
+    /// the person asked for stays until answered.
+    private func refreshQuestion() {
+        if let current = sourceQuestion, current.mode == .pick { return }
+        let waiting = book.entries.sorted { $0.key < $1.key }.first { entry in
+            if case .choose? = sourceStates[entry.key] { return !dismissedQuestions.contains(entry.key) }
+            return false
+        }
+        sourceQuestion = waiting.map { question(for: $0) }
+    }
+
+    func question(for entry: SourceEntry) -> SourceQuestion {
+        SourceQuestion.make(for: entry, state: sourceStates[entry.key], calendars: localCalendars,
+                            linkedIDs: sourceIDs, targetID: targetID, device: Self.deviceName)
+    }
+
+    /// "Pick a calendar for …" next to a source not found here.
+    func askAbout(_ entry: SourceEntry) {
+        dismissedQuestions.remove(entry.key)
+        sourceQuestion = question(for: entry)
+    }
+
+    /// "Use this one", or "None of these" with nil.
+    func answer(_ question: SourceQuestion, calendarID: String?) {
+        if let calendarID {
+            book.link(question.key, to: calendarID)
+        } else {
+            book.markNotHere(question.key)
+        }
+        sourceQuestion = nil
+        commitSources()
+    }
+
+    /// Cancel: asked again the next time Holds starts.
+    func dismissSourceQuestion() {
+        if let question = sourceQuestion { dismissedQuestions.insert(question.key) }
+        sourceQuestion = nil
+    }
+
+    /// "Remove …": gone on every device, and its blocks are cleared.
+    func removeSource(_ entry: SourceEntry) {
+        book.remove(entry.key)
+        commitSources()
+    }
+
+    /// Saves the book, finds the sources again and restarts the sync.
+    private func commitSources() {
+        if bookReady {
+            saveBook()
+            sourceStates = book.states(calendars: localCalendars, targetID: targetID)
+            if book.adopt(sourceStates, calendars: localCalendars) { saveBook() }
+        }
+        save()
+        restartEngine()
+        refreshQuestion()
+    }
+
+    private func saveBook() {
+        if let data = try? JSONEncoder().encode(book) {
+            defaults.set(data, forKey: Keys.book)
+        }
     }
 
     var isConfigured: Bool {
         access == .full && targetCalendar != nil && !activeSourceIDs.isEmpty
     }
 
+    /// Build 6V.1: the sync also runs with no personal calendar left, while
+    /// the blocks of a removed one may still sit in the work calendar.
+    var needsEngine: Bool {
+        access == .full && targetCalendar != nil && (!activeSourceIDs.isEmpty || !book.removedKeys.isEmpty)
+    }
+
     // MARK: Choices, shared by onboarding and Settings
 
     func setTarget(_ id: String) {
+        if let key = sourceKeys[id] { book.remove(key) }
         targetID = id
-        sourceIDs.remove(id)
-        save()
-        restartEngine()
+        commitSources()
     }
 
     /// While testing, the work calendar step starts on the test calendar.
@@ -384,14 +531,16 @@ final class PhoneModel {
         setTarget(test.id)
     }
 
+    /// Ticking takes over a source from the Mac with the same name;
+    /// unticking removes the source everywhere and clears its blocks.
     func toggleSource(_ id: String) {
-        if sourceIDs.contains(id) {
-            sourceIDs.remove(id)
-        } else {
-            sourceIDs.insert(id)
+        if let key = sourceKeys[id] {
+            book.remove(key)
+        } else if let calendar = calendars.first(where: { $0.id == id }) {
+            book.add(LocalCalendar(id: calendar.id, title: calendar.title), states: sourceStates,
+                     device: Self.deviceName)
         }
-        save()
-        restartEngine()
+        commitSources()
     }
 
     func setSkip(allDay: Bool? = nil, free: Bool? = nil, declined: Bool? = nil) {
@@ -428,7 +577,9 @@ final class PhoneModel {
     }
 
     private func save() {
-        defaults.set(Array(sourceIDs), forKey: Keys.sources)
+        // The old list stays written, so an older build still finds the
+        // calendars. Not before the book is ready: it would empty the list.
+        if bookReady { defaults.set(Array(sourceIDs), forKey: Keys.sources) }
         defaults.set(targetID, forKey: Keys.target)
         defaults.set(blockTitle, forKey: Keys.title)
         defaults.set(skipAllDay, forKey: Keys.skipAllDay)
@@ -451,7 +602,7 @@ final class PhoneModel {
         let now = Date()
         let end = now.addingTimeInterval(Double(Self.daysAhead) * 86_400)
         do {
-            let snapshot = try bridge.snapshot(sourceIDs: activeSourceIDs, targetID: targetID, from: now, to: end)
+            let snapshot = try bridge.snapshot(sourceIDs: activeSourceIDs, keys: sourceKeys, targetID: targetID, from: now, to: end)
             let window = settings(from: now, to: end)
             // DayModel marks each personal plan blocked, pending or skipped by a rule.
             let plans = DayModel.items(sources: snapshot.sources, target: snapshot.target, settings: window, from: now, to: end)
@@ -500,7 +651,7 @@ final class PhoneModel {
     private func settings(from: Date, to: Date) -> SyncSettings {
         SyncSettings(
             blockTitle: blockTitle,
-            visibleSourceIDs: Set(activeSourceIDs),
+            visibleSourceIDs: Set(activeKeys),
             windowStart: from,
             windowEnd: to,
             skipAllDay: skipAllDay,
@@ -516,7 +667,7 @@ final class PhoneModel {
     func dayItems(from start: Date, to end: Date) -> [DayItem]? {
         guard access == .full, let targetID, targetCalendar != nil else { return [] }
         do {
-            let snapshot = try bridge.snapshot(sourceIDs: activeSourceIDs, targetID: targetID, from: start, to: end)
+            let snapshot = try bridge.snapshot(sourceIDs: activeSourceIDs, keys: sourceKeys, targetID: targetID, from: start, to: end)
             return DayModel.items(sources: snapshot.sources, target: snapshot.target,
                                   settings: settings(from: start, to: end), from: start, to: end)
         } catch {
@@ -831,14 +982,14 @@ final class PhoneModel {
         let now = Date()
         let end = now.addingTimeInterval(Double(Self.daysAhead) * 86_400)
         do {
-            let snapshot = try bridge.snapshot(sourceIDs: activeSourceIDs, targetID: targetID, from: now, to: end)
+            let snapshot = try bridge.snapshot(sourceIDs: activeSourceIDs, keys: sourceKeys, targetID: targetID, from: now, to: end)
             let perCalendar = activeSourceIDs.map { id in
                 let title = calendars.first { $0.id == id }?.title ?? "?"
-                let count = snapshot.sources.filter { $0.sourceID == id && !$0.hasHoldsMarker }.count
+                let count = snapshot.sources.filter { $0.sourceID == sourceKeys[id] && !$0.hasHoldsMarker }.count
                 return "\(title) \(count)"
             }
             let markers = snapshot.target.compactMap { Marker(notes: $0.notes) }
-            let fromChosen = markers.filter { activeSourceIDs.contains($0.sourceID) }.count
+            let fromChosen = markers.filter { activeKeys.contains($0.sourceID) }.count
             return "Phone \(lock), \(state). \(calendars.count) calendars visible, \(activeSourceIDs.count) chosen. "
                 + "Plans read: \(perCalendar.joined(separator: ", ")). "
                 + "Target: \(snapshot.target.count) events, \(markers.count) Holds blocks, \(fromChosen) of them from chosen calendars"
@@ -1072,10 +1223,12 @@ final class PhoneModel {
         // A new choice of calendars, block name or rules changes My day too.
         dayStore.reloadAll()
         stopEngine()
-        guard engineEnabled, isConfigured, let targetID else { return }
+        guard engineEnabled, needsEngine, let targetID else { return }
         let config = EngineConfig(
             sourceIDs: activeSourceIDs,
-            visibleSourceIDs: calendars.map(\.id).filter { $0 != targetID },
+            sourceKeys: sourceKeys,
+            removedSourceIDs: book.removedKeys,
+            visibleSourceIDs: Array(book.visibleSourceIDs(sourceStates, calendars: localCalendars, targetID: targetID)),
             targetID: targetID,
             blockTitle: blockTitle,
             days: Self.daysAhead,

@@ -77,18 +77,12 @@ public struct MiniMonth: View {
 
     /// Short weekday names, starting on the calendar's first weekday.
     private var weekdaySymbols: [String] {
-        let symbols = calendar.veryShortStandaloneWeekdaySymbols
-        let first = calendar.firstWeekday - 1
-        return Array(symbols[first...] + symbols[..<first])
+        MonthDays.symbols(calendar.veryShortStandaloneWeekdaySymbols, calendar: calendar)
     }
 
     /// 42 days from the start of the week that holds the 1st.
     private var days: [Date] {
-        let start = calendar.dateInterval(of: .month, for: month)?.start ?? month
-        let weekday = calendar.component(.weekday, from: start)
-        let offset = (weekday - calendar.firstWeekday + 7) % 7
-        let first = calendar.date(byAdding: .day, value: -offset, to: start) ?? start
-        return (0..<42).map { calendar.date(byAdding: .day, value: $0, to: first) ?? first }
+        MonthDays.grid(of: month, calendar: calendar)
     }
 }
 

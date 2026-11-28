@@ -24,8 +24,7 @@ struct RootView: View {
             }
         }
         .animation(.easeOut(duration: 0.18), value: model.pendingChange)
-        // Only the dark look is drawn so far; the light one comes later.
-        .preferredColorScheme(.dark)
+        // Build 6D: the dark and the light look follow the iPhone's appearance.
         .task { model.becameActive() }
         // A tap in the My day widget (build 5B).
         .onOpenURL { model.open($0) }

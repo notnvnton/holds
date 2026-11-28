@@ -182,6 +182,18 @@ public struct WidgetSnapshot: Codable, Equatable, Sendable {
         max(0, upcoming(at: now, calendar: calendar).filter { $0.start > now }.count - 1)
     }
 
+    /// The rows after `next`, for Small's "N more things planned" line
+    /// (build 6B, mockup iWidget2): its kinds and its time span.
+    public func rest(at now: Date, calendar: Calendar = .current) -> [Item] {
+        Array(upcoming(at: now, calendar: calendar).filter { $0.start > now }.dropFirst())
+    }
+
+    /// "1 more thing planned", "2 more things planned" (Anton, 2026-11-28):
+    /// "thing", because plans, meetings and reminders are all counted.
+    public static func moreLine(_ count: Int) -> String {
+        count == 1 ? "1 more thing planned" : "\(count) more things planned"
+    }
+
     /// Counted as in My day: a past plan without its block no longer waits
     /// for one, and all-day work events are not meetings.
     public func summary(on day: Date, now: Date, calendar: Calendar = .current) -> Summary {

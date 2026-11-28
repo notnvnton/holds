@@ -9,6 +9,10 @@ import AppKit
 public struct EngineConfig: Sendable {
     /// Personal calendars whose events get blocks.
     public var sourceIDs: [String]
+    /// Calendar id to the key of its source, written into the markers (build 6V).
+    public var sourceKeys: [String: String]
+    /// Sources the person removed: their blocks go at once (build 6V.2).
+    public var removedSourceIDs: [String]
     /// Every calendar this device can read right now, selected or not. Blocks
     /// from a calendar in this list but not in `sourceIDs` are removed, so
     /// unticking a calendar clears its blocks. Blocks from a calendar missing
@@ -37,6 +41,8 @@ public struct EngineConfig: Sendable {
 
     public init(
         sourceIDs: [String],
+        sourceKeys: [String: String] = [:],
+        removedSourceIDs: [String] = [],
         visibleSourceIDs: [String]? = nil,
         targetID: String,
         blockTitle: String = "Busy 🔒",
@@ -52,6 +58,8 @@ public struct EngineConfig: Sendable {
         schedulerIdentifier: String = "de.ahodge.holds.sync"
     ) {
         self.sourceIDs = sourceIDs
+        self.sourceKeys = sourceKeys
+        self.removedSourceIDs = removedSourceIDs
         self.visibleSourceIDs = visibleSourceIDs
         self.targetID = targetID
         self.blockTitle = blockTitle
@@ -358,14 +366,15 @@ public final class SyncEngine {
         let end = now.addingTimeInterval(Double(config.days) * 86_400)
         let settings = SyncSettings(
             blockTitle: config.blockTitle,
-            visibleSourceIDs: Set(config.visibleSourceIDs ?? config.sourceIDs),
+            visibleSourceIDs: Set(config.visibleSourceIDs ?? config.sourceIDs.map { config.sourceKeys[$0] ?? $0 }),
             windowStart: now,
             windowEnd: end,
             skipAllDay: config.skipAllDay,
             skipFree: config.skipFree,
-            skipDeclined: config.skipDeclined
+            skipDeclined: config.skipDeclined,
+            removedSourceIDs: Set(config.removedSourceIDs)
         )
-        let snapshot = try bridge.snapshot(sourceIDs: config.sourceIDs, targetID: config.targetID, from: now, to: end)
+        let snapshot = try bridge.snapshot(sourceIDs: config.sourceIDs, keys: config.sourceKeys, targetID: config.targetID, from: now, to: end)
         let plan = SyncPlanner.plan(sources: snapshot.sources, target: snapshot.target, settings: settings)
         return (snapshot, plan)
     }

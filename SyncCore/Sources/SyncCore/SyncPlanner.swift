@@ -71,9 +71,14 @@ public enum SyncPlanner {
         // 2. Split the work calendar into our blocks and everything else.
         var ours: [Interval: [(event: TargetEvent, marker: Marker)]] = [:]
         var foreign = Set<Interval>()
+        var removed: [(id: String, nonce: String)] = []
         for event in target {
             guard event.interval.overlaps(start: settings.windowStart, end: settings.windowEnd) else { continue }
-            if let marker = Marker(notes: event.notes) {
+            if let marker = Marker(notes: event.notes), settings.removedSourceIDs.contains(marker.sourceID) {
+                // A block of a removed source never counts as ours: it goes,
+                // and a plan still wanted at that time gets a new block.
+                removed.append((id: event.id, nonce: marker.nonce))
+            } else if let marker = Marker(notes: event.notes) {
                 ours[event.interval, default: []].append((event: event, marker: marker))
             } else if !event.isAllDay {
                 foreign.insert(event.interval)
@@ -86,6 +91,11 @@ public enum SyncPlanner {
         }
 
         var plan = SyncPlan()
+        for block in removed {
+            plan.deleteIDs.append(block.id)
+            plan.immediateDeleteIDs.append(block.id)
+            plan.deleteNonceByID[block.id] = block.nonce
+        }
         var orphans: [(id: String, interval: Interval, sourceID: String, underMeeting: Bool)] = []
         var keptCount = 0
 

@@ -62,7 +62,8 @@ struct HomeView: View {
             }
 
             if state.span == .month {
-                MonthView(state: state, store: model.dayStore) { model.perform($0, on: $1) }
+                MonthView(state: state, store: model.dayStore, calendar: model.weekCalendar,
+                          showsWeekNumbers: model.showWeekNumbers) { model.perform($0, on: $1) }
                     .frame(maxHeight: .infinity, alignment: .top)
             } else {
                 DayPager(state: state, store: model.dayStore, jump: state.jump,
@@ -107,6 +108,14 @@ struct HomeView: View {
         // A reminder's own sheet (build 5E).
         .sheet(item: $model.reminderSheet) { reminder in
             ReminderSheet(model: model, reminder: reminder)
+        }
+        // Build 6V: "Which “Home” do you mean?", only while no other sheet is
+        // open. Closed only by its own buttons.
+        .sheet(item: Binding(
+            get: { showsSettings || model.sheet != nil || model.reminderSheet != nil ? nil : model.sourceQuestion },
+            set: { _ in }
+        )) { question in
+            SourceQuestionView(model: model, question: question)
         }
     }
 
@@ -161,11 +170,6 @@ struct HomeView: View {
         if meetings > 0 { parts.append("\(meetings) \(meetings == 1 ? "meeting" : "meetings")") }
         return parts.isEmpty ? "Nothing planned" : parts.joined(separator: " · ")
     }
-}
-
-/// Text colours from the mockups.
-private enum Ink {
-    static let secondary = HoldsPalette.rgb(235, 235, 245, 0.62)
 }
 
 /// The sync status as a small circle. A tap syncs now, or opens Settings
@@ -289,9 +293,10 @@ private struct ViewSwitch: View {
         .padding(2)
         .background {
             let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
-            shape.fill(LinearGradient(colors: [Color.white.opacity(0.07), Color.white.opacity(0.04)],
+            // Light (build 6D): the grey track of the system segmented control.
+            shape.fill(LinearGradient(colors: [Ink.veil(0.07), Ink.veil(0.04)],
                                       startPoint: .top, endPoint: .bottom))
-                .overlay(shape.strokeBorder(LinearGradient(colors: [Color.white.opacity(0.08), .clear],
+                .overlay(shape.strokeBorder(LinearGradient(colors: [Ink.veil(0.08), .clear],
                                                            startPoint: .top, endPoint: .center), lineWidth: 0.5))
         }
         .accessibilityElement(children: .contain)
@@ -302,17 +307,18 @@ private struct ViewSwitch: View {
         Button(action: action) {
             Text(title)
                 .font(.system(size: 14, weight: .medium))
-                .foregroundStyle(.white)
+                .foregroundStyle(Ink.primary)
                 .frame(maxWidth: .infinity, minHeight: 32)
                 .background {
                     if isOn {
                         let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        shape.fill(LinearGradient(colors: [Color.white.opacity(0.17), Color.white.opacity(0.10)],
+                        shape.fill(LinearGradient(colors: [Ink.glass(0.17), Ink.glass(0.10)],
                                                   startPoint: .top, endPoint: .bottom))
-                            .overlay(shape.strokeBorder(LinearGradient(colors: [Color.white.opacity(0.2), .clear],
+                            .overlay(shape.strokeBorder(LinearGradient(colors: [Ink.veil(0.2), .clear],
                                                                        startPoint: .top, endPoint: .center),
                                                         lineWidth: 0.5))
-                            .shadow(color: .black.opacity(0.3), radius: 1, y: 1)
+                            .shadow(color: HoldsPalette.adaptive(dark: .black.opacity(0.3), light: .black.opacity(0.14)),
+                                    radius: 1, y: 1)
                     }
                 }
                 .contentShape(Rectangle())
@@ -327,17 +333,17 @@ private struct CapsuleGlassButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.system(size: 15, weight: .medium))
-            .foregroundStyle(.white)
+            .foregroundStyle(HoldsPalette.adaptive(dark: .white, light: HoldsPalette.rgb(47, 111, 99)))
             .padding(.horizontal, 14)
             .frame(minHeight: 34)
             .background {
                 Capsule()
-                    .fill(LinearGradient(colors: [Color.white.opacity(0.13), Color.white.opacity(0.07)],
+                    .fill(LinearGradient(colors: [Ink.glass(0.13), Ink.glass(0.07)],
                                          startPoint: .top, endPoint: .bottom))
-                    .overlay(Capsule().strokeBorder(LinearGradient(colors: [Color.white.opacity(0.16), .clear],
-                                                                   startPoint: .top, endPoint: .center),
+                    .overlay(Capsule().strokeBorder(LinearGradient(colors: [Ink.veil(0.16), Ink.veil(0.08)],
+                                                                   startPoint: .top, endPoint: .bottom),
                                                     lineWidth: 0.5))
-                    .overlay(Capsule().fill(Color.white.opacity(configuration.isPressed ? 0.08 : 0)))
+                    .overlay(Capsule().fill(Ink.veil(configuration.isPressed ? 0.08 : 0)))
             }
             .contentShape(Capsule())
     }

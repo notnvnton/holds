@@ -35,6 +35,7 @@ struct MenuContent: View {
                                 model: model,
                                 days: [model.selectedDay],
                                 items: [model.selectedDay: model.dayItems],
+                                reminders: [model.selectedDay: model.reminders(on: model.selectedDay)],
                                 surface: .menuBar,
                                 openInWindow: { openFullWindow(on: $0) }
                             )
@@ -76,6 +77,23 @@ struct MenuContent: View {
         }
         .padding(14)
         .frame(width: 340)
+        // Stage 6, first build: the details card opens inside the panel, over
+        // the dimmed day (mockup MacDetails2, screen 5).
+        .overlay {
+            if let details = model.details, model.detailsSurface == .menuBar {
+                MenuBarDetails(model: model, details: details) {
+                    withAnimation(.easeOut(duration: 0.18)) { model.startEdit(details.item, in: .menuBar) }
+                }
+            }
+        }
+        .animation(.easeOut(duration: 0.15), value: model.details)
+        // Build 6D.2: a reminder's card, the same way.
+        .overlay {
+            if let reminder = model.reminderCard, model.detailsSurface == .menuBar {
+                MenuBarReminderCard(model: model, reminder: reminder)
+            }
+        }
+        .animation(.easeOut(duration: 0.15), value: model.reminderCard)
         .overlay {
             if model.isAskingToQuit {
                 QuitOverlay(model: model)
@@ -96,6 +114,7 @@ struct MenuContent: View {
         }
         .onDisappear {
             model.isMenuOpen = false
+            model.closeDetails(in: .menuBar)
             stopSwipeMonitor()
         }
     }
@@ -251,13 +270,26 @@ struct MenuContent: View {
     }
 
     private var legend: some View {
-        HStack(spacing: 10) {
-            legendItem(HoldsPalette.hold(scheme), dashed: false, "Blocked at work")
-            legendItem(HoldsPalette.work(scheme), dashed: false, "Work")
-            legendItem(HoldsPalette.hold(scheme), dashed: true, "Not blocked yet")
+        // Build 6D: "Reminder" joins the row when reminders are on, on a
+        // second line if the row is full.
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 10) {
+                legendItems
+                if model.showReminders { ReminderLegendItem() }
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 10) { legendItems }
+                if model.showReminders { ReminderLegendItem() }
+            }
         }
         .font(.caption2)
         .foregroundStyle(.secondary)
+    }
+
+    @ViewBuilder private var legendItems: some View {
+        legendItem(HoldsPalette.hold(scheme), dashed: false, "Blocked at work")
+        legendItem(HoldsPalette.work(scheme), dashed: false, "Work")
+        legendItem(HoldsPalette.hold(scheme), dashed: true, "Not blocked yet")
     }
 
     private func legendItem(_ tint: HoldsPalette.Tint, dashed: Bool, _ text: String) -> some View {

@@ -11,6 +11,9 @@ struct DayTimeline: View {
     /// Each at midnight, left to right.
     let days: [Date]
     let items: [Date: [DayItem]]
+    /// Build 6D: reminders with a time, by day, drawn over the events at
+    /// their time. Empty when reminders are off.
+    var reminders: [Date: [ReminderItem]] = [:]
     /// Which grid this is. A new plan or an edit shows only in the grid it
     /// was started in.
     let surface: DraftSurface
@@ -38,6 +41,16 @@ struct DayTimeline: View {
     /// Hidden for a moment on open until scrolled to the right hour, so the
     /// grid never visibly travels down from midnight.
     @State private var positioned = false
+    /// The frame of the plan whose details card is open, in the grid's own
+    /// coordinates (stage 6, first build).
+    @State private var detailsAnchor: CGRect?
+    /// Build 6D.2: the reminders at one time unfolded from "+N", and the
+    /// row a reminder's card points at.
+    @State private var fold: MacFold?
+    @State private var reminderAnchor: CGRect?
+
+    /// The scroll view's own coordinates, to know which hours are on screen.
+    private static let viewportSpace = "holdsGridViewport"
 
     private struct DragState: Equatable {
         let key: String
@@ -51,10 +64,14 @@ struct DayTimeline: View {
     private var gap: CGFloat { metrics.gap }
 
     private func items(on day: Date) -> [DayItem] { items[day] ?? [] }
+    private func reminders(on day: Date) -> [ReminderItem] { reminders[day] ?? [] }
     private var allItems: [DayItem] { days.flatMap { items(on: $0) } }
 
     var body: some View {
         let allDay = showsAllDay ? allItems.filter(\.isAllDay) : []
+        // Build M: each day laid out once per redraw, with the ids shared
+        // with iPhone (`GridEntry`), for the events and for the clicks alike.
+        let entries = days.map { GridEntry.entries(for: items(on: $0)) }
 
         VStack(alignment: .leading, spacing: 6) {
             if !allDay.isEmpty {
@@ -70,7 +87,9 @@ struct DayTimeline: View {
             ScrollViewReader { proxy in
                 ScrollView {
                     let columnWidth = dayWidth(total: gridWidth)
-                    let hitRegions = regions(columnWidth: columnWidth)
+                    let hitRegions = regions(entries, columnWidth: columnWidth)
+                    let reminderHits = reminderRegions(columnWidth: columnWidth)
+                    let moreHits = moreRegions(columnWidth: columnWidth)
                     ZStack(alignment: .topLeading) {
                         // One set of mouse handlers for the whole grid. The events on
                         // top of it take no clicks: what was clicked is worked out from
@@ -88,21 +107,39 @@ struct DayTimeline: View {
                             // takes the pointer away, and its items must not change.
                             .onContinuousHover { phase in
                                 guard case .active(let location) = phase else { return }
-                                let current = target(at: location, in: hitRegions)
+                                let current = target(at: location, in: hitRegions, reminders: reminderHits,
+                                                     more: moreHits)
                                 if current != pointer.target { pointer.target = current }
                             }
                             .contextMenu {
                                 GridMenu(pointer: pointer, model: model, surface: surface, openInWindow: openInWindow,
-                                         day: { self.day(of: $0) }, start: { self.start(of: $0) })
+                                         day: { self.day(of: $0) }, start: { self.start(of: $0) },
+                                         showDetails: { openDetails($0) }, showFold: { openFold($0) })
                             }
-                            .gesture(pressGesture(regions: hitRegions))
+                            .gesture(pressGesture(regions: hitRegions, reminders: reminderHits, more: moreHits))
                         GeometryReader { geometry in
                             let width = dayWidth(total: geometry.size.width)
                             ForEach(Array(days.enumerated()), id: \.element) { index, day in
-                                ForEach(KeyedEntry.keyed(DayLayout.place(items(on: day)))) { keyed in
-                                    eventView(keyed.entry, day: day, index: index, width: width)
+                                ForEach(index < entries.count ? entries[index] : []) { entry in
+                                    eventView(entry, day: day, index: index, width: width)
                                 }
                                 moveOverlay(day: day, index: index, width: width)
+                                // Reminders over the events, at their time (build 6D).
+                                // Side by side when they share a time (build 6D.1).
+                                let placed = MacReminderLook.layout(reminders(on: day), dayStart: day, dayIndex: index,
+                                                                    dayWidth: width, metrics: metrics)
+                                ForEach(placed.rows, id: \.reminder.id) { row in
+                                    MacReminderRow(reminder: row.reminder,
+                                                   compact: MacReminderLook.isCompact(dayWidth: row.rect.width),
+                                                   done: model.tickedReminders.contains(row.reminder.id))
+                                        .frame(width: row.rect.width, height: row.rect.height)
+                                        .offset(x: row.rect.minX, y: row.rect.minY)
+                                }
+                                ForEach(placed.more) { more in
+                                    MacReminderMoreChip(text: more.text)
+                                        .frame(width: more.rect.width, height: more.rect.height)
+                                        .offset(x: more.rect.minX, y: more.rect.minY)
+                                }
                                 if Calendar.current.isDateInToday(day) {
                                     let x = labelWidth + gap + CGFloat(index) * width
                                     NowLine(dayStart: day, hourHeight: hourHeight, leading: 0)
@@ -112,13 +149,65 @@ struct DayTimeline: View {
                             }
                         }
                         .allowsHitTesting(false)
+                        // "Mark as done" over the circle under the pointer. A view of
+                        // its own that reads the pointer, so hovering redraws only it.
+                        ReminderHoverLayer(pointer: pointer)
+                            .allowsHitTesting(false)
+                        // Build 6D.2: the list unfolded from "+N", over the events.
+                        if let fold {
+                            let list = reminders(on: fold.day).filter { fold.ids.contains($0.id) }
+                            if !list.isEmpty {
+                                MacReminderFold(
+                                    fold: fold, reminders: list, ticked: model.tickedReminders,
+                                    bounds: visibleBounds(total: gridWidth), pointer: pointer,
+                                    cardOpen: model.reminderCard != nil && model.detailsSurface == surface,
+                                    onTick: { reminder in
+                                        withAnimation(.easeOut(duration: 0.15)) { model.tickReminder(reminder) }
+                                    },
+                                    onOpen: { reminder, rect in openReminderCard(reminder, anchor: rect) },
+                                    onClose: { closeFold() }
+                                )
+                                .id("\(fold.day.timeIntervalSinceReferenceDate)|\(fold.anchor.minY)")
+                            }
+                        }
                         // Outside the events' container: moving the new plan does not
                         // lay the events out again.
-                        DraftLayer(model: model, days: days, surface: surface,
+                        DraftLayer(model: model, days: days, surface: surface, pointer: pointer,
                                    total: gridWidth, columnWidth: columnWidth)
+                        // The details card. The menu bar shows it over the whole
+                        // panel instead (MenuContent).
+                        if surface == .window {
+                            DetailsLayer(model: model, surface: surface, anchor: detailsAnchor, pointer: pointer,
+                                         total: gridWidth) { item in
+                                fade { model.startEdit(item, in: surface) }
+                            }
+                            // Build 6D.2: a reminder's card, the same way.
+                            if let reminder = model.reminderCard, model.detailsSurface == surface, let reminderAnchor {
+                                ReminderPopover(model: model, reminder: reminder, anchor: reminderAnchor,
+                                                bounds: visibleBounds(total: gridWidth))
+                            }
+                        }
                     }
                     .frame(height: metrics.dayHeight)
+                    // Which hours are on screen, for placing the cards. Written to a
+                    // field nothing draws from, so scrolling redraws nothing.
+                    .background(
+                        GeometryReader { geometry in
+                            Color.clear.onChange(of: geometry.frame(in: .named(Self.viewportSpace)).minY,
+                                                 initial: true) { _, y in
+                                pointer.visibleTop = -y
+                            }
+                        }
+                    )
                 }
+                .coordinateSpace(.named(Self.viewportSpace))
+                .background(
+                    GeometryReader { geometry in
+                        Color.clear.onChange(of: geometry.size.height, initial: true) { _, height in
+                            pointer.visibleHeight = height
+                        }
+                    }
+                )
                 .frame(height: viewportHeight)
                 .frame(maxHeight: viewportHeight == nil ? .infinity : nil)
                 .background(
@@ -140,7 +229,18 @@ struct DayTimeline: View {
                 }
                 .onAppear { startRightClickMonitor() }
                 .onDisappear { stopRightClickMonitor() }
-                .onChange(of: days) { selectedKey = nil }
+                .onChange(of: days) {
+                    selectedKey = nil
+                    fold = nil
+                }
+                // The list folds once all its reminders are done (build 6D.2).
+                .onChange(of: reminders) { _, new in
+                    guard let open = fold else { return }
+                    if !(new[open.day] ?? []).contains(where: { open.ids.contains($0.id) }) {
+                        withAnimation(.easeOut(duration: 0.15)) { fold = nil }
+                    }
+                }
+                .animation(.easeOut(duration: 0.15), value: model.reminderCard)
                 .onChange(of: selectedKey) { _, key in
                     guard let onSelect else { return }
                     onSelect(key.flatMap { key in allItems.first { selectionKey(for: $0) == key } })
@@ -149,45 +249,19 @@ struct DayTimeline: View {
         }
     }
 
-    /// Hour lines and labels, weekend shading and lines between days, drawn
-    /// as one picture instead of a hundred small views. Clear rows behind it
-    /// keep an id per hour for scrolling to the right one.
+    /// Hour lines and labels, weekend shading and lines between days: the
+    /// shared `DayGridBackground` (build M) in the Mac look, which draws what
+    /// this grid drew before. Clear rows behind it keep an id per hour for
+    /// scrolling to the right one.
     private var hourGrid: some View {
-        let days = self.days
-        let metrics = self.metrics
-        return Canvas { context, size in
-            let gridX = metrics.labelWidth + metrics.gap
-            for hour in 0..<24 {
-                let y = CGFloat(hour) * metrics.hourHeight
-                context.fill(Path(CGRect(x: gridX, y: y, width: max(size.width - gridX, 0), height: 0.5)),
-                             with: .color(.primary.opacity(0.075)))
-                let label = Text(String(format: "%02d:00", hour))
-                    .font(.system(size: 9.5))
-                    .monospacedDigit()
-                    .foregroundStyle(.tertiary)
-                context.draw(label, at: CGPoint(x: metrics.labelWidth, y: y - 6), anchor: .topTrailing)
-            }
-            // In the big window: a lighter weekend, and thin lines where days start.
-            if days.count > 1 {
-                let width = max((size.width - gridX) / CGFloat(days.count), 20)
-                for (index, day) in days.enumerated() {
-                    let x = gridX + CGFloat(index) * width
-                    if Calendar.current.isDateInWeekend(day) {
-                        context.fill(Path(CGRect(x: x, y: 0, width: width, height: size.height)),
-                                     with: .color(.primary.opacity(0.025)))
+        DayGridBackground(metrics: metrics, days: days, style: .mac(days: days.count))
+            .background(alignment: .top) {
+                VStack(spacing: 0) {
+                    ForEach(0..<24, id: \.self) { hour in
+                        Color.clear.frame(height: metrics.hourHeight).id(hour)
                     }
-                    context.fill(Path(CGRect(x: x, y: 0, width: 0.5, height: size.height)),
-                                 with: .color(.primary.opacity(0.07)))
                 }
             }
-        }
-        .background(alignment: .top) {
-            VStack(spacing: 0) {
-                ForEach(0..<24, id: \.self) { hour in
-                    Color.clear.frame(height: metrics.hourHeight).id(hour)
-                }
-            }
-        }
     }
 
     private func dayWidth(total: CGFloat) -> CGFloat {
@@ -195,8 +269,13 @@ struct DayTimeline: View {
     }
 
     /// Today: an hour before now. Otherwise an hour before the earliest plan, or 08:00.
+    /// A plan opened for editing from Month comes first: an hour before it.
     private var firstHour: Int {
         let calendar = Calendar.current
+        if let draft = model.draft, model.draftSurface == surface,
+           days.contains(where: { calendar.isDate($0, inSameDayAs: draft.start) }) {
+            return max(calendar.component(.hour, from: draft.start) - 1, 0)
+        }
         if days.contains(where: { calendar.isDateInToday($0) }) {
             return max(calendar.component(.hour, from: Date()) - 1, 0)
         }
@@ -230,7 +309,7 @@ struct DayTimeline: View {
     }
 
     @ViewBuilder
-    private func eventView(_ entry: PlacedItem, day: Date, index: Int, width: CGFloat) -> some View {
+    private func eventView(_ entry: GridEntry, day: Date, index: Int, width: CGFloat) -> some View {
         let item = entry.item
         let box = rect(for: item.interval, day: day, index: index, column: entry.column, columns: entry.columns,
                        width: width)
@@ -277,11 +356,19 @@ struct DayTimeline: View {
     /// button goes down, like in Calendar; a plan dragged by more than 4 points
     /// moves (inside its own day, in this version); a double click edits a plan
     /// or starts a new one on an empty spot.
-    private func pressGesture(regions: [GridRegion]) -> some Gesture {
+    private func pressGesture(regions: [GridRegion], reminders: [ReminderRegion],
+                              more: [MoreRegion]) -> some Gesture {
         DragGesture(minimumDistance: 0)
             .onChanged { value in
                 if pointer.press == nil {
-                    let hit = target(at: value.startLocation, in: regions)
+                    let hit = target(at: value.startLocation, in: regions, reminders: reminders, more: more)
+                    // Build 6D.2: with a list unfolded, a click elsewhere only
+                    // folds it, as a click outside a popover closes it.
+                    if fold != nil {
+                        pointer.press = GridPress(target: hit, consumed: true)
+                        closeFold()
+                        return
+                    }
                     pointer.press = GridPress(target: hit)
                     if case .event(let region) = hit {
                         if selectedKey != region.key {
@@ -291,11 +378,12 @@ struct DayTimeline: View {
                         withAnimation(.easeOut(duration: 0.15)) { selectedKey = nil }
                     }
                 }
-                guard case .event(let region)? = pointer.press?.target,
+                guard pointer.press?.consumed != true, case .event(let region)? = pointer.press?.target,
                       let info = region.item.move, let key = key(for: region.item) else { return }
                 if pointer.press?.dragging != true {
                     guard hypot(value.translation.width, value.translation.height) >= 4 else { return }
                     pointer.press?.dragging = true
+                    model.closeDetails(in: surface)
                 }
                 let state = DragState(key: key, minutes: snappedMinutes(value.translation.height, info: info, day: region.day))
                 if state != drag { drag = state }
@@ -303,6 +391,7 @@ struct DayTimeline: View {
             .onEnded { value in
                 guard let press = pointer.press else { return }
                 pointer.press = nil
+                guard !press.consumed else { return }
                 switch press.target {
                 case .event(let region):
                     if press.dragging {
@@ -313,8 +402,27 @@ struct DayTimeline: View {
                         model.requestMove(region.item, to: info.occurrenceStart.addingTimeInterval(Double(minutes) * 60))
                     } else if region.item.move != nil, isDoubleClick(on: region.key, at: value.location) {
                         fade { model.startEdit(region.item, in: surface) }
+                    } else {
+                        // One click: the details card, as on iPhone (stage 6).
+                        openDetails(region)
                     }
+                case .reminder(let region, let onCircle):
+                    // The circle ticks it, as on iPhone; the rest of the row
+                    // opens its card (build 6D.2).
+                    if onCircle {
+                        if model.details != nil || model.reminderCard != nil {
+                            withAnimation(.easeOut(duration: 0.15)) { model.closeDetails(in: surface) }
+                        }
+                        withAnimation(.easeOut(duration: 0.15)) { model.tickReminder(region.reminder) }
+                    } else {
+                        openReminderCard(region.reminder, anchor: region.rect)
+                    }
+                case .more(let region):
+                    openFold(region)
                 case .slot(let slot):
+                    if model.details != nil || model.reminderCard != nil {
+                        withAnimation(.easeOut(duration: 0.15)) { model.closeDetails(in: surface) }
+                    }
                     guard isDoubleClick(on: "grid", at: value.location) else { return }
                     let begin = self.start(of: slot)
                     fade { model.startDraft(at: begin, in: surface) }
@@ -323,9 +431,9 @@ struct DayTimeline: View {
     }
 
     /// The events' frames, in the order they are drawn.
-    private func regions(columnWidth: CGFloat) -> [GridRegion] {
+    private func regions(_ entries: [[GridEntry]], columnWidth: CGFloat) -> [GridRegion] {
         days.enumerated().flatMap { index, day in
-            DayLayout.place(items(on: day)).map { entry in
+            (index < entries.count ? entries[index] : []).map { entry in
                 GridRegion(key: selectionKey(for: entry.item), item: entry.item, day: day,
                            rect: rect(for: entry.item.interval, day: day, index: index, column: entry.column,
                                       columns: entry.columns, width: columnWidth))
@@ -333,8 +441,32 @@ struct DayTimeline: View {
         }
     }
 
-    /// The topmost event under a point, or the quarter hour there.
-    private func target(at location: CGPoint, in regions: [GridRegion]) -> GridTarget {
+    /// The reminders' frames. They are drawn over the events, so they are
+    /// found first.
+    private func reminderRegions(columnWidth: CGFloat) -> [ReminderRegion] {
+        days.enumerated().flatMap { index, day in
+            MacReminderLook.layout(reminders(on: day), dayStart: day, dayIndex: index, dayWidth: columnWidth,
+                                   metrics: metrics).rows.map { row in
+                ReminderRegion(reminder: row.reminder, day: day, rect: row.rect)
+            }
+        }
+    }
+
+    /// The "+N" of each group that did not fit (build 6D.2).
+    private func moreRegions(columnWidth: CGFloat) -> [MoreRegion] {
+        days.enumerated().flatMap { index, day in
+            MacReminderLook.layout(reminders(on: day), dayStart: day, dayIndex: index, dayWidth: columnWidth,
+                                   metrics: metrics).more.map { MoreRegion(more: $0, day: day) }
+        }
+    }
+
+    /// The topmost reminder or event under a point, or the quarter hour there.
+    private func target(at location: CGPoint, in regions: [GridRegion], reminders: [ReminderRegion] = [],
+                        more: [MoreRegion] = []) -> GridTarget {
+        if let region = reminders.last(where: { $0.rect.contains(location) }) {
+            return .reminder(region, onCircle: location.x < region.rect.minX + MacReminderLook.tickZone)
+        }
+        if let region = more.last(where: { $0.more.rect.contains(location) }) { return .more(region) }
         if let region = regions.last(where: { $0.rect.contains(location) }) { return .event(region) }
         return .slot(slot(at: location))
     }
@@ -364,6 +496,46 @@ struct DayTimeline: View {
     /// The editor appears and goes away with a short fade, like macOS popovers.
     private func fade(_ change: () -> Void) {
         withAnimation(.easeOut(duration: 0.18), change)
+    }
+
+    /// Build 6D.2: the list of a group grows down from its "+N". Any open
+    /// card closes.
+    private func openFold(_ region: MoreRegion) {
+        guard let first = region.more.reminders.first else { return }
+        if model.details != nil || model.reminderCard != nil {
+            withAnimation(.easeOut(duration: 0.15)) { model.closeDetails(in: surface) }
+        }
+        fold = MacFold(day: region.day, ids: region.more.reminders.map(\.id), due: first.due,
+                       anchor: region.more.groupRect)
+    }
+
+    private func closeFold() {
+        guard fold != nil else { return }
+        withAnimation(.easeOut(duration: 0.15)) {
+            fold = nil
+            model.closeDetails(in: surface)
+        }
+    }
+
+    /// A reminder's card next to its row, in the grid or in the list.
+    private func openReminderCard(_ reminder: ReminderItem, anchor: CGRect) {
+        reminderAnchor = anchor
+        withAnimation(.easeOut(duration: 0.15)) { model.showReminderCard(reminder, in: surface) }
+    }
+
+    /// The grid right of the hour labels and the hours on screen, for
+    /// placing the list and the cards.
+    private func visibleBounds(total: CGFloat) -> CGRect {
+        let top = max(pointer.visibleTop, 0)
+        let bottom = min(metrics.dayHeight, pointer.visibleTop + pointer.visibleHeight)
+        let left = labelWidth + gap
+        return CGRect(x: left, y: top, width: max(total - left, ReminderCard.width), height: max(bottom - top, 0))
+    }
+
+    /// The details card next to a plan or meeting, from a click or the menu.
+    private func openDetails(_ region: GridRegion) {
+        detailsAnchor = region.rect
+        withAnimation(.easeOut(duration: 0.15)) { model.showDetails(region.item, in: surface) }
     }
 
     private func selectionKey(for item: DayItem) -> String {
@@ -434,32 +606,50 @@ private struct ResizeHandle: View {
 }
 
 /// A day column and a time rounded down to a quarter hour.
-private struct GridSlot: Equatable {
+struct GridSlot: Equatable {
     var day: Int
     var minutes: Int
 }
 
 /// An event's frame in the grid, for working out what was clicked.
-private struct GridRegion: Equatable {
+struct GridRegion: Equatable {
     let key: String
     let item: DayItem
     let day: Date
     let rect: CGRect
 }
 
-/// What the pointer is over: an event, or an empty quarter hour.
-private enum GridTarget: Equatable {
+/// A reminder's frame in the grid (build 6D).
+struct ReminderRegion: Equatable {
+    let reminder: ReminderItem
+    let day: Date
+    let rect: CGRect
+}
+
+/// The "+N" of a group of reminders and its day (build 6D.2).
+struct MoreRegion: Equatable {
+    let more: ReminderMore
+    let day: Date
+}
+
+/// What the pointer is over: a reminder (and whether its circle), the "+N"
+/// of a group, an event, or an empty quarter hour.
+enum GridTarget: Equatable {
+    case reminder(ReminderRegion, onCircle: Bool)
+    case more(MoreRegion)
     case event(GridRegion)
     case slot(GridSlot)
 }
 
 /// A click in progress: where it began, and whether it has become a drag.
-private struct GridPress {
+/// `consumed`: the click only folded an unfolded list (build 6D.2).
+struct GridPress {
     let target: GridTarget
     var dragging = false
+    var consumed = false
 }
 
-private struct GridClick {
+struct GridClick {
     let target: String
     let time: Date
     let location: CGPoint
@@ -468,10 +658,14 @@ private struct GridClick {
 /// The pointer over the grid. `target` is read only by the right-click menu;
 /// the rest only by the mouse handlers, outside any view body.
 @Observable
-private final class GridPointer {
+final class GridPointer {
     var target: GridTarget?
     @ObservationIgnored var press: GridPress?
     @ObservationIgnored var lastClick: GridClick?
+    /// The part of the day on screen: how far it is scrolled, and how high
+    /// the visible part is. Read only when a card is placed.
+    @ObservationIgnored var visibleTop: CGFloat = 0
+    @ObservationIgnored var visibleHeight: CGFloat = .infinity
 }
 
 /// The right-click menu, for the event under the pointer or the empty spot.
@@ -483,10 +677,24 @@ private struct GridMenu: View {
     let openInWindow: ((Date) -> Void)?
     let day: (GridSlot?) -> Date
     let start: (GridSlot?) -> Date
+    let showDetails: (GridRegion) -> Void
+    let showFold: (MoreRegion) -> Void
 
     var body: some View {
         if case .event(let region)? = pointer.target {
-            eventMenu(region.item, day: region.day)
+            eventMenu(region)
+        } else if case .more(let region)? = pointer.target {
+            // Build 6D.2: the same as a click on "+N".
+            Button("Show \(region.more.reminders.count) reminders") { showFold(region) }
+            Divider()
+            Button("Open Reminders") { model.openRemindersApp() }
+        } else if case .reminder(let region, _)? = pointer.target {
+            // Build 6D: a reminder's own menu.
+            Button(model.tickedReminders.contains(region.reminder.id) ? "Mark as not done" : "Mark as done") {
+                model.tickReminder(region.reminder)
+            }
+            Divider()
+            Button("Open Reminders") { model.openRemindersApp() }
         } else {
             emptyMenu(pointerSlot)
         }
@@ -497,15 +705,21 @@ private struct GridMenu: View {
         return nil
     }
 
+    /// The same items as a long press on iPhone, Show details first (mockup
+    /// MacDetails2, screen 4). The menu bar adds Open in full window.
     @ViewBuilder
-    private func eventMenu(_ item: DayItem, day: Date) -> some View {
+    private func eventMenu(_ region: GridRegion) -> some View {
+        let item = region.item
+        Button("Show details") { showDetails(region) }
         if item.move != nil {
             Button("Edit…") { fade { model.startEdit(item, in: surface) } }
         }
         if let openInWindow {
-            Button("Open in full window") { openInWindow(day) }
-        } else if item.kind == .work {
+            Button("Open in full window") { openInWindow(region.day) }
+        }
+        if item.kind == .work {
             // Holds never changes work meetings; Apple Calendar does.
+            Divider()
             Button("Edit in work calendar") { model.openInCalendar(item) }
         }
         if let info = item.move {
@@ -524,6 +738,7 @@ private struct GridMenu: View {
         } else if case .personal = item.kind, !item.isAllDay {
             Divider()
             Text("Holds can't move this plan")
+            Button("Open in Calendar") { model.openInCalendar(item) }
         }
     }
 
@@ -554,29 +769,19 @@ private struct GridMenu: View {
     }
 }
 
-/// An event in the grid with an id that belongs to the event, not to its
-/// place in the list. With place numbers, deleting a plan handed each later
-/// event the view of the one before it, and they slid up into each other.
-private struct KeyedEntry: Identifiable {
-    let id: String
-    let entry: PlacedItem
-
-    static func keyed(_ placed: [PlacedItem]) -> [KeyedEntry] {
-        var seen: [String: Int] = [:]
-        return placed.map { entry in
-            let item = entry.item
-            let base: String
-            if let move = item.move {
-                base = "\(move.eventID)|\(move.occurrenceStart.timeIntervalSinceReferenceDate)"
-            } else {
-                base = "\(item.eventID ?? item.title)|\(item.interval.start.timeIntervalSinceReferenceDate)"
-                    + "|\(item.interval.end.timeIntervalSinceReferenceDate)"
-            }
-            // Two identical events still get two different ids.
-            let count = seen[base, default: 0]
-            seen[base] = count + 1
-            return KeyedEntry(id: count == 0 ? base : "\(base)#\(count)", entry: entry)
-        }
+extension DayGridBackground.Style {
+    /// The Mac grid as it was drawn before build M: hour lines 0.075, labels
+    /// 9.5 in the system's tertiary label colour, 6 points above their line.
+    /// With several days, a lighter weekend and a 0.07 line where each day
+    /// starts, the first included; one day has neither.
+    static func mac(days: Int) -> Self {
+        Self(lineColor: Color.primary.opacity(0.075),
+             labelSize: 9.5,
+             labelColor: Color(nsColor: .tertiaryLabelColor),
+             labelRise: 6,
+             lineBeforeFirstDay: days > 1,
+             shadesWeekends: days > 1,
+             dayLineColor: Color.primary.opacity(0.07))
     }
 }
 
@@ -586,6 +791,7 @@ private struct DraftLayer: View {
     let model: AppModel
     let days: [Date]
     let surface: DraftSurface
+    let pointer: GridPointer
     let total: CGFloat
     let columnWidth: CGFloat
 
@@ -618,12 +824,18 @@ private struct DraftLayer: View {
                     ResizeHandle().offset(y: 3).gesture(dragGesture(.bottom))
                 }
                 .offset(x: box.minX, y: box.minY)
-            // The editor sits under the plan, or above it near the end of the day.
-            // In a narrow week column it is wider than the plan and kept on screen.
+            // The editor sits under the plan, or above it when the part on screen
+            // ends too soon (stage 6: it used to check the whole day, and its
+            // buttons went under the window's bottom edge). In a narrow week
+            // column it is wider than the plan and kept on screen.
             let cardHeight: CGFloat = 104
             let cardWidth = max(box.width, min(280, total - metrics.labelWidth - metrics.gap))
             let cardX = min(box.minX, total - cardWidth)
-            let below = box.maxY + 6 + cardHeight <= metrics.dayHeight
+            let visibleTop = max(pointer.visibleTop, 0)
+            let visibleBottom = min(metrics.dayHeight, pointer.visibleTop + pointer.visibleHeight)
+            let cardY = CardPlacement.editorTop(plan: box, height: cardHeight,
+                                                visibleTop: visibleTop, visibleBottom: visibleBottom)
+            let below = cardY >= box.maxY
             if draftOrigin == nil {
                 DraftCard(
                     draft: draft,
@@ -636,7 +848,7 @@ private struct DraftLayer: View {
                 .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: below ? .top : .bottom)))
                 .id(draft.editing.map { "\($0.eventID)\($0.occurrenceStart)" } ?? "new")
                 .frame(width: cardWidth)
-                .offset(x: cardX, y: below ? box.maxY + 6 : box.minY - 6 - cardHeight)
+                .offset(x: cardX, y: cardY)
             } else {
                 TimeBubble(text: DayTimeline.range(Interval(start: draft.start, end: draft.end)))
                     .offset(x: max(box.maxX - 96, box.minX), y: max(box.minY - 20, 0))
@@ -673,5 +885,30 @@ private struct DraftLayer: View {
 
     private func fade(_ change: () -> Void) {
         withAnimation(.easeOut(duration: 0.18), change)
+    }
+}
+
+/// The details card in the big window, next to its plan. A view of its own:
+/// only it reads the card, so opening and closing it does not redraw the grid.
+private struct DetailsLayer: View {
+    let model: AppModel
+    let surface: DraftSurface
+    let anchor: CGRect?
+    let pointer: GridPointer
+    let total: CGFloat
+    let onEdit: (DayItem) -> Void
+    private let metrics = GridMetrics()
+
+    var body: some View {
+        if let details = model.details, model.detailsSurface == surface, let anchor {
+            let top = max(pointer.visibleTop, 0)
+            let bottom = min(metrics.dayHeight, pointer.visibleTop + pointer.visibleHeight)
+            let left = metrics.labelWidth + metrics.gap
+            let bounds = CGRect(x: left, y: top, width: max(total - left, DetailsCard.width),
+                                height: max(bottom - top, 0))
+            DetailsPopover(model: model, details: details, anchor: anchor, bounds: bounds) {
+                onEdit(details.item)
+            }
+        }
     }
 }

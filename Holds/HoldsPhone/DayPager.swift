@@ -255,7 +255,7 @@ struct DayPager: UIViewControllerRepresentable {
 /// the event from the frames, so nothing on the events gets in the way of
 /// scrolling.
 final class DayPageController: UIViewController, UIScrollViewDelegate, UIContextMenuInteractionDelegate,
-    UIDragInteractionDelegate, UIDropInteractionDelegate {
+    UIDragInteractionDelegate, UIDropInteractionDelegate, UIGestureRecognizerDelegate {
     let start: Date
     let span: MyDayState.Span
     private let state: MyDayState
@@ -296,6 +296,21 @@ final class DayPageController: UIViewController, UIScrollViewDelegate, UIContext
     private let style: EventBox.Style
     private let mark: ChangeMark
     private let ticks: ReminderTicks
+
+    /// Build 6D.2: the reminders at one time unfolded from "+N", drawn by
+    /// `ReminderFoldPanel` in a box over the grid that takes no touches.
+    private struct Fold {
+        let dayIndex: Int
+        let ids: [String]
+        /// In the grid's coordinates.
+        let frame: CGRect
+    }
+    private var fold: Fold?
+    private var foldView: UIView?
+    private var foldPanel: UIHostingController<ReminderFoldPanel>?
+    /// The soft light on a circle while a finger rests on it.
+    private let glow = UIView()
+    private var pressStart: CGPoint?
 
     @available(*, unavailable)
     required init?(coder: NSCoder) {
@@ -382,6 +397,29 @@ final class DayPageController: UIViewController, UIScrollViewDelegate, UIContext
         drag.isEnabled = true
         scrollView.addInteraction(drag)
         scrollView.addInteraction(UIDropInteraction(delegate: self))
+        // Build 6D.2: the glow while a finger rests on a circle. A press that
+        // begins at once and runs beside the scroll, the tap and the menu,
+        // never instead of them.
+        let press = UILongPressGestureRecognizer(target: self, action: #selector(pressed(_:)))
+        press.minimumPressDuration = 0
+        press.cancelsTouchesInView = false
+        press.delaysTouchesEnded = false
+        press.delegate = self
+        scrollView.addGestureRecognizer(press)
+        glow.isUserInteractionEnabled = false
+        glow.alpha = 0
+        scrollView.addSubview(glow)
+    }
+
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        closeFold(animated: false)
+        hideGlow()
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                           shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+        true
     }
 
     override func viewIsAppearing(_ animated: Bool) {
@@ -444,6 +482,20 @@ final class DayPageController: UIViewController, UIScrollViewDelegate, UIContext
         guard let gridView = grid?.view, let map = hitMap() else { return }
         // A reminder lies over the events at its time (build 5E).
         let point = recognizer.location(in: gridView)
+        // Build 6D.2: an unfolded list takes the tap; a tap elsewhere only
+        // folds it, as a tap outside a popover closes it.
+        if let fold {
+            if fold.frame.contains(point) {
+                tapInFold(point, fold)
+            } else {
+                closeFold(animated: true)
+            }
+            return
+        }
+        if let more = moreUnder(point, in: gridView, reach: false) {
+            openFold(more.more, dayIndex: more.index)
+            return
+        }
         if let hit = reminderUnder(point, in: gridView) {
             state.selectedKey = nil
             // In Day the circle and 44 pt around it tick the reminder (build 5F);
@@ -453,6 +505,10 @@ final class DayPageController: UIViewController, UIScrollViewDelegate, UIContext
             } else {
                 store.openReminder?(hit.reminder)
             }
+            return
+        }
+        if let more = moreUnder(point, in: gridView, reach: true) {
+            openFold(more.more, dayIndex: more.index)
             return
         }
         let id = map.id(at: recognizer.location(in: gridView))
@@ -468,21 +524,240 @@ final class DayPageController: UIViewController, UIScrollViewDelegate, UIContext
         -> (reminder: ReminderItem, rect: CGRect, compact: Bool)? {
         let width = metrics.dayWidth(total: gridView.bounds.width, days: boxes.count)
         let compact = ReminderLook.isCompact(dayWidth: width)
-        for (index, box) in boxes.enumerated() {
-            for reminder in box.reminders.reversed() {
-                let rect = ReminderLook.rect(for: reminder, dayStart: box.day, dayIndex: index, dayWidth: width,
-                                             metrics: metrics)
-                // 44 pt tall in Day: the row is 22 pt, so 11 pt above and below.
-                let reach: CGFloat = compact ? -4 : -11
-                if rect.insetBy(dx: 0, dy: reach).contains(point) { return (reminder, rect, compact) }
+        // Build 6D.1: rows can now stand side by side, so a row hit directly
+        // wins before the taller touch area of a neighbour.
+        let reach: CGFloat = compact ? -4 : -11
+        for inset in [CGFloat(0), reach] {
+            for (index, box) in boxes.enumerated() {
+                let rows = ReminderLook.layout(box.reminders, dayStart: box.day, dayIndex: index, dayWidth: width,
+                                               metrics: metrics).rows
+                for row in rows.reversed() {
+                    // 44 pt tall in Day: the row is 22 pt, so 11 pt above and below.
+                    if row.rect.insetBy(dx: 0, dy: inset).contains(point) {
+                        return (row.reminder, row.rect, ReminderLook.isCompact(dayWidth: row.rect.width))
+                    }
+                }
             }
         }
         return nil
     }
 
+    // MARK: The list that unfolds from "+N" (build 6D.2)
+
+    /// The "+N" or "2 reminders" under a point, with its day on the page.
+    /// With `reach`, 44 points tall in Day, as the rows.
+    private func moreUnder(_ point: CGPoint, in gridView: UIView, reach: Bool) -> (more: ReminderMore, index: Int)? {
+        let width = metrics.dayWidth(total: gridView.bounds.width, days: boxes.count)
+        let inset: CGFloat = reach ? (ReminderLook.isCompact(dayWidth: width) ? -4 : -11) : 0
+        for (index, box) in boxes.enumerated() {
+            let more = ReminderLook.layout(box.reminders, dayStart: box.day, dayIndex: index, dayWidth: width,
+                                           metrics: metrics).more
+            if let hit = more.first(where: { $0.rect.insetBy(dx: 0, dy: inset).contains(point) }) {
+                return (hit, index)
+            }
+        }
+        return nil
+    }
+
+    /// The list grows down from the chip, 0.25 s, over the events, wider
+    /// than a 3 Days column and kept on screen (mockup S6d2Reminders, 4).
+    private func openFold(_ more: ReminderMore, dayIndex: Int) {
+        guard let gridView = grid?.view, let first = more.reminders.first else { return }
+        closeFold(animated: false)
+        state.selectedKey = nil
+        let total = gridView.bounds.width
+        let width = min(ReminderFoldPanel.width, total - 16)
+        let x = max(8, min(more.groupRect.minX, total - width - 8))
+        let height = ReminderFoldPanel.height(rows: more.reminders.count)
+        let y = max(0, min(more.groupRect.minY, metrics.dayHeight - height))
+        let frame = CGRect(x: x, y: y, width: width, height: height)
+        let ids = more.reminders.map(\.id)
+
+        let panel = UIHostingController(rootView: ReminderFoldPanel(box: boxes[dayIndex], ids: ids, due: first.due,
+                                                                     ticks: ticks))
+        panel.safeAreaRegions = []
+        panel.view.backgroundColor = .clear
+        panel.view.isUserInteractionEnabled = false
+        // Laid out once at its full size; the clip grows over it.
+        panel.view.frame = CGRect(origin: .zero, size: frame.size)
+
+        let dark = traitCollection.userInterfaceStyle == .dark
+        let container = UIView(frame: CGRect(x: x, y: y, width: width, height: max(more.rect.height, 1)))
+        container.isUserInteractionEnabled = false
+        container.backgroundColor = dark ? UIColor(red: 44 / 255, green: 45 / 255, blue: 50 / 255, alpha: 1) : .white
+        container.layer.cornerRadius = 12
+        container.layer.cornerCurve = .continuous
+        container.layer.borderWidth = 0.5
+        container.layer.borderColor = (dark ? UIColor.white.withAlphaComponent(0.16)
+                                            : UIColor.black.withAlphaComponent(0.12)).cgColor
+        container.layer.shadowColor = UIColor.black.cgColor
+        container.layer.shadowOpacity = dark ? 0.45 : 0.18
+        container.layer.shadowRadius = 14
+        container.layer.shadowOffset = CGSize(width: 0, height: 6)
+        container.alpha = 0
+        let clip = UIView(frame: container.bounds)
+        clip.clipsToBounds = true
+        clip.layer.cornerRadius = 12
+        clip.layer.cornerCurve = .continuous
+        clip.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        clip.addSubview(panel.view)
+        container.addSubview(clip)
+
+        addChild(panel)
+        scrollView.addSubview(container)
+        panel.didMove(toParent: self)
+        scrollView.bringSubviewToFront(glow)
+        foldView = container
+        foldPanel = panel
+        fold = Fold(dayIndex: dayIndex, ids: ids, frame: frame)
+        UIView.animate(withDuration: 0.25, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) {
+            container.frame = frame
+            container.alpha = 1
+        }
+        watchFold()
+    }
+
+    private func closeFold(animated: Bool) {
+        guard let container = foldView else {
+            fold = nil
+            return
+        }
+        let panel = foldPanel
+        fold = nil
+        foldView = nil
+        foldPanel = nil
+        let finish = {
+            container.removeFromSuperview()
+            panel?.willMove(toParent: nil)
+            panel?.removeFromParent()
+        }
+        if animated {
+            UIView.animate(withDuration: 0.15, delay: 0, options: [.curveEaseOut],
+                           animations: { container.alpha = 0 }, completion: { _ in finish() })
+        } else {
+            finish()
+        }
+    }
+
+    /// The head folds it; the circle and 44 points around it tick the
+    /// reminder; the rest of the row opens its sheet.
+    private func tapInFold(_ point: CGPoint, _ fold: Fold) {
+        let local = CGPoint(x: point.x - fold.frame.minX, y: point.y - fold.frame.minY)
+        guard local.y >= ReminderFoldPanel.rowsTop else {
+            closeFold(animated: true)
+            return
+        }
+        let list = ReminderFoldPanel.reminders(in: boxes[fold.dayIndex], ids: fold.ids)
+        let row = Int((local.y - ReminderFoldPanel.rowsTop) / ReminderFoldPanel.row)
+        guard list.indices.contains(row) else { return }
+        if local.x < ReminderFoldPanel.tickZone {
+            store.tickReminder?(list[row])
+        } else {
+            store.openReminder?(list[row])
+        }
+    }
+
+    /// A reminder done, here or in its sheet: the list gets shorter, and
+    /// folds when none is left.
+    private func watchFold() {
+        guard let fold else { return }
+        let box = boxes[fold.dayIndex]
+        withObservationTracking {
+            _ = box.reminders
+        } onChange: { [weak self] in
+            Task { @MainActor [weak self] in
+                self?.refreshFold()
+                self?.watchFold()
+            }
+        }
+    }
+
+    private func refreshFold() {
+        guard let fold, let container = foldView else { return }
+        let count = ReminderFoldPanel.reminders(in: boxes[fold.dayIndex], ids: fold.ids).count
+        guard count > 0 else {
+            closeFold(animated: true)
+            return
+        }
+        let height = ReminderFoldPanel.height(rows: count)
+        guard abs(height - fold.frame.height) > 0.5 else { return }
+        let frame = CGRect(x: fold.frame.minX, y: fold.frame.minY, width: fold.frame.width, height: height)
+        self.fold = Fold(dayIndex: fold.dayIndex, ids: fold.ids, frame: frame)
+        UIView.animate(withDuration: 0.2, delay: 0, options: [.curveEaseOut]) { container.frame = frame }
+    }
+
+    // MARK: The glow on a circle (build 6D.2)
+
+    @objc private func pressed(_ recognizer: UILongPressGestureRecognizer) {
+        guard let gridView = grid?.view else { return }
+        let point = recognizer.location(in: gridView)
+        switch recognizer.state {
+        case .began:
+            pressStart = point
+            if let circle = circle(at: point, in: gridView) {
+                showGlow(at: gridView.convert(circle.center, to: scrollView), size: circle.size)
+            }
+        case .changed:
+            // A finger that moves is scrolling, not ticking.
+            if let start = pressStart, hypot(point.x - start.x, point.y - start.y) > 10 { hideGlow() }
+        default:
+            pressStart = nil
+            hideGlow()
+        }
+    }
+
+    /// The circle under a point that a tap there would tick: in the list,
+    /// or in a Day row. 3 Days rows open the sheet, so they get no glow.
+    private func circle(at point: CGPoint, in gridView: UIView) -> (center: CGPoint, size: CGFloat)? {
+        if let fold {
+            guard fold.frame.contains(point) else { return nil }
+            let local = CGPoint(x: point.x - fold.frame.minX, y: point.y - fold.frame.minY)
+            guard local.y >= ReminderFoldPanel.rowsTop, local.x < ReminderFoldPanel.tickZone else { return nil }
+            let row = Int((local.y - ReminderFoldPanel.rowsTop) / ReminderFoldPanel.row)
+            let count = ReminderFoldPanel.reminders(in: boxes[fold.dayIndex], ids: fold.ids).count
+            guard row < count else { return nil }
+            let center = ReminderFoldPanel.circleCenter(row: row)
+            return (CGPoint(x: fold.frame.minX + center.x, y: fold.frame.minY + center.y), ReminderFoldPanel.circleSize)
+        }
+        guard let hit = reminderUnder(point, in: gridView), !hit.compact,
+              point.x <= hit.rect.minX + ReminderLook.tickZone else { return nil }
+        return (ReminderLook.circleCenter(in: hit.rect), 12)
+    }
+
+    private func showGlow(at center: CGPoint, size: CGFloat) {
+        let dark = traitCollection.userInterfaceStyle == .dark
+        let sage = dark ? UIColor(red: 125 / 255, green: 189 / 255, blue: 175 / 255, alpha: 1)
+                        : UIColor(red: 79 / 255, green: 143 / 255, blue: 131 / 255, alpha: 1)
+        let diameter = size + 12
+        glow.layer.removeAllAnimations()
+        glow.transform = .identity
+        glow.bounds = CGRect(x: 0, y: 0, width: diameter, height: diameter)
+        glow.center = center
+        glow.layer.cornerRadius = diameter / 2
+        glow.backgroundColor = sage.withAlphaComponent(dark ? 0.3 : 0.2)
+        glow.layer.shadowColor = sage.cgColor
+        glow.layer.shadowOpacity = dark ? 0.9 : 0.6
+        glow.layer.shadowRadius = 7
+        glow.layer.shadowOffset = .zero
+        scrollView.bringSubviewToFront(glow)
+        glow.alpha = 0
+        glow.transform = CGAffineTransform(scaleX: 0.7, y: 0.7)
+        UIView.animate(withDuration: 0.18, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) {
+            self.glow.alpha = 1
+            self.glow.transform = .identity
+        }
+    }
+
+    private func hideGlow() {
+        guard glow.alpha > 0 else { return }
+        UIView.animate(withDuration: 0.3, delay: 0, options: [.curveEaseOut, .beginFromCurrentState, .allowUserInteraction]) {
+            self.glow.alpha = 0
+        }
+    }
+
     /// A double tap on empty time: a new plan there, straight in the editor.
     @objc private func doubleTapped(_ recognizer: UITapGestureRecognizer) {
-        guard let gridView = grid?.view, let map = hitMap() else { return }
+        guard fold == nil, let gridView = grid?.view, let map = hitMap() else { return }
         let point = recognizer.location(in: gridView)
         guard map.id(at: point, slop: 0) == nil, let slot = slot(at: point) else { return }
         state.selectedKey = nil
@@ -517,7 +792,8 @@ final class DayPageController: UIViewController, UIScrollViewDelegate, UIContext
 
     func contextMenuInteraction(_ interaction: UIContextMenuInteraction,
                                 configurationForMenuAtLocation location: CGPoint) -> UIContextMenuConfiguration? {
-        guard let gridView = grid?.view, let map = hitMap(), let view = interaction.view else { return nil }
+        // Build 6D.2: no menu while a list is unfolded; a tap folds it first.
+        guard fold == nil, let gridView = grid?.view, let map = hitMap(), let view = interaction.view else { return nil }
         let point = view.convert(location, to: gridView)
         guard let id = map.id(at: point), let item = item(withID: id) else {
             return newPlanMenu(at: point)
@@ -607,7 +883,7 @@ final class DayPageController: UIViewController, UIScrollViewDelegate, UIContext
     /// Only plans Holds may move can be dragged: not work meetings, not
     /// plans with guests, not read-only calendars (the same rule as the menu).
     func dragInteraction(_ interaction: UIDragInteraction, itemsForBeginning session: UIDragSession) -> [UIDragItem] {
-        guard let gridView = grid?.view, let map = hitMap() else { return [] }
+        guard fold == nil, let gridView = grid?.view, let map = hitMap() else { return [] }
         let point = session.location(in: gridView)
         guard let id = map.id(at: point, slop: 0), let item = item(withID: id), let info = item.move,
               let index = boxes.firstIndex(where: { $0.entries.contains { $0.id == id } })
@@ -738,16 +1014,22 @@ final class DayPageController: UIViewController, UIScrollViewDelegate, UIContext
         if let plan = newPlanFrame(id as String) {
             // Drawn to a picture first: a SwiftUI view outside the window came
             // out empty in the preview, with only a dashed line (build V1).
+            let isDark = gridView.traitCollection.userInterfaceStyle == .dark
             let renderer = ImageRenderer(content: NewPlanBox(start: plan.start, style: style)
-                .frame(width: plan.rect.width, height: plan.rect.height))
+                .frame(width: plan.rect.width, height: plan.rect.height)
+                // Build 6D: the renderer has no appearance of its own.
+                .environment(\.colorScheme, isDark ? .dark : .light))
             renderer.scale = gridView.traitCollection.displayScale
             let picture = newPlanPreview ?? UIImageView()
             picture.image = renderer.uiImage
             picture.frame = CGRect(origin: .zero, size: plan.rect.size)
             newPlanPreview = picture
             let parameters = UIPreviewParameters()
-            // The mockup's dark base under the dashed outline (#24282B).
-            parameters.backgroundColor = UIColor(red: 36 / 255, green: 40 / 255, blue: 43 / 255, alpha: 1)
+            // The mockup's dark base under the dashed outline (#24282B); in
+            // light, the light background's grey (build 6D).
+            parameters.backgroundColor = isDark
+                ? UIColor(red: 36 / 255, green: 40 / 255, blue: 43 / 255, alpha: 1)
+                : UIColor(red: 240 / 255, green: 241 / 255, blue: 244 / 255, alpha: 1)
             parameters.visiblePath = UIBezierPath(roundedRect: picture.bounds, cornerRadius: style.cornerRadius)
             let target = UIPreviewTarget(container: gridView, center: CGPoint(x: plan.rect.midX, y: plan.rect.midY))
             return UITargetedPreview(view: picture, parameters: parameters, target: target)
@@ -833,13 +1115,19 @@ private struct DayEvents: View {
                     .offset(x: rect.minX, y: rect.minY)
             }
             // Reminders over the events, at their time (build 5E).
-            ForEach(box.reminders) { reminder in
-                let rect = ReminderLook.rect(for: reminder, dayStart: box.day, dayIndex: index,
+            // Side by side when they share a time (build 6D.1).
+            let placed = ReminderLook.layout(box.reminders, dayStart: box.day, dayIndex: index,
                                              dayWidth: dayWidth, metrics: metrics)
-                ReminderChip(reminder: reminder, compact: ReminderLook.isCompact(dayWidth: dayWidth),
-                             done: ticks.isOn(reminder.id))
-                    .frame(width: rect.width, height: rect.height)
-                    .offset(x: rect.minX, y: rect.minY)
+            ForEach(placed.more) { more in
+                ReminderMoreChip(text: more.text, compact: ReminderLook.isCompact(dayWidth: more.rect.width))
+                    .frame(width: more.rect.width, height: more.rect.height)
+                    .offset(x: more.rect.minX, y: more.rect.minY)
+            }
+            ForEach(placed.rows, id: \.reminder.id) { row in
+                ReminderChip(reminder: row.reminder, compact: ReminderLook.isCompact(dayWidth: row.rect.width),
+                             done: ticks.isOn(row.reminder.id))
+                    .frame(width: row.rect.width, height: row.rect.height)
+                    .offset(x: row.rect.minX, y: row.rect.minY)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -879,9 +1167,10 @@ private struct DayEvents: View {
 struct NewPlanBox: View {
     let start: Date
     let style: EventBox.Style
+    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
-        let tint = HoldsPalette.hold(.dark)
+        let tint = HoldsPalette.hold(scheme)
         VStack(alignment: .leading, spacing: 0) {
             Text("New plan")
                 .font(.system(size: style.titleSize, weight: style.titleWeight))
@@ -947,10 +1236,10 @@ struct PageHeader: View {
                 VStack(spacing: 2) {
                     Text(day.formatted(.dateTime.weekday(.abbreviated)))
                         .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(HoldsPalette.rgb(235, 235, 245, 0.62))
+                        .foregroundStyle(Ink.secondary)
                     Text(day.formatted(.dateTime.day()))
                         .font(.system(size: 15, weight: .medium))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(isToday ? Color.white : Ink.primary)
                         .frame(width: 26, height: 26)
                         .background {
                             if isToday {

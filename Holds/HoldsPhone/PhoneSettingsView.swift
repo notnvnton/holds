@@ -1,6 +1,7 @@
 import CalendarBridge
 import HoldsUI
 import SwiftUI
+import SyncCore
 import UIKit
 
 /// Settings as in the approved mockup, built from the same cards and rows
@@ -8,6 +9,8 @@ import UIKit
 struct PhoneSettingsView: View {
     @Bindable var model: PhoneModel
     @Environment(\.dismiss) private var dismiss
+    /// The source waiting for "Remove …?" (build 6V).
+    @State private var removing: SourceEntry?
 
     private var targetTitle: String {
         model.targetCalendar?.title ?? "your work calendar"
@@ -41,6 +44,27 @@ struct PhoneSettingsView: View {
                         .buttonStyle(.plain)
                     }
 
+                    // Build M, mockup iSettings: between Quick access and
+                    // Write blocks to. The same two choices as on the Mac.
+                    GroupCard(label: "Month", note: "System follows Language & Region in Settings.") {
+                        Toggle("Show week numbers", isOn: Binding(
+                            get: { model.showWeekNumbers },
+                            set: { model.setShowWeekNumbers($0) }
+                        ))
+                        .font(.system(size: 17))
+                        .tint(Tone.toggle)
+                        .padding(.horizontal, Space.card)
+                        .frame(height: Space.rowHeight)
+                        RowDivider()
+                        NavigationLink {
+                            WeekStartPicker(model: model)
+                        } label: {
+                            ValueRow(title: "Week starts on", value: model.weekStart.title, chevron: true)
+                                .padding(.horizontal, Space.card)
+                        }
+                        .buttonStyle(.plain)
+                    }
+
                     GroupCard(
                         label: "Write blocks to",
                         note: model.isTestTarget || model.targetCalendar == nil
@@ -56,12 +80,29 @@ struct PhoneSettingsView: View {
                         .buttonStyle(.plain)
                     }
 
-                    GroupCard(label: "Read from") {
+                    GroupCard(label: "Read from", note: unlinkedNote) {
                         CalendarChecklist(
                             calendars: model.sourceChoices,
                             isOn: { model.sourceIDs.contains($0.id) },
                             toggle: { model.toggleSource($0.id) }
                         )
+                        // Build 6V, mockup S6iPhone: sources with no calendar here.
+                        ForEach(model.unlinkedSources, id: \.key) { entry in
+                            RowDivider()
+                            UnlinkedSourceRow(entry: entry, state: model.sourceStates[entry.key])
+                        }
+                    }
+
+                    ForEach(model.unlinkedSources, id: \.key) { entry in
+                        GroupCard(label: entry.displayTitle, note: SourceText.removeNote(entry, target: targetTitle)) {
+                            SourceActionRow(title: SourceText.pickButton(entry), color: Tone.link) {
+                                model.askAbout(entry)
+                            }
+                            RowDivider()
+                            SourceActionRow(title: SourceText.removeButton(entry), color: HoldsPalette.deleteRed) {
+                                removing = entry
+                            }
+                        }
                     }
 
                     // Build 5E, mockup iSettings: reminders with a time in
@@ -179,6 +220,18 @@ struct PhoneSettingsView: View {
             }
             .scrollIndicators(.hidden)
             .background(HoldsBackground())
+            .alert(removing.map(SourceText.removeQuestion) ?? "", isPresented: Binding(
+                get: { removing != nil },
+                set: { if !$0 { removing = nil } }
+            ), presenting: removing) { entry in
+                Button("Cancel", role: .cancel) { removing = nil }
+                Button("Remove", role: .destructive) {
+                    model.removeSource(entry)
+                    removing = nil
+                }
+            } message: { entry in
+                Text(SourceText.removeMessage(entry, target: targetTitle))
+            }
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -206,7 +259,18 @@ struct PhoneSettingsView: View {
                 }
             }
         }
-        .preferredColorScheme(.dark)
+        // Build 6V: the source question opens over Settings while it is open.
+        .sheet(item: Binding(get: { model.sourceQuestion }, set: { _ in })) { question in
+            SourceQuestionView(model: model, question: question)
+        }
+    }
+
+    /// One sentence per source with no calendar on this iPhone.
+    private var unlinkedNote: String? {
+        let lines = model.unlinkedSources.map {
+            SourceText.note($0, state: model.sourceStates[$0.key], on: PhoneModel.deviceName)
+        }
+        return lines.isEmpty ? nil : lines.joined(separator: " ")
     }
 }
 
@@ -262,6 +326,33 @@ private struct NavRow: View {
         .padding(.horizontal, Space.card)
         .padding(.vertical, Space.rowBand)
         .contentShape(Rectangle())
+    }
+}
+
+/// System, Monday or Sunday, as a list like Write blocks to: a tap picks
+/// and goes back.
+private struct WeekStartPicker: View {
+    let model: PhoneModel
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        ScrollView {
+            GroupCard {
+                ForEach(Array(WeekStart.allCases.enumerated()), id: \.element) { index, start in
+                    if index > 0 { RowDivider() }
+                    CheckRow(title: start.title, subtitle: nil, isOn: model.weekStart == start) {
+                        model.setWeekStart(start)
+                        dismiss()
+                    }
+                }
+            }
+            .padding(.horizontal, Space.screen)
+            .padding(.vertical, 24)
+        }
+        .scrollIndicators(.hidden)
+        .background(HoldsBackground())
+        .navigationTitle("Week starts on")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
 

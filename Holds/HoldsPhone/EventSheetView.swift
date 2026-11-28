@@ -18,104 +18,8 @@ enum EventSheet: Equatable {
     case editor(PlanDraft)
 }
 
-/// Everything the details screen shows, read once from the event.
-struct EventDetails: Equatable {
-    let item: DayItem
-    let title: String
-    let dateLine: String
-    let calendarTitle: String
-    let accountTitle: String
-    let call: CallLink?
-    let guests: [Person]
-    let place: String?
-    let notes: String?
-    /// Work meetings: who sent the invitation and my answer.
-    let invitedBy: String?
-    let myStatus: String?
-    /// A personal plan Holds can't change: why, under "Open in Calendar".
-    let lockedNote: String?
-
-    struct Person: Equatable {
-        let name: String
-        let status: String
-    }
-
-    var isWork: Bool { item.kind == .work }
-
-    init(item: DayItem, event: EKEvent) {
-        self.item = item
-        let title = event.title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        self.title = title.isEmpty ? "(No title)" : title
-        let start: Date = event.startDate ?? item.interval.start
-        let end: Date = event.endDate ?? item.interval.end
-        let when = event.isAllDay ? "All day" : ClockText.range(start, end)
-        dateLine = "\(DayText.short(start)) · \(when)"
-        calendarTitle = event.calendar?.title ?? ""
-        accountTitle = event.calendar.map { $0.source.title } ?? ""
-
-        let call = CallLink.find(in: [event.url?.absoluteString, event.location, event.notes])
-        self.call = call
-
-        let others = (event.attendees ?? []).filter { !$0.isCurrentUser }
-        if item.kind == .work {
-            guests = []
-            let organizer = event.organizer.flatMap { $0.isCurrentUser ? nil : Self.name(of: $0) }
-            invitedBy = organizer
-            myStatus = (event.attendees ?? []).first(where: \.isCurrentUser).map { Self.myAnswer($0.participantStatus) }
-        } else {
-            guests = others.map { Person(name: Self.name(of: $0), status: Self.answer($0.participantStatus)) }
-            invitedBy = nil
-            myStatus = nil
-        }
-
-        let location = event.location?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        // A location that is only the call link is already in the call card.
-        let isOnlyLink = call.map { location == $0.url.absoluteString || location == $0.displayText } ?? false
-        place = location.isEmpty || isOnlyLink ? nil : location
-        let notes = event.notes?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        self.notes = notes.isEmpty ? nil : notes
-
-        if item.kind != .work, item.move == nil, !event.isAllDay {
-            if event.hasAttendees {
-                lockedNote = "Holds can't change plans with invitees."
-            } else {
-                lockedNote = "Holds can't change this plan: its calendar is read-only."
-            }
-        } else {
-            lockedNote = nil
-        }
-    }
-
-    private static func name(of participant: EKParticipant) -> String {
-        if let name = participant.name?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
-            return name
-        }
-        let address = participant.url.absoluteString
-        return address.hasPrefix("mailto:") ? String(address.dropFirst("mailto:".count)) : address
-    }
-
-    /// Under a guest's name, as in the mockup: "accepted".
-    private static func answer(_ status: EKParticipantStatus) -> String {
-        switch status {
-        case .accepted: return "accepted"
-        case .declined: return "declined"
-        case .tentative: return "maybe"
-        case .pending: return "no answer yet"
-        default: return ""
-        }
-    }
-
-    /// My own answer to a work meeting: "Accepted".
-    private static func myAnswer(_ status: EKParticipantStatus) -> String {
-        switch status {
-        case .accepted: return "Accepted"
-        case .declined: return "Declined"
-        case .tentative: return "Maybe"
-        case .pending: return "Not answered"
-        default: return "Unknown"
-        }
-    }
-}
+// `EventDetails` (everything the details screen shows) moved to HoldsUI in
+// the first build of stage 6, so the Mac reads the same fields (2026-11-28).
 
 /// The plan in the editor. `editing` is nil for a new plan.
 struct PlanDraft: Equatable {
@@ -131,21 +35,17 @@ struct PlanDraft: Equatable {
     let isRecurring: Bool
 }
 
-/// "Tue, 24 Nov", as in the mockups.
-enum DayText {
-    static func short(_ date: Date) -> String {
-        "\(date.formatted(.dateTime.weekday(.abbreviated))), \(date.formatted(.dateTime.day())) \(date.formatted(.dateTime.month(.abbreviated)))"
-    }
-}
+// `DayText` moved to HoldsUI with `EventDetails` (stage 6).
 
 /// Colours from the iDetails mockup.
+/// Build 6D: each with its light twin, dark enough to read on white.
 private enum DetailsInk {
-    static let secondary = HoldsPalette.rgb(235, 235, 245, 0.62)
-    static let blocked = HoldsPalette.rgb(156, 207, 196)
-    static let work = HoldsPalette.rgb(180, 192, 232)
+    static let secondary = Ink.secondary
+    static let blocked = HoldsPalette.adaptive(dark: HoldsPalette.rgb(156, 207, 196), light: HoldsPalette.rgb(39, 110, 97))
+    static let work = HoldsPalette.adaptive(dark: HoldsPalette.rgb(180, 192, 232), light: HoldsPalette.rgb(60, 78, 140))
     /// The Mac mockup's clock for "Not blocked yet".
-    static let pending = HoldsPalette.rgb(217, 168, 96)
-    static let delete = HoldsPalette.rgb(255, 105, 97)
+    static let pending = HoldsPalette.adaptive(dark: HoldsPalette.rgb(217, 168, 96), light: HoldsPalette.rgb(158, 104, 22))
+    static let delete = HoldsPalette.adaptive(dark: HoldsPalette.rgb(255, 105, 97), light: HoldsPalette.rgb(208, 52, 44))
 }
 
 /// The mockup puts 20 between the blocks of these screens.
@@ -168,7 +68,6 @@ struct EventSheetView: View {
                 Color.clear
             }
         }
-        .preferredColorScheme(.dark)
     }
 }
 
@@ -329,7 +228,7 @@ private struct CallButtonStyle: ButtonStyle {
         let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
         configuration.label
             .font(.system(size: 16, weight: .medium))
-            .foregroundStyle(primary ? Tone.onSage : .white)
+            .foregroundStyle(primary ? Tone.onSage : Ink.primary)
             .frame(maxWidth: .infinity, minHeight: 44)
             .background {
                 if primary {
@@ -339,10 +238,10 @@ private struct CallButtonStyle: ButtonStyle {
                             colors: [HoldsPalette.rgb(170, 220, 208, 0.38), .clear],
                             startPoint: .top, endPoint: .center), lineWidth: 0.5))
                 } else {
-                    shape.fill(LinearGradient(colors: [Color.white.opacity(0.13), Color.white.opacity(0.07)],
+                    shape.fill(LinearGradient(colors: [Ink.glass(0.13), Ink.glass(0.07)],
                                               startPoint: .top, endPoint: .bottom))
                         .overlay(shape.strokeBorder(LinearGradient(
-                            colors: [Color.white.opacity(0.16), .clear],
+                            colors: [Ink.veil(0.16), .clear],
                             startPoint: .top, endPoint: .center), lineWidth: 0.5))
                 }
             }
@@ -606,7 +505,7 @@ private struct EditorScreen: View {
                     HStack(spacing: 6) {
                         Text(calendarTitle)
                             .font(.system(size: 17))
-                            .foregroundStyle(.white)
+                            .foregroundStyle(Ink.primary)
                         Chevron()
                     }
                 }
@@ -650,7 +549,7 @@ private struct TimeRow: View {
                 VStack(alignment: .trailing, spacing: 2) {
                     Text(DayText.short(date))
                         .font(.system(size: 17))
-                        .foregroundStyle(isOpen ? Tone.link : .white)
+                        .foregroundStyle(isOpen ? Tone.link : Ink.primary)
                     Text(ClockText.time(date))
                         .font(.system(size: 13))
                         .foregroundStyle(isOpen ? Tone.link : DetailsInk.secondary)

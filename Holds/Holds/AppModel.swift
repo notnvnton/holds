@@ -2,6 +2,7 @@ import AppKit
 import CalendarBridge
 import EventKit
 import Foundation
+import HoldsUI
 import Observation
 import ServiceManagement
 import SyncCore
@@ -61,20 +62,23 @@ enum AccessState {
     case unknown, granted, denied
 }
 
-/// How many days the big window shows at once.
+/// What the big window shows: one, three or seven days on the hour grid, or
+/// a month (build M).
 enum WindowSpan: String, CaseIterable, Identifiable {
     case day = "Day"
     case threeDays = "3 Days"
     case week = "Week"
+    case month = "Month"
 
     var id: String { rawValue }
 
-    /// Days moved by ‹ › and by a swipe.
+    /// Days moved by ‹ › and by a swipe. Month moves by a month instead.
     var step: Int {
         switch self {
         case .day: return 1
         case .threeDays: return 3
         case .week: return 7
+        case .month: return 0
         }
     }
 }
@@ -93,7 +97,15 @@ final class AppModel {
 
     private(set) var access: AccessState = .unknown
     private(set) var calendars: [CalendarInfo] = []
-    private(set) var sourceIDs: Set<String>
+    /// Build 6V: the personal calendars as sources with their own keys, and
+    /// how each one is found on this Mac.
+    private(set) var book = SourceBook()
+    private(set) var sourceStates: [String: SourceState] = [:]
+    /// "Which “Home” do you mean?" or "Pick a calendar for …".
+    private(set) var sourceQuestion: SourceQuestion?
+    @ObservationIgnored private var dismissedQuestions: Set<String> = []
+    /// False until the book is read, or moved over from the old list of ids.
+    @ObservationIgnored private var bookReady = false
     private(set) var targetID: String?
     private(set) var blockTitle: String
     private(set) var timerMinutes: Int
@@ -126,6 +138,13 @@ final class AppModel {
     private(set) var draftEditing: MoveInfo?
     /// Counts new plans and edits, so the editor knows when to start a fresh name.
     private(set) var draftSerial = 0
+    /// Stage 6, first build: the card next to a clicked plan or meeting, with
+    /// what the iPhone's details screen shows. One at a time, in one grid.
+    private(set) var details: EventDetails?
+    private(set) var detailsSurface: DraftSurface = .window
+    /// Build 6D.2: the card of a clicked reminder, in place of a plan's card,
+    /// in the same grid (`detailsSurface`). One card at a time.
+    private(set) var reminderCard: ReminderItem?
 
     /// The big window keeps its own day and span, apart from the menu bar,
     /// which always opens on today.
@@ -134,8 +153,22 @@ final class AppModel {
     private(set) var windowItems: [Date: [DayItem]] = [:]
     private(set) var windowError: String?
     private(set) var isWindowOpen = false
+    /// Build M: the first day of the week in Month, Week and the small month,
+    /// and week numbers in Month. Same keys as on iPhone (`WeekPrefs`).
+    private(set) var weekStart: WeekStart = WeekPrefs.start()
+    private(set) var showWeekNumbers = WeekPrefs.showsNumbers()
     /// The small month in the Day view's side panel, and its days with plans.
     private(set) var panelMonth = Calendar.current.dateInterval(of: .month, for: Date())?.start ?? Date()
+    /// Build 6D, mockup S6dMacReminders: reminders with a time in the menu
+    /// bar and the window, as on iPhone. Off until the person turns it on in
+    /// Settings, which asks for access then. Kept on this Mac only: access to
+    /// Reminders is given per device.
+    private(set) var showReminders: Bool
+    /// The reminders read, by the day they are due, each day at midnight.
+    private(set) var reminderDays: [Date: [ReminderItem]] = [:]
+    /// Reminders ticked in the last 0.6 s: drawn with a check until written.
+    private(set) var tickedReminders: Set<String> = []
+    @ObservationIgnored private var tickTasks: [String: Task<Void, Never>] = [:]
     private(set) var monthMarks: Set<Date> = []
     /// Set by the menu bar window while it is on screen.
     var isMenuOpen = false
@@ -154,16 +187,21 @@ final class AppModel {
 
     private enum Keys {
         static let sources = "sourceCalendarIDs"
+        static let book = "sourceBook"
         static let target = "targetCalendarID"
         static let title = "blockTitle"
         static let timer = "timerMinutes"
         static let span = "windowSpan"
         static let keepInDock = "keepInDock"
         static let dayLeadingZero = "dayLeadingZero"
+        /// The same key as on iPhone.
+        static let showReminders = "showReminders"
     }
 
     init() {
-        sourceIDs = Set(defaults.stringArray(forKey: Keys.sources) ?? [])
+        let savedBook = defaults.data(forKey: Keys.book).flatMap { try? JSONDecoder().decode(SourceBook.self, from: $0) }
+        book = savedBook ?? SourceBook()
+        bookReady = savedBook != nil
         targetID = defaults.string(forKey: Keys.target)
         blockTitle = defaults.string(forKey: Keys.title) ?? "Busy 🔒"
         let savedTimer = defaults.integer(forKey: Keys.timer)
@@ -172,6 +210,7 @@ final class AppModel {
         windowSpan = WindowSpan(rawValue: defaults.string(forKey: Keys.span) ?? "") ?? .week
         keepInDock = defaults.bool(forKey: Keys.keepInDock)
         dayLeadingZero = defaults.bool(forKey: Keys.dayLeadingZero)
+        showReminders = defaults.bool(forKey: Keys.showReminders)
         // Quitting during the countdown means the person still wanted the move.
         terminateObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.willTerminateNotification, object: nil, queue: .main
@@ -188,6 +227,7 @@ final class AppModel {
                 self.todayNumber = Calendar.current.component(.day, from: Date())
                 DockIcon.showToday()
                 if wasToday { self.showDay(Date()) }
+                self.reloadReminders()
             }
         }
         Task { await self.requestAccess() }
@@ -203,13 +243,128 @@ final class AppModel {
         targetCalendar?.title == Self.testCalendarTitle
     }
 
+    static let deviceName = "Mac"
+
+    /// Calendars on this Mac that are linked to a source.
+    var sourceIDs: Set<String> {
+        Set(book.linkedCalendarIDs(sourceStates))
+    }
+
     /// Selected personal calendars that exist on this Mac right now.
     var activeSourceIDs: [String] {
         calendars.map(\.id).filter { sourceIDs.contains($0) && $0 != targetID }
     }
 
+    /// Calendar id to the key of its source, for the markers.
+    var sourceKeys: [String: String] {
+        book.keysByCalendar(sourceStates)
+    }
+
+    /// The keys of `activeSourceIDs`: what the read events carry.
+    var activeKeys: [String] {
+        activeSourceIDs.compactMap { sourceKeys[$0] }
+    }
+
+    /// Sources with no calendar on this Mac, for Settings.
+    var unlinkedSources: [SourceEntry] {
+        book.unlinked(sourceStates)
+    }
+
+    private var localCalendars: [LocalCalendar] {
+        calendars.map { LocalCalendar(id: $0.id, title: $0.title) }
+    }
+
+    // MARK: Sources (build 6V)
+
+    /// Finds every source on this Mac again. Moves the old list of
+    /// calendar ids over once, and restarts the sync when what was found changes.
+    private func updateSources() {
+        guard access == .granted, !calendars.isEmpty else { return }
+        if !bookReady {
+            book = SourceBook.migrated(from: defaults.stringArray(forKey: Keys.sources) ?? [],
+                                       calendars: localCalendars, targetID: targetID, device: Self.deviceName)
+            bookReady = true
+            saveBook()
+        }
+        let states = book.states(calendars: localCalendars, targetID: targetID)
+        if book.adopt(states, calendars: localCalendars) { saveBook() }
+        let changed = states != sourceStates
+        sourceStates = states
+        if changed, engine != nil { restartEngine() }
+        refreshQuestion()
+    }
+
+    /// The same-name question waits here until a screen shows it. A pick
+    /// the person asked for stays until answered.
+    private func refreshQuestion() {
+        if let current = sourceQuestion, current.mode == .pick { return }
+        let waiting = book.entries.sorted { $0.key < $1.key }.first { entry in
+            if case .choose? = sourceStates[entry.key] { return !dismissedQuestions.contains(entry.key) }
+            return false
+        }
+        sourceQuestion = waiting.map { question(for: $0) }
+    }
+
+    func question(for entry: SourceEntry) -> SourceQuestion {
+        SourceQuestion.make(for: entry, state: sourceStates[entry.key], calendars: localCalendars,
+                            linkedIDs: sourceIDs, targetID: targetID, device: Self.deviceName)
+    }
+
+    /// "Pick a calendar for …" next to a source not found here.
+    func askAbout(_ entry: SourceEntry) {
+        dismissedQuestions.remove(entry.key)
+        sourceQuestion = question(for: entry)
+    }
+
+    /// "Use this one", or "None of these" with nil.
+    func answer(_ question: SourceQuestion, calendarID: String?) {
+        if let calendarID {
+            book.link(question.key, to: calendarID)
+        } else {
+            book.markNotHere(question.key)
+        }
+        sourceQuestion = nil
+        commitSources()
+    }
+
+    /// Cancel: asked again the next time Holds starts.
+    func dismissSourceQuestion() {
+        if let question = sourceQuestion { dismissedQuestions.insert(question.key) }
+        sourceQuestion = nil
+    }
+
+    /// "Remove …": gone on every device, and its blocks are cleared.
+    func removeSource(_ entry: SourceEntry) {
+        book.remove(entry.key)
+        commitSources()
+    }
+
+    /// Saves the book, finds the sources again and restarts the sync.
+    private func commitSources() {
+        if bookReady {
+            saveBook()
+            sourceStates = book.states(calendars: localCalendars, targetID: targetID)
+            if book.adopt(sourceStates, calendars: localCalendars) { saveBook() }
+        }
+        save()
+        restartEngine()
+        refreshQuestion()
+    }
+
+    private func saveBook() {
+        if let data = try? JSONEncoder().encode(book) {
+            defaults.set(data, forKey: Keys.book)
+        }
+    }
+
     var isConfigured: Bool {
         access == .granted && targetCalendar != nil && !activeSourceIDs.isEmpty
+    }
+
+    /// Build 6V.1: the sync also runs with no personal calendar left, while
+    /// the blocks of a removed one may still sit in the work calendar.
+    var needsEngine: Bool {
+        access == .granted && targetCalendar != nil && (!activeSourceIDs.isEmpty || !book.removedKeys.isEmpty)
     }
 
     /// A symbol for the menu bar when something needs attention; nil when all
@@ -240,12 +395,14 @@ final class AppModel {
                 MainActor.assumeIsolated {
                     self?.reloadCalendars()
                     self?.reloadDay()
+                    self?.reloadReminders()
                 }
             }
         }
         reloadCalendars()
         restartEngine()
         reloadDay()
+        reloadReminders()
     }
 
     func openPrivacySettings() {
@@ -263,6 +420,105 @@ final class AppModel {
                 isWritable: $0.allowsContentModifications
             )
         }
+        updateSources()
+    }
+
+    // MARK: Reminders (build 6D)
+
+    /// Access to reminders was refused or limited: Settings says so.
+    var remindersBlocked: Bool {
+        let access = CalendarBridge.remindersAccess
+        return access == .denied || access == .restricted || access == .writeOnly
+    }
+
+    /// The reminders due on one day, in time order.
+    func reminders(on day: Date) -> [ReminderItem] {
+        showReminders ? reminderDays[Calendar.current.startOfDay(for: day)] ?? [] : []
+    }
+
+    /// The switch in Settings. Turning it on asks for access the first time;
+    /// without access it stays off, as on iPhone.
+    func setShowReminders(_ on: Bool) async {
+        if on {
+            var status = CalendarBridge.remindersAccess
+            if status == .notDetermined {
+                status = await bridge.requestRemindersAccess()
+            }
+            guard status == .full else {
+                showReminders = false
+                defaults.set(false, forKey: Keys.showReminders)
+                return
+            }
+        }
+        showReminders = on
+        defaults.set(on, forKey: Keys.showReminders)
+        reloadReminders()
+    }
+
+    /// Reads the reminders with a time from 45 days back to 400 ahead, the
+    /// same stretch as on iPhone, so every day the window can show has them.
+    func reloadReminders() {
+        guard showReminders, CalendarBridge.remindersAccess == .full else {
+            if !reminderDays.isEmpty { reminderDays = [:] }
+            return
+        }
+        let calendar = Calendar.current
+        let today = calendar.startOfDay(for: Date())
+        guard let from = calendar.date(byAdding: .day, value: -45, to: today),
+              let to = calendar.date(byAdding: .day, value: 400, to: today)
+        else { return }
+        Task { [weak self] in
+            guard let self else { return }
+            let found = await bridge.reminders(from: from, to: to)
+            guard showReminders else { return }
+            let days = Dictionary(grouping: found) { calendar.startOfDay(for: $0.due) }
+            if days != reminderDays { reminderDays = days }
+        }
+    }
+
+    /// A click on a reminder's circle (mockup S6dMacReminders): a check at
+    /// once, written as done after 0.6 s. A second click before then takes
+    /// the check back and nothing is written. The same as on iPhone.
+    func tickReminder(_ reminder: ReminderItem) {
+        if let pending = tickTasks.removeValue(forKey: reminder.id) {
+            pending.cancel()
+            tickedReminders.remove(reminder.id)
+            return
+        }
+        tickedReminders.insert(reminder.id)
+        tickTasks[reminder.id] = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(600))
+            guard !Task.isCancelled, let self else { return }
+            tickTasks[reminder.id] = nil
+            tickedReminders.remove(reminder.id)
+            completeReminder(reminder)
+        }
+    }
+
+    /// Completed in Reminders itself; the row goes at once.
+    private func completeReminder(_ reminder: ReminderItem) {
+        do {
+            try bridge.completeReminder(id: reminder.id)
+        } catch {
+            moveMessage = "Couldn't mark “\(reminder.title)” as done: it changed a moment ago."
+        }
+        let day = Calendar.current.startOfDay(for: reminder.due)
+        reminderDays[day]?.removeAll { $0.id == reminder.id }
+        // Its card goes with it (build 6D.2).
+        if reminderCard?.id == reminder.id { reminderCard = nil }
+    }
+
+    func openRemindersApp() {
+        if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.reminders") {
+            NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())
+        }
+    }
+
+    /// Privacy & Security, Reminders.
+    func openRemindersPrivacy() {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Reminders") {
+            NSWorkspace.shared.open(url)
+        }
     }
 
     // MARK: Day view
@@ -272,6 +528,7 @@ final class AppModel {
     }
 
     func showDay(_ date: Date) {
+        closeDetails(in: .menuBar)
         selectedDay = Calendar.current.startOfDay(for: date)
         reloadDay()
     }
@@ -295,10 +552,10 @@ final class AppModel {
         let end = Calendar.current.date(byAdding: .day, value: 1, to: start) ?? start.addingTimeInterval(86_400)
         let sources = activeSourceIDs
         do {
-            let snapshot = try bridge.snapshot(sourceIDs: sources, targetID: targetID, from: start, to: end)
+            let snapshot = try bridge.snapshot(sourceIDs: sources, keys: sourceKeys, targetID: targetID, from: start, to: end)
             let settings = SyncSettings(
                 blockTitle: blockTitle,
-                visibleSourceIDs: Set(sources),
+                visibleSourceIDs: Set(activeKeys),
                 windowStart: start,
                 windowEnd: end
             )
@@ -313,37 +570,63 @@ final class AppModel {
 
     // MARK: Big window
 
-    /// The days on screen in the big window, each at midnight.
+    /// The system calendar with the first weekday from Settings.
+    var weekCalendar: Calendar {
+        weekStart.calendar()
+    }
+
+    /// The month on screen in Month: the first of the anchor's month.
+    var windowMonth: Date {
+        weekCalendar.dateInterval(of: .month, for: windowAnchor)?.start ?? windowAnchor
+    }
+
+    /// The days on screen in the big window, each at midnight. Month: six
+    /// weeks from the start of the week that holds the 1st, as on iPhone.
     var windowDays: [Date] {
-        let calendar = Calendar.current
+        let calendar = weekCalendar
         let first: Date
         switch windowSpan {
         case .day, .threeDays:
             first = windowAnchor
         case .week:
             first = calendar.dateInterval(of: .weekOfYear, for: windowAnchor)?.start ?? windowAnchor
+        case .month:
+            return MonthDays.grid(of: windowAnchor, calendar: calendar)
         }
         return (0..<windowSpan.step).compactMap { calendar.date(byAdding: .day, value: $0, to: first) }
     }
 
     var windowShowsToday: Bool {
-        windowDays.contains { Calendar.current.isDateInToday($0) }
+        if windowSpan == .month {
+            return Calendar.current.isDate(Date(), equalTo: windowMonth, toGranularity: .month)
+        }
+        return windowDays.contains { Calendar.current.isDateInToday($0) }
     }
 
     func setWindowSpan(_ span: WindowSpan) {
         guard span != windowSpan else { return }
+        closeDetails(in: .window)
         windowSpan = span
         defaults.set(span.rawValue, forKey: Keys.span)
         reloadWindow()
     }
 
     func shiftWindow(by steps: Int) {
+        if windowSpan == .month {
+            // As on iPhone: the next month with today picked, or its 1st.
+            let calendar = Calendar.current
+            guard let month = calendar.date(byAdding: .month, value: steps, to: windowMonth) else { return }
+            let today = calendar.startOfDay(for: Date())
+            showWindowDay(calendar.isDate(today, equalTo: month, toGranularity: .month) ? today : month)
+            return
+        }
         if let date = Calendar.current.date(byAdding: .day, value: steps * windowSpan.step, to: windowAnchor) {
             showWindowDay(date)
         }
     }
 
     func showWindowDay(_ date: Date, span: WindowSpan? = nil) {
+        closeDetails(in: .window)
         windowAnchor = Calendar.current.startOfDay(for: date)
         panelMonth = Calendar.current.dateInterval(of: .month, for: date)?.start ?? panelMonth
         if let span { setWindowSpan(span) }
@@ -366,7 +649,7 @@ final class AppModel {
         let calendar = Calendar.current
         guard let from = calendar.date(byAdding: .day, value: -7, to: panelMonth),
               let to = calendar.date(byAdding: .day, value: 45, to: panelMonth),
-              let snapshot = try? bridge.snapshot(sourceIDs: activeSourceIDs, targetID: targetID, from: from, to: to)
+              let snapshot = try? bridge.snapshot(sourceIDs: activeSourceIDs, keys: sourceKeys, targetID: targetID, from: from, to: to)
         else { return }
         monthMarks = Set(snapshot.sources.filter { !$0.hasHoldsMarker }.map { calendar.startOfDay(for: $0.interval.start) })
     }
@@ -389,6 +672,37 @@ final class AppModel {
 
     func windowDidClose() {
         isWindowOpen = false
+        closeDetails(in: .window)
+    }
+
+    // MARK: Details
+
+    /// Opens the details card for a plan or meeting, read fresh from the
+    /// calendar. Nothing opens if the event can't be found any more.
+    func showDetails(_ item: DayItem, in surface: DraftSurface) {
+        reminderCard = nil
+        guard let ref = item.ref, let event = bridge.event(for: ref) else {
+            details = nil
+            return
+        }
+        detailsSurface = surface
+        details = EventDetails(item: item, event: event)
+    }
+
+    /// Build 6D.2: a click on a reminder's row opens its card, as for a plan.
+    func showReminderCard(_ reminder: ReminderItem, in surface: DraftSurface) {
+        details = nil
+        detailsSurface = surface
+        reminderCard = reminder
+    }
+
+    /// Closes the card, a plan's or a reminder's; with a surface, only if it
+    /// is open there.
+    func closeDetails(in surface: DraftSurface? = nil) {
+        guard details != nil || reminderCard != nil else { return }
+        if let surface, surface != detailsSurface { return }
+        details = nil
+        reminderCard = nil
     }
 
     /// Reads all days on screen with one calendar query.
@@ -405,10 +719,10 @@ final class AppModel {
         }
         let sources = activeSourceIDs
         do {
-            let snapshot = try bridge.snapshot(sourceIDs: sources, targetID: targetID, from: first, to: end)
+            let snapshot = try bridge.snapshot(sourceIDs: sources, keys: sourceKeys, targetID: targetID, from: first, to: end)
             let settings = SyncSettings(
                 blockTitle: blockTitle,
-                visibleSourceIDs: Set(sources),
+                visibleSourceIDs: Set(activeKeys),
                 windowStart: first,
                 windowEnd: end
             )
@@ -465,6 +779,7 @@ final class AppModel {
     func requestMove(_ item: DayItem, to newStart: Date) {
         guard let info = item.move else { return }
         guard abs(newStart.timeIntervalSince(info.occurrenceStart)) >= 60 else { return }
+        closeDetails()
         moveMessage = nil
         if info.isRecurring {
             seriesQuestion = SeriesQuestion(title: item.title, info: info, newStart: newStart)
@@ -475,6 +790,7 @@ final class AppModel {
 
     func requestDelete(_ item: DayItem) {
         guard let info = item.move else { return }
+        closeDetails()
         moveMessage = nil
         if info.isRecurring {
             seriesQuestion = SeriesQuestion(title: item.title, info: info, newStart: nil)
@@ -529,6 +845,7 @@ final class AppModel {
             return
         }
         commitPendingMove()
+        closeDetails()
         moveMessage = nil
         draftSurface = surface
         draftEditing = nil
@@ -547,6 +864,7 @@ final class AppModel {
     func startEdit(_ item: DayItem, in surface: DraftSurface) {
         guard let info = item.move else { return }
         commitPendingMove()
+        closeDetails()
         moveMessage = nil
         draftSurface = surface
         draftEditing = info
@@ -635,8 +953,9 @@ final class AppModel {
 
     /// Opens Calendar on the event when it can, otherwise just opens Calendar.
     func openInCalendar(_ item: DayItem) {
-        // Work meetings carry "id|start"; Calendar wants the id alone.
-        if let id = item.eventID?.split(separator: "|").first.map(String.init),
+        // Work meetings carry "id|start"; Calendar wants the id alone. A plan
+        // Holds can't move has no `eventID`, but its `ref` knows the event.
+        if let id = (item.eventID ?? item.ref?.eventID)?.split(separator: "|").first.map(String.init),
            let encoded = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed),
            let url = URL(string: "ical://ekevent/\(encoded)?method=show&options=more"),
            NSWorkspace.shared.open(url) {
@@ -657,16 +976,23 @@ final class AppModel {
     // MARK: Settings
 
     func setTarget(_ id: String?) {
+        if let id, let key = sourceKeys[id] { book.remove(key) }
         targetID = id
-        if let id { sourceIDs.remove(id) }
-        save()
-        restartEngine()
+        commitSources()
     }
 
+    /// Ticking takes over a source from the iPhone with the same name;
+    /// unticking removes the source everywhere and clears its blocks.
     func setSource(_ id: String, on: Bool) {
-        if on { sourceIDs.insert(id) } else { sourceIDs.remove(id) }
-        save()
-        restartEngine()
+        if on {
+            if let calendar = calendars.first(where: { $0.id == id }) {
+                book.add(LocalCalendar(id: calendar.id, title: calendar.title), states: sourceStates,
+                         device: Self.deviceName)
+            }
+        } else if let key = sourceKeys[id] {
+            book.remove(key)
+        }
+        commitSources()
     }
 
     func setBlockTitle(_ title: String) {
@@ -693,6 +1019,19 @@ final class AppModel {
         keepInDock = on
         defaults.set(on, forKey: Keys.keepInDock)
         applyDockPolicy()
+    }
+
+    func setShowWeekNumbers(_ on: Bool) {
+        showWeekNumbers = on
+        defaults.set(on, forKey: WeekPrefs.numbersKey)
+    }
+
+    /// Changes Month, Week and the small month at once.
+    func setWeekStart(_ start: WeekStart) {
+        guard start != weekStart else { return }
+        weekStart = start
+        defaults.set(start.rawValue, forKey: WeekPrefs.startKey)
+        reloadWindow()
     }
 
     func setDayLeadingZero(_ on: Bool) {
@@ -727,7 +1066,9 @@ final class AppModel {
     }
 
     private func save() {
-        defaults.set(Array(sourceIDs), forKey: Keys.sources)
+        // The old list stays written, so an older build still finds the
+        // calendars. Not before the book is ready: it would empty the list.
+        if bookReady { defaults.set(Array(sourceIDs), forKey: Keys.sources) }
         defaults.set(targetID, forKey: Keys.target)
         defaults.set(blockTitle, forKey: Keys.title)
         defaults.set(timerMinutes, forKey: Keys.timer)
@@ -737,11 +1078,13 @@ final class AppModel {
 
     private func restartEngine() {
         stopEngine()
-        guard isConfigured, let targetID else { return }
+        guard needsEngine, let targetID else { return }
 
         let config = EngineConfig(
             sourceIDs: activeSourceIDs,
-            visibleSourceIDs: calendars.map(\.id).filter { $0 != targetID },
+            sourceKeys: sourceKeys,
+            removedSourceIDs: book.removedKeys,
+            visibleSourceIDs: Array(book.visibleSourceIDs(sourceStates, calendars: localCalendars, targetID: targetID)),
             targetID: targetID,
             blockTitle: blockTitle,
             days: Self.daysAhead,

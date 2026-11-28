@@ -12,22 +12,29 @@ public struct DayGridBackground: View {
         /// A line before the first day too, not only between days.
         public var lineBeforeFirstDay: Bool
         public var shadesWeekends: Bool
+        /// The lines between days, when they differ from the hour lines
+        /// (the Mac: 0.07 against 0.075). nil draws them like the hour lines.
+        public var dayLineColor: Color?
 
         public init(lineColor: Color, labelSize: CGFloat, labelColor: Color, labelRise: CGFloat,
-                    lineBeforeFirstDay: Bool, shadesWeekends: Bool) {
+                    lineBeforeFirstDay: Bool, shadesWeekends: Bool, dayLineColor: Color? = nil) {
             self.lineColor = lineColor
             self.labelSize = labelSize
             self.labelColor = labelColor
             self.labelRise = labelRise
             self.lineBeforeFirstDay = lineBeforeFirstDay
             self.shadesWeekends = shadesWeekends
+            self.dayLineColor = dayLineColor
         }
 
         /// The iPhone mockups My day, Day and 3 Days.
         public static let phone = Style(
-            lineColor: HoldsPalette.rgb(255, 255, 255, 0.09),
+            // Build 6D: the light theme on iPhone uses the same lines in dark ink.
+            lineColor: HoldsPalette.adaptive(dark: HoldsPalette.rgb(255, 255, 255, 0.09),
+                                             light: HoldsPalette.rgb(0, 0, 0, 0.09)),
             labelSize: 11,
-            labelColor: HoldsPalette.rgb(235, 235, 245, 0.34),
+            labelColor: HoldsPalette.adaptive(dark: HoldsPalette.rgb(235, 235, 245, 0.34),
+                                              light: HoldsPalette.rgb(60, 60, 67, 0.6)),
             labelRise: 7,
             lineBeforeFirstDay: false,
             shadesWeekends: false
@@ -70,7 +77,7 @@ public struct DayGridBackground: View {
                 }
                 if index > 0 || style.lineBeforeFirstDay {
                     context.fill(Path(CGRect(x: x, y: 0, width: 0.5, height: size.height)),
-                                 with: .color(style.lineColor))
+                                 with: .color(style.dayLineColor ?? style.lineColor))
                 }
             }
         }

@@ -5,17 +5,22 @@ import SyncCore
 /// Month, as in the mockup iMonth: the month in a frosted card, a dot under
 /// days with personal plans, and the picked day's events below. The first
 /// tap picks a day, a second tap on it opens it as Day. A swipe across the
-/// card turns the month.
+/// card turns the month. Build M: the first day of the week and week numbers
+/// from Settings (mockups iSettings, iMonthWeeks).
 struct MonthView: View {
     let state: MyDayState
     let store: DayStore
+    /// The system calendar with the first weekday from Settings.
+    let calendar: Calendar
+    let showsWeekNumbers: Bool
     let perform: (EventAction, DayItem) -> Void
     @State private var boxes: [DayBox] = []
 
     var body: some View {
-        let days = Self.days(of: state.monthStart)
+        let days = MonthDays.grid(of: state.monthStart, calendar: calendar)
         VStack(alignment: .leading, spacing: 12) {
-            MonthCard(month: state.monthStart, selected: state.monthSelected, boxes: boxes) { day in
+            MonthCard(month: state.monthStart, selected: state.monthSelected, days: days, calendar: calendar,
+                      showsWeekNumbers: showsWeekNumbers, boxes: boxes) { day in
                 state.pickInMonth(day)
             }
             DayList(box: store.box(for: state.monthSelected), perform: perform, ticks: store.ticks,
@@ -37,49 +42,51 @@ struct MonthView: View {
                 }
         )
         .onAppear { boxes = store.monthBoxes(days) }
-        .onChange(of: state.monthStart) { _, start in boxes = store.monthBoxes(Self.days(of: start)) }
-    }
-
-    /// 42 days from the start of the week that holds the 1st, as in MiniMonth.
-    static func days(of month: Date) -> [Date] {
-        let calendar = Calendar.current
-        let start = calendar.dateInterval(of: .month, for: month)?.start ?? month
-        let weekday = calendar.component(.weekday, from: start)
-        let offset = (weekday - calendar.firstWeekday + 7) % 7
-        let first = calendar.date(byAdding: .day, value: -offset, to: start) ?? start
-        return (0..<42).compactMap { calendar.date(byAdding: .day, value: $0, to: first) }
+        .onChange(of: state.monthStart) { _, start in
+            boxes = store.monthBoxes(MonthDays.grid(of: start, calendar: calendar))
+        }
+        // Another first day of the week shifts every day of the grid.
+        .onChange(of: calendar.firstWeekday) { _, _ in
+            boxes = store.monthBoxes(MonthDays.grid(of: state.monthStart, calendar: calendar))
+        }
     }
 }
 
 /// The month grid in its card. Sizes from the mockup: weekday letters 11,
-/// numbers 16 in 34-point circles, dots 5, rows 46 apart by 2.
+/// numbers 16 in 34-point circles, dots 5, rows 46 apart by 2. With week
+/// numbers, a 20-point column on the left with no heading (iMonthWeeks).
 private struct MonthCard: View {
     let month: Date
     let selected: Date
+    let days: [Date]
+    let calendar: Calendar
+    let showsWeekNumbers: Bool
     let boxes: [DayBox]
     let pick: (Date) -> Void
 
     private var symbols: [String] {
-        let calendar = Calendar.current
-        let symbols = calendar.veryShortStandaloneWeekdaySymbols
-        let first = calendar.firstWeekday - 1
-        return Array(symbols[first...] + symbols[..<first])
+        MonthDays.symbols(calendar.veryShortStandaloneWeekdaySymbols, calendar: calendar)
     }
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 22, style: .continuous)
-        let days = MonthView.days(of: month)
         Grid(horizontalSpacing: 0, verticalSpacing: 2) {
             GridRow {
+                if showsWeekNumbers {
+                    Color.clear.frame(width: 20, height: 1)
+                }
                 ForEach(Array(symbols.enumerated()), id: \.offset) { _, symbol in
                     Text(symbol)
                         .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(HoldsPalette.rgb(235, 235, 245, 0.34))
+                        .foregroundStyle(Ink.tertiary)
                         .frame(maxWidth: .infinity)
                 }
             }
             ForEach(0..<6, id: \.self) { row in
                 GridRow {
+                    if showsWeekNumbers, days.count == 42 {
+                        WeekNumberCell(number: MonthDays.weekNumber(of: days[row * 7], calendar: calendar))
+                    }
                     ForEach(0..<7, id: \.self) { column in
                         let index = row * 7 + column
                         let day = days[index]
@@ -95,10 +102,10 @@ private struct MonthCard: View {
         .padding(.horizontal, 10)
         .padding(.bottom, 8)
         .background {
-            shape.fill(LinearGradient(colors: [Color.white.opacity(0.075), Color.white.opacity(0.045)],
+            shape.fill(LinearGradient(colors: [Ink.glass(0.075), Ink.glass(0.045)],
                                       startPoint: .top, endPoint: .bottom))
-                .overlay(shape.strokeBorder(Color.white.opacity(0.06), lineWidth: 0.5))
-                .overlay(shape.strokeBorder(LinearGradient(colors: [Color.white.opacity(0.10), .clear],
+                .overlay(shape.strokeBorder(Ink.veil(0.06), lineWidth: 0.5))
+                .overlay(shape.strokeBorder(LinearGradient(colors: [Ink.veil(0.10), .clear],
                                                            startPoint: .top, endPoint: .center), lineWidth: 0.5))
         }
     }
@@ -121,7 +128,7 @@ private struct MonthCell: View {
             VStack(spacing: 3) {
                 Text("\(calendar.component(.day, from: day))")
                     .font(.system(size: 16, weight: inMonth ? .medium : .regular).monospacedDigit())
-                    .foregroundStyle(inMonth || isToday ? Color.white : HoldsPalette.rgb(235, 235, 245, 0.34))
+                    .foregroundStyle(isToday ? Color.white : (inMonth ? Ink.primary : Ink.tertiary))
                     .frame(width: 34, height: 34)
                     .background {
                         if isToday {
@@ -129,7 +136,7 @@ private struct MonthCell: View {
                                 colors: [HoldsPalette.rgb(111, 168, 153), HoldsPalette.rgb(84, 138, 125)],
                                 startPoint: .top, endPoint: .bottom))
                         } else if isSelected {
-                            Circle().strokeBorder(HoldsPalette.rgb(125, 189, 175), lineWidth: 1.5)
+                            Circle().strokeBorder(Tone.sage, lineWidth: 1.5)
                         }
                     }
                 Circle()
@@ -143,6 +150,25 @@ private struct MonthCell: View {
         .buttonStyle(.plain)
         .accessibilityLabel(Text(day, format: .dateTime.weekday(.wide).day().month(.wide)))
         .accessibilityHint(isSelected ? "Tap again to open the day" : "")
+    }
+}
+
+/// A week's number beside its row, level with the day circles: the same
+/// 34-point band and 5-point dot space as a day, 11 medium, faint.
+private struct WeekNumberCell: View {
+    let number: Int
+
+    var body: some View {
+        VStack(spacing: 3) {
+            Text("\(number)")
+                .font(.system(size: 11, weight: .medium).monospacedDigit())
+                .foregroundStyle(Ink.tertiary)
+                .frame(width: 20, height: 34)
+            Color.clear.frame(width: 20, height: 5)
+        }
+        .frame(width: 20)
+        .frame(minHeight: 46)
+        .accessibilityLabel("Week \(number)")
     }
 }
 
@@ -165,7 +191,7 @@ private struct DayList: View {
                 Spacer()
                 Text("Tap again to open")
                     .font(.system(size: 13))
-                    .foregroundStyle(HoldsPalette.rgb(235, 235, 245, 0.62))
+                    .foregroundStyle(Ink.secondary)
             }
             // A scroll view only when the day does not fit: then the space
             // under a short list is plain and the month swipe works there.
@@ -182,7 +208,7 @@ private struct DayList: View {
             if box.isLoaded && box.items.isEmpty && box.reminders.isEmpty {
                 Text("Nothing planned")
                     .font(.system(size: 15))
-                    .foregroundStyle(HoldsPalette.rgb(235, 235, 245, 0.62))
+                    .foregroundStyle(Ink.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.top, 8)
             }
@@ -210,7 +236,7 @@ private struct DayListRow: View {
             HStack(spacing: 10) {
                 Text(item.isAllDay ? "All day" : ClockText.time(item.interval.start))
                     .font(.system(size: 13).monospacedDigit())
-                    .foregroundStyle(HoldsPalette.rgb(235, 235, 245, 0.62))
+                    .foregroundStyle(Ink.secondary)
                     .lineLimit(1)
                     .fixedSize()
                     .frame(minWidth: 48, alignment: .leading)

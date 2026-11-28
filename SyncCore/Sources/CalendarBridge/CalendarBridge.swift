@@ -122,7 +122,11 @@ public final class CalendarBridge {
         return found
     }
 
-    public func snapshot(sourceIDs: [String], targetID: String, from: Date, to: Date) throws -> Snapshot {
+    /// `keys` turns a calendar id into the key of its source, which goes into
+    /// `SourceEvent.sourceID` and so into the marker (build 6V). A calendar
+    /// without a key keeps its own id, as before.
+    public func snapshot(sourceIDs: [String], keys: [String: String] = [:], targetID: String, from: Date,
+                         to: Date) throws -> Snapshot {
         guard !sourceIDs.contains(targetID) else { throw BridgeError.targetIsAlsoSource }
         let targetCalendar = try calendar(id: targetID)
 
@@ -148,7 +152,7 @@ public final class CalendarBridge {
                     )
                 }
                 sources.append(SourceEvent(
-                    sourceID: sourceID,
+                    sourceID: keys[sourceID] ?? sourceID,
                     interval: Interval(start: event.startDate, end: event.endDate),
                     title: event.title ?? "",
                     isAllDay: event.isAllDay,

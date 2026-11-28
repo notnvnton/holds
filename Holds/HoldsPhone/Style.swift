@@ -25,27 +25,65 @@ enum Space {
     static let noteBand: CGFloat = 14
 }
 
+/// Build 6D, mockup "iPhone v2 · Light theme" (S6dLight, "ок" Anton
+/// 2026-11-28 13:13): Holds follows the iPhone's appearance, as the Mac
+/// does, with no switch of its own. Every colour below is the approved dark
+/// one, with its light twin from the Mac's light look. Greys for text are
+/// darker in light than the same alpha would give, so they keep a contrast
+/// of 4.5:1 on the light background [ОЦЕНКА: worked out by hand, check with
+/// Accessibility Inspector].
 enum Tone {
-    static let base = HoldsPalette.rgb(22, 23, 27)
+    static let base = HoldsPalette.adaptive(dark: HoldsPalette.rgb(22, 23, 27), light: HoldsPalette.rgb(246, 247, 249))
     /// The background colour at the bottom of the screen, under the button.
-    static let bottom = HoldsPalette.rgb(20, 21, 24)
-    static let sage = HoldsPalette.rgb(125, 189, 175)
-    static let link = HoldsPalette.rgb(143, 211, 196)
+    static let bottom = HoldsPalette.adaptive(dark: HoldsPalette.rgb(20, 21, 24), light: HoldsPalette.rgb(232, 234, 238))
+    /// Checks, rings and small marks.
+    static let sage = HoldsPalette.adaptive(dark: HoldsPalette.rgb(125, 189, 175), light: HoldsPalette.rgb(63, 133, 119))
+    /// Text links and the Done buttons.
+    static let link = HoldsPalette.adaptive(dark: HoldsPalette.rgb(143, 211, 196), light: HoldsPalette.rgb(47, 111, 99))
     static let onSage = HoldsPalette.rgb(232, 245, 241)
     static let ok = HoldsPalette.rgb(111, 191, 142)
     static let toggle = HoldsPalette.rgb(104, 156, 144)
 }
 
+/// Text and thin lines that follow the appearance (build 6D).
+enum Ink {
+    static let primary = HoldsPalette.adaptive(dark: .white, light: HoldsPalette.rgb(28, 28, 30))
+    static let secondary = HoldsPalette.adaptive(dark: HoldsPalette.rgb(235, 235, 245, 0.62),
+                                                 light: HoldsPalette.rgb(60, 60, 67, 0.72))
+    static let tertiary = HoldsPalette.adaptive(dark: HoldsPalette.rgb(235, 235, 245, 0.34),
+                                                light: HoldsPalette.rgb(60, 60, 67, 0.5))
+    /// The lines between the bands of a card.
+    static let hairline = HoldsPalette.adaptive(dark: Color.white.opacity(0.09), light: Color.black.opacity(0.09))
+
+    /// A raised surface on the background: a pressed segment, the Today
+    /// capsule, a choice. Dark: white at this alpha. Light: almost white, so
+    /// it stands up from the grey background as on the Mac.
+    static func glass(_ alpha: Double) -> Color {
+        HoldsPalette.adaptive(dark: Color.white.opacity(alpha), light: Color.white.opacity(min(0.55 + alpha * 3, 1)))
+    }
+
+    /// A thin edge or a faint tint. Dark: white at this alpha. Light: black
+    /// at a little more than half of it.
+    static func veil(_ alpha: Double) -> Color {
+        HoldsPalette.adaptive(dark: Color.white.opacity(alpha), light: Color.black.opacity(alpha * 0.6))
+    }
+}
+
 /// The background from the approved mockup: a dark gradient with a faint
 /// sage tint at the top left and a faint lavender tint at the bottom right.
+/// Light (build 6D): the same tints on a light grey.
 struct HoldsBackground: View {
+    @Environment(\.colorScheme) private var scheme
+
     var body: some View {
+        let dark = scheme == .dark
         ZStack {
-            LinearGradient(colors: [HoldsPalette.rgb(29, 30, 34), HoldsPalette.rgb(19, 20, 23)],
+            LinearGradient(colors: dark ? [HoldsPalette.rgb(29, 30, 34), HoldsPalette.rgb(19, 20, 23)]
+                                        : [HoldsPalette.rgb(246, 247, 249), HoldsPalette.rgb(232, 234, 238)],
                            startPoint: .top, endPoint: .bottom)
-            RadialGradient(colors: [HoldsPalette.rgb(111, 168, 153, 0.14), .clear],
+            RadialGradient(colors: [dark ? HoldsPalette.rgb(111, 168, 153, 0.14) : HoldsPalette.rgb(94, 156, 145, 0.16), .clear],
                            center: UnitPoint(x: 0.15, y: 0), startRadius: 0, endRadius: 460)
-            RadialGradient(colors: [HoldsPalette.rgb(132, 150, 204, 0.10), .clear],
+            RadialGradient(colors: [dark ? HoldsPalette.rgb(132, 150, 204, 0.10) : HoldsPalette.rgb(120, 138, 194, 0.14), .clear],
                            center: UnitPoint(x: 1, y: 1), startRadius: 0, endRadius: 420)
         }
         .ignoresSafeArea()
@@ -56,16 +94,28 @@ struct HoldsBackground: View {
 /// edge that fades downwards, and a soft shadow.
 struct GlassFill: View {
     var radius: CGFloat = 24
+    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
-        shape
-            .fill(.ultraThinMaterial)
-            .overlay(shape.fill(LinearGradient(colors: [Color.white.opacity(0.07), Color.white.opacity(0.015)],
-                                               startPoint: .top, endPoint: .bottom)))
-            .overlay(shape.strokeBorder(LinearGradient(colors: [Color.white.opacity(0.16), Color.white.opacity(0.03)],
-                                                       startPoint: .top, endPoint: .bottom), lineWidth: 0.6))
-            .shadow(color: .black.opacity(radius > 0 ? 0.22 : 0), radius: 18, y: 8)
+        if scheme == .dark {
+            shape
+                .fill(.ultraThinMaterial)
+                .overlay(shape.fill(LinearGradient(colors: [Color.white.opacity(0.07), Color.white.opacity(0.015)],
+                                                   startPoint: .top, endPoint: .bottom)))
+                .overlay(shape.strokeBorder(LinearGradient(colors: [Color.white.opacity(0.16), Color.white.opacity(0.03)],
+                                                           startPoint: .top, endPoint: .bottom), lineWidth: 0.6))
+                .shadow(color: .black.opacity(radius > 0 ? 0.22 : 0), radius: 18, y: 8)
+        } else {
+            // Light: a matte white card with a hairline and a soft shadow,
+            // as in the mockup S6dLight.
+            shape
+                .fill(.ultraThinMaterial)
+                .overlay(shape.fill(LinearGradient(colors: [Color.white.opacity(0.92), Color.white.opacity(0.78)],
+                                                   startPoint: .top, endPoint: .bottom)))
+                .overlay(shape.strokeBorder(Color.black.opacity(0.07), lineWidth: 0.5))
+                .shadow(color: HoldsPalette.rgb(30, 40, 60, radius > 0 ? 0.08 : 0), radius: 12, y: 6)
+        }
     }
 }
 
@@ -179,7 +229,7 @@ struct CheckRow: View {
 /// A thin line between bands inside a card, inset on both sides like the text.
 struct RowDivider: View {
     var body: some View {
-        Rectangle().fill(Color.white.opacity(0.09)).frame(height: 0.5).padding(.horizontal, Space.card)
+        Rectangle().fill(Ink.hairline).frame(height: 0.5).padding(.horizontal, Space.card)
     }
 }
 
@@ -298,7 +348,7 @@ struct PairCard: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .frame(height: compact ? 44 : 50)
         .background(LinearGradient(colors: [tint.top, tint.bottom], startPoint: .top, endPoint: .bottom), in: shape)
-        .overlay(shape.strokeBorder(Color.white.opacity(0.06), lineWidth: 0.5))
+        .overlay(shape.strokeBorder(Ink.veil(0.06), lineWidth: 0.5))
     }
 
     /// "Mon 18:00 to 19:30"

@@ -1,4 +1,6 @@
+import HoldsUI
 import SwiftUI
+import SyncCore
 
 struct SettingsView: View {
     let model: AppModel
@@ -42,6 +44,30 @@ struct SettingsView: View {
                             }
                         }
                     }
+                    // Build 6V, mockup S6Mac: sources with no calendar here.
+                    ForEach(model.unlinkedSources, id: \.key) { entry in
+                        UnlinkedSourceRow(model: model, entry: entry)
+                    }
+                }
+
+                // Build 6D, mockup S6dMacReminders: the same card as on iPhone,
+                // after the personal calendars.
+                Section("Reminders") {
+                    Toggle("Show reminders", isOn: Binding(
+                        get: { model.showReminders },
+                        set: { on in Task { await model.setShowReminders(on) } }
+                    ))
+                    .toggleStyle(.switch)
+                    if model.remindersBlocked {
+                        Text("Holds can't open Reminders. Allow it in System Settings and the reminders show up.")
+                            .font(.caption)
+                            .foregroundStyle(HoldsPalette.amber)
+                        Button("Open System Settings…") { model.openRemindersPrivacy() }
+                    } else {
+                        Text("Reminders with a time appear in the menu bar and the window. Only you see them: Holds never blocks time for them. Turning this on asks for access to Reminders.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
                 }
 
                 Section("Block") {
@@ -64,6 +90,31 @@ struct SettingsView: View {
                     Text("Changes made on this Mac show up in seconds. Changes made on other devices arrive with the next check.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                }
+
+                // Build M, mockup WinMonth: week numbers only in Month; the
+                // first day of the week for Month, Week and the small month.
+                Section("Calendar window") {
+                    Toggle(isOn: Binding(
+                        get: { model.showWeekNumbers },
+                        set: { model.setShowWeekNumbers($0) }
+                    )) {
+                        Text("Show week numbers")
+                        Text("In Month")
+                    }
+                    .toggleStyle(.switch)
+                    Picker(selection: Binding(
+                        get: { model.weekStart },
+                        set: { model.setWeekStart($0) }
+                    )) {
+                        ForEach(WeekStart.allCases) { start in
+                            Text(start.title).tag(start)
+                        }
+                    } label: {
+                        Text("Week starts on")
+                        Text("System follows Language & Region")
+                    }
+                    .pickerStyle(.menu)
                 }
 
                 Section {
@@ -92,8 +143,15 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
+        // Every switch in sage, as in the mockup WinMonth (Anton 2026-11-28:
+        // all of them, not only the new one).
+        .tint(HoldsPalette.rgb(111, 168, 153))
         .frame(width: 480)
         .frame(minHeight: 560)
         .onAppear { titleDraft = model.blockTitle }
+        // Closed only by its own buttons, so a new question is never lost.
+        .sheet(item: Binding(get: { model.sourceQuestion }, set: { _ in })) { question in
+            SourceQuestionSheet(model: model, question: question)
+        }
     }
 }

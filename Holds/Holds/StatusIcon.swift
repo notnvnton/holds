@@ -155,7 +155,8 @@ extension AppModel {
     /// What the status icon shows, the same in the menu bar and the big window.
     var statusKind: StatusIcon.Kind {
         guard access == .granted else { return .problem("No access to calendars") }
-        guard let engine else { return .setUp }
+        // Still "set up" while the sync only clears a removed calendar (6V.1).
+        guard isConfigured, let engine else { return .setUp }
         if engine.isPaused { return .paused }
         if engine.isPassing { return .updating }
         if let error = engine.lastError { return .problem(error) }

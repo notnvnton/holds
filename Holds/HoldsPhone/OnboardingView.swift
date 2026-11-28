@@ -33,6 +33,8 @@ struct OnboardingPage<Content: View>: View {
     var busy = false
     var note: String? = nil
     var back: (() -> Void)? = nil
+    /// "Back" in onboarding, "None of these" in the source question (6V).
+    var backTitle = "Back"
     let action: () -> Void
     @ViewBuilder var content: () -> Content
 
@@ -70,7 +72,7 @@ struct OnboardingPage<Content: View>: View {
                 .buttonStyle(SagePrimaryButtonStyle())
                 .disabled(!enabled || busy)
                 if let back {
-                    Button("Back", action: back)
+                    Button(backTitle, action: back)
                         .font(.system(size: 16))
                         .foregroundStyle(Tone.link)
                         .frame(height: 44)
@@ -314,13 +316,13 @@ private struct PreviewStep: View {
                         let selected = model.titleDraft == choice
                         Button(choice) { model.titleDraft = choice }
                             .font(.system(size: 15))
-                            .foregroundStyle(selected ? Tone.onSage : .primary)
+                            .foregroundStyle(selected ? HoldsPalette.adaptive(dark: Tone.onSage, light: HoldsPalette.rgb(27, 77, 69)) : .primary)
                             .padding(.horizontal, 14)
                             .frame(minHeight: 40)
                             .background(
                                 Capsule().fill(selected
                                     ? LinearGradient(colors: [HoldsPalette.rgb(125, 189, 175, 0.42), HoldsPalette.rgb(96, 152, 141, 0.26)], startPoint: .top, endPoint: .bottom)
-                                    : LinearGradient(colors: [Color.white.opacity(0.13), Color.white.opacity(0.07)], startPoint: .top, endPoint: .bottom))
+                                    : LinearGradient(colors: [Ink.glass(0.13), Ink.glass(0.07)], startPoint: .top, endPoint: .bottom))
                             )
                             .buttonStyle(.plain)
                             .accessibilityAddTraits(selected ? .isSelected : [])
@@ -390,7 +392,7 @@ private struct DoneStep: View {
                 }
                 Text(result)
                     .font(.system(size: 15))
-                    .foregroundStyle(HoldsPalette.rgb(214, 237, 232))
+                    .foregroundStyle(HoldsPalette.adaptive(dark: HoldsPalette.rgb(214, 237, 232), light: HoldsPalette.rgb(39, 84, 76)))
                     .fixedSize(horizontal: false, vertical: true)
             }
             .padding(Space.card)

@@ -21,7 +21,31 @@ nonisolated struct SyncNowIntent: AppIntent {
     /// Holds stays off screen.
     static var openAppWhenRun: Bool { false }
 
-    /// Says what the pass did, so the run is not silent (build 5F2).
+    /// Silent (build 6B). From 5F2 to 6A it said what the pass did, and the
+    /// automation that runs it each time Calendar closes then showed
+    /// "Holds is in sync." with a Done button every time (Anton, 2026-11-28
+    /// 09:13: "такой попап людей будет бесить"). The spoken answer moved to
+    /// `SyncAloudIntent`, which only the Siri phrase runs. The type keeps its
+    /// name, so shortcuts already made with it stay as they are.
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        _ = await PhoneModel.shared.syncFromShortcut()
+        return .result()
+    }
+}
+
+/// Build 6B: the same pass for "Hey Siri, sync Holds", answered aloud
+/// ("Holds is in sync.", "Blocked 1 new plan."), as since build 5F2. Kept
+/// apart from "Sync Holds" so automations stay silent.
+nonisolated struct SyncAloudIntent: AppIntent {
+    static var title: LocalizedStringResource { "Sync Holds and tell me" }
+
+    static var description: IntentDescription {
+        IntentDescription("For Siri: syncs like Sync Holds, then says what it did. For automations, use Sync Holds, which runs silently.")
+    }
+
+    static var openAppWhenRun: Bool { false }
+
     @MainActor
     func perform() async throws -> some IntentResult & ProvidesDialog {
         let reply = await PhoneModel.shared.syncFromShortcut()
@@ -80,8 +104,9 @@ nonisolated struct AddPlanIntent: AppIntent {
 /// Makes the actions show up in Shortcuts and Siri on their own.
 nonisolated struct HoldsShortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
+        // The spoken one (build 6B); "Sync Holds" itself stays silent for automations.
         AppShortcut(
-            intent: SyncNowIntent(),
+            intent: SyncAloudIntent(),
             phrases: ["Sync \(.applicationName)"],
             shortTitle: "Sync Holds",
             systemImageName: "arrow.triangle.2.circlepath"

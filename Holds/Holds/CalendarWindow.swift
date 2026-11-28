@@ -5,10 +5,12 @@ import SwiftUI
 import SyncCore
 
 /// The big window: Day, 3 Days or Week on the same grid as the menu bar,
-/// with the same moves, new plans, edits, deletes and undo.
+/// with the same moves, new plans, edits, deletes and undo; or Month
+/// (build M), where a click opens the day.
 struct CalendarWindow: View {
     let model: AppModel
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.openSettings) private var openSettings
     /// Which way the last change went, so the new days slide in from that side.
     @State private var forward = true
     @State private var swipeMonitor: Any?
@@ -27,20 +29,33 @@ struct CalendarWindow: View {
         VStack(spacing: 0) {
             if model.isConfigured {
                 ZStack {
-                    VStack(spacing: 0) {
-                        dayHeader
-                        DayTimeline(
-                            model: model,
-                            days: model.windowDays,
-                            items: model.windowItems,
-                            surface: .window,
-                            viewportHeight: nil,
-                            showsAllDay: false,
-                            onSelect: { selection = $0 }
-                        )
-                        .padding(.horizontal, sidePadding)
-                        .padding(.bottom, 8)
+                    Group {
+                        if model.windowSpan == .month {
+                            MonthGrid(model: model, onOpen: { day in openDay(day) }, onEdit: { item in
+                                // The editor lives in the day grid: open the day, then edit there.
+                                openDay(Calendar.current.startOfDay(for: item.interval.start))
+                                withAnimation(.easeOut(duration: 0.18)) { model.startEdit(item, in: .window) }
+                            })
+                        } else {
+                            VStack(spacing: 0) {
+                                dayHeader
+                                DayTimeline(
+                                    model: model,
+                                    days: model.windowDays,
+                                    items: model.windowItems,
+                                    reminders: Dictionary(model.windowDays.map { ($0, model.reminders(on: $0)) }, uniquingKeysWith: { first, _ in first }),
+                                    surface: .window,
+                                    viewportHeight: nil,
+                                    showsAllDay: false,
+                                    onSelect: { selection = $0 }
+                                )
+                                .padding(.horizontal, sidePadding)
+                                .padding(.bottom, 8)
+                            }
+                        }
                     }
+                    // A day opened from Month or Week slides in like any other
+                    // change of days, 0.22 s.
                     .id(model.windowDays.first)
                     .transition(.push(from: forward ? .trailing : .leading))
                 }
@@ -145,11 +160,20 @@ struct CalendarWindow: View {
                 }
             }
             // A real toolbar button, so the system sizes it like its
-            // neighbours and shows its own tooltip. A click syncs now.
-            Button { model.engine?.syncNow() } label: {
+            // neighbours and shows its own tooltip. A click syncs now; the
+            // orange gear opens Settings, as on the iPhone (6V.1).
+            Button {
+                if model.statusKind == .setUp {
+                    NSApp.activate()
+                    openSettings()
+                } else {
+                    model.engine?.syncNow()
+                }
+            } label: {
                 StatusIcon(state: model.statusKind, customTooltip: false)
             }
-            .help(StatusIcon.text(for: model.statusKind) + " Click to sync now.")
+            .help(StatusIcon.text(for: model.statusKind)
+                  + (model.statusKind == .setUp ? ". Click to open Settings." : " Click to sync now."))
             .accessibilityLabel(StatusIcon.text(for: model.statusKind))
             if model.windowSpan == .day {
                 Button { withAnimation { showsPanel.toggle() } } label: {
@@ -161,6 +185,9 @@ struct CalendarWindow: View {
     }
 
     private var title: String {
+        if model.windowSpan == .month {
+            return model.windowMonth.formatted(.dateTime.month(.wide).year())
+        }
         let days = model.windowDays
         guard let first = days.first, let last = days.last else { return "" }
         if days.count == 1 {
@@ -192,8 +219,7 @@ struct CalendarWindow: View {
                 ForEach(days, id: \.self) { day in
                     DayHeaderCell(day: day, isSingle: days.count == 1) {
                         guard days.count > 1 else { return }
-                        forward = true
-                        withAnimation(.easeInOut(duration: 0.22)) { model.showWindowDay(day, span: .day) }
+                        openDay(day)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
@@ -230,13 +256,14 @@ struct CalendarWindow: View {
             legendItem(HoldsPalette.hold(scheme), dashed: false, "Personal, blocked at work")
             legendItem(HoldsPalette.work(scheme), dashed: false, "Work")
             legendItem(HoldsPalette.hold(scheme), dashed: true, "Not blocked yet")
+            if model.showReminders { ReminderLegendItem() }
             if let message = model.moveMessage ?? model.windowError {
                 Text(message)
                     .foregroundStyle(HoldsPalette.deleteRed)
                     .lineLimit(1)
             }
             Spacer()
-            Text(summary)
+            Text(model.windowSpan == .month ? "Click a plan for details · Click a day to open it" : summary)
         }
         .font(.system(size: 11))
         .foregroundStyle(.secondary)
@@ -273,6 +300,12 @@ struct CalendarWindow: View {
     }
 
     // MARK: Changing days
+
+    /// A day from Month, or from the header of 3 Days and Week, as Day.
+    private func openDay(_ day: Date) {
+        forward = true
+        withAnimation(.easeInOut(duration: 0.22)) { model.showWindowDay(day, span: .day) }
+    }
 
     private func go(by steps: Int) {
         forward = steps > 0
@@ -378,11 +411,12 @@ private struct DayPanel: View {
                     month: model.panelMonth,
                     selected: model.windowAnchor,
                     marked: model.monthMarks,
+                    calendar: model.weekCalendar,
                     onPick: onPick,
                     onShift: { model.shiftPanelMonth(by: $0) }
                 )
                 if let item {
-                    EventDetails(model: model, item: item)
+                    PanelEventCard(model: model, item: item)
                         .id(item.title + "\(item.interval.start)")
                         .transition(.opacity)
                 } else {
@@ -412,7 +446,8 @@ private struct DayPanel: View {
     }
 }
 
-private struct EventDetails: View {
+/// The selected event in the Day panel (kept as it was, Anton 2026-11-28).
+private struct PanelEventCard: View {
     let model: AppModel
     let item: DayItem
     @Environment(\.colorScheme) private var scheme
