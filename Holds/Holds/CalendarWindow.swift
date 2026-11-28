@@ -86,6 +86,12 @@ struct CalendarWindow: View {
                 .animation(.easeOut(duration: 0.15), value: model.seriesQuestion)
                 Divider()
                 footer
+            } else if let offer = model.setupOffer {
+                // Build 6G: a new Mac while the iPhone's setup is in iCloud.
+                Spacer()
+                SetupOfferCard(model: model, setup: offer)
+                    .frame(maxWidth: .infinity)
+                Spacer()
             } else {
                 Spacer()
                 Text("Choose a work calendar and at least one personal calendar in Settings.")
@@ -93,6 +99,11 @@ struct CalendarWindow: View {
                     .foregroundStyle(.secondary)
                 Spacer()
             }
+        }
+        // Build 6G: "Use your iPhone setup?" on a Mac set up before 6G.
+        .sheet(item: Binding(get: { model.offersOverOwnSetup ? model.setupOffer : nil }, set: { _ in })) { offer in
+            SetupOfferCard(model: model, setup: offer)
+                .frame(width: 440)
         }
         .overlay {
             if model.isAskingToQuit {

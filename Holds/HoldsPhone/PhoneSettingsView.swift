@@ -105,6 +105,14 @@ struct PhoneSettingsView: View {
                         }
                     }
 
+                    // Build 6G, mockup S6iPhone: after the calendars, no switch.
+                    if let synced = model.settingsSyncedAt {
+                        GroupCard(label: SetupText.cloudLabel, note: SetupText.cloudNote) {
+                            ValueRow(title: SetupText.cloudRow, value: SetupText.syncedTime(synced))
+                                .padding(.horizontal, Space.card)
+                        }
+                    }
+
                     // Build 5E, mockup iSettings: reminders with a time in
                     // My day and the widget, never blocked.
                     GroupCard(

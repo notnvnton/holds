@@ -50,6 +50,11 @@ struct SettingsView: View {
                     }
                 }
 
+                // Build 6G, mockup S6Mac: after the calendars, as on iPhone.
+                if let synced = model.settingsSyncedAt {
+                    CloudSection(synced: synced)
+                }
+
                 // Build 6D, mockup S6dMacReminders: the same card as on iPhone,
                 // after the personal calendars.
                 Section("Reminders") {
@@ -149,6 +154,8 @@ struct SettingsView: View {
         .frame(width: 480)
         .frame(minHeight: 560)
         .onAppear { titleDraft = model.blockTitle }
+        // A new name can come from the iPhone (build 6G).
+        .onChange(of: model.blockTitle) { _, title in titleDraft = title }
         // Closed only by its own buttons, so a new question is never lost.
         .sheet(item: Binding(get: { model.sourceQuestion }, set: { _ in })) { question in
             SourceQuestionSheet(model: model, question: question)

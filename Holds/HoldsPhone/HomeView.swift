@@ -117,6 +117,20 @@ struct HomeView: View {
         )) { question in
             SourceQuestionView(model: model, question: question)
         }
+        // Build 6G: "Use your Mac setup?" on an iPhone set up before 6G,
+        // after the source question. Closed only by its own buttons.
+        .sheet(item: Binding(
+            get: { showsSettings || model.sheet != nil || model.reminderSheet != nil || model.sourceQuestion != nil
+                ? nil : model.setupOffer },
+            set: { _ in }
+        )) { offer in
+            NavigationStack {
+                SetupOfferStep(model: model, setup: offer)
+                    .background(HoldsBackground())
+                    .navigationBarTitleDisplayMode(.inline)
+            }
+            .interactiveDismissDisabled()
+        }
     }
 
     // MARK: Header text

@@ -71,10 +71,11 @@ final class PhoneModel {
     static let shared = PhoneModel()
 
 
-    /// Until stage 6 the iPhone writes only here, apart from the Mac's
-    /// "Holds Test": the two devices give one calendar different ids.
+    /// Until stage 7 Holds writes only to a calendar with this name. Build 6G:
+    /// the same test calendar as on the Mac, now that both share one setup
+    /// and find calendars by name ("Holds Test iPhone" before).
     /// Any other target runs as a dry run.
-    static let testCalendarTitle = "Holds Test iPhone"
+    static let testCalendarTitle = "Holds Test"
     static let daysAhead = SyncWindow.daysAhead
     static let titleChoices = ["Busy 🔒", "Busy", "Занят", "Personal"]
 
@@ -103,6 +104,19 @@ final class PhoneModel {
     /// under the same keys as on the Mac (`WeekPrefs`), for stage 6.
     private(set) var showWeekNumbers: Bool
     private(set) var weekStart: WeekStart
+    /// "Use your Mac setup?": the setup in iCloud, while this iPhone has none.
+    private(set) var setupOffer: SharedSetup?
+    /// When this iPhone last sent or took the shared setup: "Settings synced 11:42".
+    private(set) var settingsSyncedAt: Date?
+    @ObservationIgnored private let cloud = SetupCloud()
+    /// The work calendar by name, as shared. Kept when it is not on this iPhone.
+    @ObservationIgnored private var sharedTarget: String?
+    /// "Use Mac setup" before the calendars could be read.
+    @ObservationIgnored private var pendingSetup: SharedSetup?
+    /// True while a setup from iCloud is put in place: nothing is sent back then.
+    @ObservationIgnored private var applyingSetup = false
+    /// "Not now" on an iPhone with its own setup: asked again at the next start.
+    @ObservationIgnored private var offerPostponed = false
     /// A tapped reminder's sheet.
     var reminderSheet: ReminderItem?
     private(set) var engine: SyncEngine?
@@ -164,6 +178,16 @@ final class PhoneModel {
         static let backgroundLog = "backgroundLog"
         static let lastBackground = "lastBackgroundRun"
         static let showReminders = "showReminders"
+        /// Build 6G, the same keys as on the Mac.
+        static let sharedTarget = "sharedTargetTitle"
+        static let setupJoined = "setupJoined"
+        static let setupStamp = "setupStamp"
+        static let setupFresh = "setupFresh"
+        static let setupSynced = "setupSyncedAt"
+        /// The work calendar's name here when last read, to notice a rename.
+        static let targetSeen = "targetTitleSeen"
+        /// The work calendar here was picked by hand: no calendar here has the shared name.
+        static let targetPicked = "targetPicked"
     }
 
     init() {
@@ -184,8 +208,15 @@ final class PhoneModel {
         showReminders = defaults.bool(forKey: Keys.showReminders)
         showWeekNumbers = WeekPrefs.showsNumbers(in: defaults)
         weekStart = WeekPrefs.start(in: defaults)
+        sharedTarget = defaults.string(forKey: Keys.sharedTarget)
+        settingsSyncedAt = defaults.object(forKey: Keys.setupSynced) as? Date
         engineEnabled = onboarded
+        // Build 6G: the shared setup, also before calendar access, so
+        // "Use your Mac setup?" can be the first screen on a new iPhone.
+        cloud.onChange = { [weak self] remote in self?.syncSetup(remote) }
+        cloud.start()
         refresh()
+        syncSetup()
         dayStore.loader = { [weak self] start, end in
             self?.dayItems(from: start, to: end)
         }
@@ -289,11 +320,13 @@ final class PhoneModel {
     func setShowWeekNumbers(_ on: Bool) {
         showWeekNumbers = on
         defaults.set(on, forKey: WeekPrefs.numbersKey)
+        syncSetup()
     }
 
     func setWeekStart(_ start: WeekStart) {
         weekStart = start
         defaults.set(start.rawValue, forKey: WeekPrefs.startKey)
+        syncSetup()
     }
 
     /// The switch in Settings. Turning it on asks for access the first time.
@@ -437,11 +470,28 @@ final class PhoneModel {
             saveBook()
         }
         let states = book.states(calendars: localCalendars, targetID: targetID)
-        if book.adopt(states, calendars: localCalendars) { saveBook() }
+        if book.adopt(states, calendars: localCalendars, device: Self.deviceName) { saveBook() }
         let changed = states != sourceStates
         sourceStates = states
         if changed, engine != nil { restartEngine() }
         refreshQuestion()
+        // Build 6G: a work calendar renamed here keeps the shared name in step.
+        if let title = targetCalendar?.title {
+            let seen = defaults.string(forKey: Keys.targetSeen)
+            if seen != title {
+                if let renamed = SharedSetup.renamedTarget(seen: seen, now: title, shared: sharedTarget,
+                                                           picked: defaults.bool(forKey: Keys.targetPicked)) {
+                    setSharedTarget(renamed)
+                }
+                defaults.set(title, forKey: Keys.targetSeen)
+            }
+        }
+        if let setup = pendingSetup {
+            pendingSetup = nil
+            applySetup(setup)
+        } else {
+            syncSetup()
+        }
     }
 
     /// The same-name question waits here until a screen shows it. A pick
@@ -494,11 +544,12 @@ final class PhoneModel {
         if bookReady {
             saveBook()
             sourceStates = book.states(calendars: localCalendars, targetID: targetID)
-            if book.adopt(sourceStates, calendars: localCalendars) { saveBook() }
+            if book.adopt(sourceStates, calendars: localCalendars, device: Self.deviceName) { saveBook() }
         }
         save()
         restartEngine()
         refreshQuestion()
+        syncSetup()
     }
 
     private func saveBook() {
@@ -522,6 +573,7 @@ final class PhoneModel {
     func setTarget(_ id: String) {
         if let key = sourceKeys[id] { book.remove(key) }
         targetID = id
+        if let title = calendars.first(where: { $0.id == id })?.title { pickTarget(title) }
         commitSources()
     }
 
@@ -549,6 +601,7 @@ final class PhoneModel {
         if let declined { skipDeclined = declined }
         save()
         restartEngine()
+        syncSetup()
     }
 
     /// An empty name keeps the old one.
@@ -563,6 +616,7 @@ final class PhoneModel {
         titleDraft = trimmed
         save()
         restartEngine()
+        syncSetup()
     }
 
     func setPaused(_ paused: Bool) {
@@ -646,6 +700,9 @@ final class PhoneModel {
     func finishOnboarding() {
         isOnboarded = true
         defaults.set(true, forKey: Keys.onboarded)
+        // Build 6G: set up by hand, not from the Mac: this setup is shared now.
+        if !defaults.bool(forKey: Keys.setupJoined) { startFresh() }
+        syncSetup()
     }
 
     private func settings(from: Date, to: Date) -> SyncSettings {
@@ -1215,6 +1272,146 @@ final class PhoneModel {
         } catch {
             message = "Couldn't remove blocks: \(error)"
         }
+    }
+
+    // MARK: Shared setup (build 6G)
+
+    /// Onboarding finished: this iPhone has a setup of its own.
+    private var isSetUp: Bool {
+        isOnboarded
+    }
+
+    /// The calendars are read, so the setup here is complete.
+    private var setupReady: Bool {
+        bookReady && access == .full && !calendars.isEmpty
+    }
+
+    private var currentSetup: SharedSetup {
+        SharedSetup(sources: book.entries, removedKeys: book.removedKeys, targetTitle: sharedTarget,
+                    targetAccount: targetCalendar?.account, blockTitle: blockTitle,
+                    skipAllDay: skipAllDay, skipFree: skipFree, skipDeclined: skipDeclined,
+                    weekStart: weekStart.rawValue, showWeekNumbers: showWeekNumbers, device: Self.deviceName)
+    }
+
+    /// After every change here and every change in iCloud: sends, takes or
+    /// offers the setup, by the rules in `SetupSync`.
+    private func syncSetup(_ known: SharedSetup? = nil) {
+        guard !applyingSetup else { return }
+        let local = SetupSync.Local(
+            joined: defaults.bool(forKey: Keys.setupJoined),
+            isSetUp: isSetUp,
+            startedFresh: defaults.bool(forKey: Keys.setupFresh),
+            lastStamp: defaults.object(forKey: Keys.setupStamp) as? Date,
+            device: Self.deviceName
+        )
+        let action = SetupSync.decide(remote: known ?? cloud.read(), current: currentSetup, local: local)
+        if case .offer(let setup) = action {
+            if !(isSetUp && offerPostponed) { setupOffer = setup }
+            return
+        }
+        // Sending or taking needs the calendars: run again once they are read.
+        guard setupReady else { return }
+        switch action {
+        case .nothing, .offer: break
+        case .publish: publishSetup()
+        case .join(let stamp): noteSynced(stamp)
+        case .apply(let setup): applySetup(setup)
+        }
+    }
+
+    private func publishSetup() {
+        var setup = currentSetup
+        setup.savedAt = Date()
+        cloud.write(setup)
+        setupOffer = nil
+        noteSynced(setup.savedAt)
+    }
+
+    private func noteSynced(_ stamp: Date) {
+        defaults.set(true, forKey: Keys.setupJoined)
+        defaults.set(stamp, forKey: Keys.setupStamp)
+        let now = Date()
+        defaults.set(now, forKey: Keys.setupSynced)
+        settingsSyncedAt = now
+    }
+
+    /// A work calendar chosen here: the shared one changes, unless the shared
+    /// one is not on this iPhone and the choice only says which it is here.
+    private func pickTarget(_ title: String) {
+        let result = SharedSetup.picking(title, shared: sharedTarget, calendars: localCalendars)
+        setSharedTarget(result.shared)
+        defaults.set(result.picked, forKey: Keys.targetPicked)
+        defaults.set(title, forKey: Keys.targetSeen)
+    }
+
+    private func setSharedTarget(_ title: String?) {
+        sharedTarget = title
+        defaults.set(title, forKey: Keys.sharedTarget)
+    }
+
+    /// Takes the setup from iCloud. The links to calendars on this iPhone
+    /// stay; a work calendar not found here by name is left for the person.
+    private func applySetup(_ remote: SharedSetup) {
+        guard setupReady else {
+            pendingSetup = remote
+            return
+        }
+        let setup = remote.keepingRemovals(book.removedKeys)
+        applyingSetup = true
+        book.take(setup)
+        setSharedTarget(setup.targetTitle)
+        targetID = SharedSetup.targetID(for: setup.targetTitle, calendars: localCalendars, current: targetID,
+                                        currentIsPicked: defaults.bool(forKey: Keys.targetPicked))
+        let picked = targetCalendar.map { SharedSetup.picking($0.title, shared: setup.targetTitle, calendars: localCalendars).picked }
+        defaults.set(picked ?? false, forKey: Keys.targetPicked)
+        defaults.set(targetCalendar?.title, forKey: Keys.targetSeen)
+        blockTitle = setup.blockTitle
+        titleDraft = setup.blockTitle
+        skipAllDay = setup.skipAllDay
+        skipFree = setup.skipFree
+        skipDeclined = setup.skipDeclined
+        weekStart = WeekStart(rawValue: setup.weekStart) ?? .system
+        showWeekNumbers = setup.showWeekNumbers
+        defaults.set(weekStart.rawValue, forKey: WeekPrefs.startKey)
+        defaults.set(showWeekNumbers, forKey: WeekPrefs.numbersKey)
+        setupOffer = nil
+        // Saves the book, the name and the rules, and restarts the sync.
+        commitSources()
+        applyingSetup = false
+        noteSynced(remote.savedAt)
+        // A source removed here at the same time stays removed: send that back.
+        if !setup.sameSettings(as: remote) { publishSetup() }
+    }
+
+    /// "Use Mac setup": asks for calendar access, takes the setup, then goes
+    /// on with the first onboarding step that still needs an answer.
+    func useSetupOffer() async {
+        guard let offer = setupOffer else { return }
+        await requestAccess()
+        guard access == .full else { return }
+        setupOffer = nil
+        applySetup(offer)
+        // Set up already (before build 6G): the sync goes on with the new setup.
+        guard !isOnboarded else { return }
+        if targetCalendar == nil {
+            step = .work
+        } else if activeSourceIDs.isEmpty {
+            step = .personal
+        } else {
+            step = .preview
+        }
+    }
+
+    /// "Not now".
+    func postponeSetupOffer() {
+        offerPostponed = true
+        setupOffer = nil
+    }
+
+    /// "Start fresh": this iPhone is set up by hand, and that setup is then shared.
+    func startFresh() {
+        setupOffer = nil
+        defaults.set(true, forKey: Keys.setupFresh)
     }
 
     // MARK: Engine

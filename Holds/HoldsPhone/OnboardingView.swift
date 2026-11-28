@@ -15,7 +15,13 @@ struct OnboardingView: View {
     var body: some View {
         ZStack {
             switch model.step {
-            case .promise: PromiseStep(model: model).transition(stepTransition)
+            case .promise:
+                // Build 6G: a new iPhone while the Mac's setup is in iCloud.
+                if let offer = model.setupOffer {
+                    SetupOfferStep(model: model, setup: offer).transition(stepTransition)
+                } else {
+                    PromiseStep(model: model).transition(stepTransition)
+                }
             case .work: WorkCalendarStep(model: model).transition(stepTransition)
             case .personal: PersonalCalendarsStep(model: model).transition(stepTransition)
             case .preview: PreviewStep(model: model).transition(stepTransition)
@@ -23,6 +29,7 @@ struct OnboardingView: View {
             }
         }
         .animation(.smooth(duration: 0.4), value: model.step)
+        .animation(.smooth(duration: 0.4), value: model.setupOffer == nil)
     }
 }
 
@@ -111,6 +118,52 @@ struct StepHeader: View {
                 .lineSpacing(3)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
+// MARK: 0. Use your Mac setup? (build 6G, mockup S6iPhone screen 3)
+
+/// Also the sheet over Home on an iPhone set up before build 6G, with
+/// "Not now" in place of "Start fresh".
+struct SetupOfferStep: View {
+    let model: PhoneModel
+    let setup: SharedSetup
+    @State private var busy = false
+
+    var body: some View {
+        OnboardingPage(
+            button: SetupText.useButton(from: setup.device),
+            busy: busy,
+            back: { model.isOnboarded ? model.postponeSetupOffer() : model.startFresh() },
+            backTitle: model.isOnboarded ? SetupText.laterButton : SetupText.freshButton,
+            action: {
+                busy = true
+                Task {
+                    await model.useSetupOffer()
+                    busy = false
+                }
+            }
+        ) {
+            StepHeader(step: "Welcome", title: SetupText.heading(from: setup.device), text: SetupText.body(from: setup.device))
+            GroupCard(label: SetupText.summaryLabel(from: setup.device), note: SetupText.summaryNote) {
+                let rows = SetupText.rows(setup)
+                ForEach(rows.indices, id: \.self) { index in
+                    if index > 0 { RowDivider() }
+                    HStack(alignment: .firstTextBaseline, spacing: 12) {
+                        Text(rows[index].title)
+                            .foregroundStyle(.primary)
+                        Spacer(minLength: 12)
+                        Text(rows[index].value)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.trailing)
+                    }
+                    .font(.system(size: 17))
+                    .padding(.horizontal, Space.card)
+                    .padding(.vertical, 11)
+                    .frame(minHeight: Space.rowHeight)
+                }
+            }
         }
     }
 }

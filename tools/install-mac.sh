@@ -33,11 +33,15 @@ next=$((current + 1))
 settings=(CURRENT_PROJECT_VERSION="$next")
 [[ -n "$VERSION" ]] && settings+=(MARKETING_VERSION="$VERSION")
 
+# -allowProvisioningUpdates: since build 6G Holds uses iCloud key-value, which
+# needs a provisioning profile. Xcode fetches or renews it with the account
+# signed in under Xcode > Settings > Accounts.
 echo "1/4 Building Holds, build $next (this takes a minute or two)…"
 rm -rf "$WORK"
 mkdir -p "$WORK"
 if ! xcodebuild -project "$PROJECT" -scheme Holds -configuration Release \
     -archivePath "$WORK/Holds.xcarchive" -derivedDataPath "$WORK/DerivedData" \
+    -allowProvisioningUpdates \
     "${settings[@]}" archive > "$WORK/build.log" 2>&1; then
   echo "Build failed. The errors:"
   grep -E "error:" "$WORK/build.log" | head -20 || true

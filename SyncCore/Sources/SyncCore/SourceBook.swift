@@ -145,8 +145,13 @@ public struct SourceBook: Codable, Equatable, Sendable {
 
     /// Keeps what `states` found by name, and the current title of every
     /// linked calendar. True if anything changed and should be saved.
+    ///
+    /// Build 6G: with `device`, a title changes only on the device that added
+    /// the source. On another device the linked calendar may have another
+    /// name on purpose ("Pick a calendar for Travel"); taking it would send
+    /// the two names back and forth through iCloud.
     @discardableResult
-    public mutating func adopt(_ states: [String: SourceState], calendars: [LocalCalendar]) -> Bool {
+    public mutating func adopt(_ states: [String: SourceState], calendars: [LocalCalendar], device: String? = nil) -> Bool {
         var changed = false
         for index in entries.indices {
             let key = entries[index].key
@@ -155,7 +160,8 @@ public struct SourceBook: Codable, Equatable, Sendable {
                 links[key] = id
                 changed = true
             }
-            if let calendar = calendars.first(where: { $0.id == id }),
+            let owner = device == nil || entries[index].addedOn == nil || entries[index].addedOn == device
+            if owner, let calendar = calendars.first(where: { $0.id == id }),
                Self.normalized(calendar.title) != Self.normalized(entries[index].title) {
                 entries[index].title = calendar.title
                 changed = true
@@ -233,6 +239,15 @@ public struct SourceBook: Codable, Equatable, Sendable {
     /// "None of these": this device has no calendar for the source.
     public mutating func markNotHere(_ key: String) {
         links[key] = Self.notHere
+    }
+
+    /// Build 6G: the sources from iCloud. Links stay for the sources that
+    /// are still there, so a calendar picked here once stays picked.
+    public mutating func take(_ setup: SharedSetup) {
+        entries = setup.sources
+        removedKeys = setup.removedKeys
+        let keep = Set(entries.map(\.key))
+        links = links.filter { keep.contains($0.key) }
     }
 
     /// Unticking or "Remove": the source goes on every device, and its
