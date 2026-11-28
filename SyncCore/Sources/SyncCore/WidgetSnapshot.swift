@@ -182,16 +182,53 @@ public struct WidgetSnapshot: Codable, Equatable, Sendable {
         max(0, upcoming(at: now, calendar: calendar).filter { $0.start > now }.count - 1)
     }
 
-    /// The rows after `next`, for Small's "N more things planned" line
-    /// (build 6B, mockup iWidget2): its kinds and its time span.
+    /// The rows after `next` (build 6B). Small uses `smallRows` since 6E.
     public func rest(at now: Date, calendar: Calendar = .current) -> [Item] {
         Array(upcoming(at: now, calendar: calendar).filter { $0.start > now }.dropFirst())
     }
 
-    /// "1 more thing planned", "2 more things planned" (Anton, 2026-11-28):
-    /// "thing", because plans, meetings and reminders are all counted.
-    public static func moreLine(_ count: Int) -> String {
-        count == 1 ? "1 more thing planned" : "\(count) more things planned"
+    /// What Small shows (build 6E, mockup S6eWidgetSmall, variant A, Anton
+    /// 2026-11-28 16:26): the next rows to start today, at most `limit`, and
+    /// the ones left over for the "+2 more, until 22:00" line. Two things or
+    /// fewer are all shown and nothing is hidden.
+    public struct SmallRows: Equatable, Sendable {
+        public let shown: [Item]
+        public let hidden: [Item]
+
+        /// When the hidden rows are over: the latest end among them, not the
+        /// end of the last one, since a long plan can outlast later rows.
+        public var hiddenUntil: Date? { hidden.map(\.end).max() }
+    }
+
+    /// Two rows fit in Small under the date (build 6E).
+    public static let smallRowLimit = 2
+
+    /// What is going on now is left out, as before: Small shows what comes next.
+    public func smallRows(at now: Date, limit: Int = smallRowLimit,
+                          calendar: Calendar = .current) -> SmallRows {
+        let coming = upcoming(at: now, calendar: calendar).filter { $0.start > now }
+        let shown = Array(coming.prefix(max(1, limit)))
+        return SmallRows(shown: shown, hidden: Array(coming.dropFirst(shown.count)))
+    }
+
+    /// Tomorrow by the same rule, for Medium's right column (build 6Ж, mockup
+    /// S6fWidgetMedium, variant A, Anton 2026-11-28 16:41): timed rows that
+    /// start tomorrow, at most `limit`, the rest hidden. All-day rows are
+    /// left out, as today; a row that began today is today's.
+    public func tomorrowRows(at now: Date, limit: Int = smallRowLimit,
+                             calendar: Calendar = .current) -> SmallRows {
+        guard let day = calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: now)) else {
+            return SmallRows(shown: [], hidden: [])
+        }
+        let rows = items(on: day, calendar: calendar).filter { !$0.isAllDay && $0.start >= day }
+        let shown = Array(rows.prefix(max(1, limit)))
+        return SmallRows(shown: shown, hidden: Array(rows.dropFirst(shown.count)))
+    }
+
+    /// "+2 more, until 22:00" (build 6E); `until` is the time as the widget
+    /// writes it. Replaces "2 more things planned" from 6B.
+    public static func hiddenLine(_ count: Int, until: String) -> String {
+        "+\(count) more, until \(until)"
     }
 
     /// Counted as in My day: a past plan without its block no longer waits

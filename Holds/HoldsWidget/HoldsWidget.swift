@@ -14,6 +14,10 @@ import WidgetKit
 // approved 2026-11-28): the date as on the app icon in Small, Medium and
 // Large, smaller names, a row for the rest of the day, and reminders drawn
 // apart from plans and meetings. The Lock Screen is unchanged.
+// Build 6E, mockup S6eWidgetSmall (variant A, approved 2026-11-28 16:26):
+// Small shows up to two rows, then "+N more, until 22:00".
+// Build 6Ж, mockup S6fWidgetMedium (variant A, approved 2026-11-28 16:41):
+// Medium shows today on the left, as Small does, and tomorrow on the right.
 
 struct MyDayWidget: Widget {
     var body: some WidgetConfiguration {
@@ -108,6 +112,8 @@ extension WidgetSnapshot {
             Item(title: "Dentist", start: at(15), end: at(16), isAllDay: false, status: .blocked),
             Item(title: "Campaign review", start: at(17), end: at(18), isAllDay: false, status: .work),
             Item(title: "Bouldering", start: at(19), end: at(20), isAllDay: false, status: .pending),
+            Item(title: "Water the plants", start: at(34), end: at(34), isAllDay: false, status: .reminder),
+            Item(title: "Sport", start: at(37), end: at(39), isAllDay: false, status: .blocked),
         ])
     }
 }
@@ -142,24 +148,6 @@ private enum WidgetText {
     /// The iPhone shows AM and PM: the time column needs more room.
     static var uses12Hour: Bool {
         DateFormatter.dateFormat(fromTemplate: "j", options: 0, locale: .current)?.contains("a") ?? false
-    }
-
-    /// Medium: "2 blocked" over "1 not blocked yet".
-    static func short(_ summary: WidgetSnapshot.Summary) -> String {
-        var lines: [String] = []
-        if summary.blocked > 0 { lines.append("\(summary.blocked) blocked") }
-        if summary.pending > 0 { lines.append("\(summary.pending) not blocked yet") }
-        if lines.isEmpty, summary.meetings > 0 {
-            lines.append("\(summary.meetings) \(summary.meetings == 1 ? "meeting" : "meetings")")
-        }
-        return lines.isEmpty ? "Nothing planned" : lines.joined(separator: "\n")
-    }
-
-    /// Medium's left column says nothing when there is nothing to count:
-    /// the quiet line on the right says it (variant 9).
-    static func shortOrNil(_ summary: WidgetSnapshot.Summary) -> String? {
-        let text = short(summary)
-        return text == "Nothing planned" ? nil : text
     }
 
     /// Large: the line My day shows, at the foot, with the reminders (build 6B).
@@ -258,53 +246,105 @@ struct MyDayView: View {
 }
 
 /// 1 · Small (build 6B, mockup iWidget2, variant 6, approved 2026-11-28):
-/// the date as on the app icon, the next row by its kind, then the rest of
-/// the day in one line, like "2 Ereignisse" in Calendar's widget.
+/// the date as on the app icon and the next rows by their kind. Build 6E
+/// (mockup S6eWidgetSmall, variant A): up to two rows, as in Medium; with
+/// three things or more, two rows and "+N more, until 22:00"; with one,
+/// "Nothing else planned today". While the snapshot is old, the stale line
+/// takes the second row's room, so one row is shown.
 private struct SmallView: View {
     let snapshot: WidgetSnapshot
     let now: Date
 
     var body: some View {
-        let next = snapshot.next(at: now)
-        let on = next == nil ? snapshot.goingOn(at: now) : nil
-        let rest = snapshot.rest(at: now)
+        TodayColumn(snapshot: snapshot, now: now)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .foregroundStyle(Ink.primary)
+            .widgetURL(WidgetLink.url(.myDay))
+    }
+}
+
+/// Today as Small shows it (6E). Since 6Ж also Medium's left column, where
+/// rows open their events, the quiet line is smaller to fit half the width,
+/// and tomorrow has its own column instead of the "Tomorrow 09:00" line.
+private struct TodayColumn: View {
+    let snapshot: WidgetSnapshot
+    let now: Date
+    var inMedium = false
+
+    var body: some View {
+        let stale = snapshot.isStale(at: now)
+        let small = snapshot.smallRows(at: now, limit: stale ? 1 : WidgetSnapshot.smallRowLimit)
+        let on = small.shown.isEmpty ? snapshot.goingOn(at: now) : nil
         VStack(alignment: .leading, spacing: 0) {
             DateMark(date: now)
             VStack(alignment: .leading, spacing: 6) {
-                if let next {
-                    WidgetRow(item: next, detail: WidgetText.when(next))
-                    if !rest.isEmpty {
-                        MoreRow(rest: rest)
-                    } else {
-                        Text("Nothing else planned today")
-                            .font(.system(size: 12))
-                            .foregroundStyle(Ink.secondary)
-                            .padding(.top, 4)
+                if !small.shown.isEmpty {
+                    ShortList(rows: small, links: inMedium)
+                    if small.hidden.isEmpty, small.shown.count == 1 {
+                        NothingElseLine()
                     }
                 } else if let on {
-                    WidgetRow(item: on, detail: "Now · until \(ClockText.time(on.end))")
-                    Text("Nothing else planned today")
-                        .font(.system(size: 12))
-                        .foregroundStyle(Ink.secondary)
-                        .padding(.top, 4)
+                    OpenRow(item: on, detail: "Now · until \(ClockText.time(on.end))", link: inMedium)
+                    NothingElseLine()
                 } else if let quiet = snapshot.quiet(at: now) {
-                    QuietBlock(quiet: quiet)
+                    QuietBlock(quiet: quiet, compact: inMedium)
                 }
             }
             .padding(.top, 8)
             Spacer(minLength: 0)
-            if snapshot.isStale(at: now) {
+            if stale {
                 StaleLine()
-            } else if next == nil, on == nil, let tomorrow = snapshot.quiet(at: now)?.tomorrow {
+            } else if !inMedium, small.shown.isEmpty, on == nil, let tomorrow = snapshot.quiet(at: now)?.tomorrow {
                 Text(WidgetText.tomorrow(tomorrow))
                     .font(.system(size: 12))
                     .foregroundStyle(Ink.secondary)
                     .lineLimit(1)
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .foregroundStyle(Ink.primary)
-        .widgetURL(WidgetLink.url(.myDay))
+    }
+}
+
+/// Up to two rows and, when more is hidden, "+N more, until 22:00" (6E).
+private struct ShortList: View {
+    let rows: WidgetSnapshot.SmallRows
+    var links = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ForEach(Array(rows.shown.enumerated()), id: \.offset) { _, item in
+                OpenRow(item: item, detail: WidgetText.when(item), link: links)
+            }
+            if let until = rows.hiddenUntil {
+                HiddenLine(count: rows.hidden.count, until: until)
+            }
+        }
+    }
+}
+
+/// A row that opens its event where the widget allows it: Small takes only
+/// one tap for the whole widget, Medium and Large one per row.
+private struct OpenRow: View {
+    let item: WidgetSnapshot.Item
+    let detail: String
+    var link = false
+
+    var body: some View {
+        if link {
+            Link(destination: WidgetText.link(item)) {
+                WidgetRow(item: item, detail: detail, even: true)
+            }
+        } else {
+            WidgetRow(item: item, detail: detail, even: true)
+        }
+    }
+}
+
+private struct NothingElseLine: View {
+    var body: some View {
+        Text("Nothing else planned today")
+            .font(.system(size: 12))
+            .foregroundStyle(Ink.secondary)
+            .padding(.top, 4)
     }
 }
 
@@ -371,6 +411,12 @@ private struct WidgetRow: View {
     let detail: String
     var titleSize: CGFloat = 13
     var detailSize: CGFloat = 11.5
+    /// A plan or meeting as tall as a reminder, its name at the same height
+    /// (6Ж.1, Anton 16:48: tomorrow's rows sat higher than today's). A
+    /// reminder's name sits 3 pt into its box; without this a plan's name
+    /// starts at the top. Small and Medium only: Large has one column and
+    /// needs the room for six rows.
+    var even = false
 
     var body: some View {
         if item.status == .reminder {
@@ -389,6 +435,7 @@ private struct WidgetRow: View {
                 StatusBar(status: item.status, width: 3)
                 text
             }
+            .padding(.vertical, even ? 3 : 0)
             .fixedSize(horizontal: false, vertical: true)
         }
     }
@@ -412,87 +459,83 @@ private struct WidgetRow: View {
     }
 }
 
-/// "2 more things planned", from the widget's left edge, and under it the
-/// time from the first start to the last end. Build 6D.2 (Anton 13:50 "это
-/// же ужас", mockup S6d2Reminders, variant A): no marks for the kinds any
-/// more, one empty circle per reminder read as noise at this size; Medium
-/// and Large still show the kinds.
-private struct MoreRow: View {
-    let rest: [WidgetSnapshot.Item]
+/// "+2 more, until 22:00" under Small's two rows (build 6E, mockup
+/// S6eWidgetSmall, variant A): only when something is still hidden, and
+/// until when the day is busy. Replaces 6B's "2 more things planned" with
+/// its time span; still no marks for the kinds (6D.2).
+private struct HiddenLine: View {
+    let count: Int
+    let until: Date
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 1) {
-            Text(WidgetSnapshot.moreLine(rest.count))
-                .font(.system(size: 11.5, weight: .semibold))
-                .lineLimit(1)
-                .minimumScaleFactor(0.85)
-            Text(span)
-                .font(.system(size: 11))
-                .monospacedDigit()
-                .foregroundStyle(Ink.secondary)
-                .lineLimit(1)
-        }
-    }
-
-    private var span: String {
-        guard let first = rest.first else { return "" }
-        let end = rest.map(\.end).max() ?? first.end
-        return end > first.start ? ClockText.range(first.start, end) : ClockText.time(first.start)
+        Text(WidgetSnapshot.hiddenLine(count, until: ClockText.time(until)))
+            .font(.system(size: 11.5, weight: .semibold))
+            .monospacedDigit()
+            .foregroundStyle(Ink.secondary)
+            .lineLimit(1)
+            .minimumScaleFactor(0.85)
     }
 }
 
-/// 2 · Medium: the date mark and the day's count on the left with "+", the
-/// next three on the right, each by its kind (build 6B).
+/// 2 · Medium (build 6Ж, mockup S6fWidgetMedium, variant A, approved
+/// 2026-11-28 16:41): today on the left, as in Small, and tomorrow on the
+/// right by the same rule, "+" next to its head. Until 6Ж: the day's count
+/// on the left and the next three rows on the right (6B).
 private struct MediumView: View {
     let snapshot: WidgetSnapshot
     let now: Date
 
     var body: some View {
-        let rows = Array(snapshot.upcoming(at: now).prefix(3))
         HStack(alignment: .top, spacing: 14) {
-            VStack(alignment: .leading, spacing: 0) {
-                DateMark(date: now, size: 30)
-                Group {
-                    if snapshot.isStale(at: now) {
-                        StaleLine()
-                    } else if let summary = WidgetText.shortOrNil(snapshot.summary(on: now, now: now)) {
-                        Text(summary)
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(Ink.secondary)
-                    }
-                }
-                .padding(.top, 6)
-                Spacer(minLength: 0)
-                PlusButton()
-            }
-            .frame(width: 104, alignment: .leading)
+            TodayColumn(snapshot: snapshot, now: now, inMedium: true)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            TomorrowColumn(snapshot: snapshot, now: now)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        }
+        .foregroundStyle(Ink.primary)
+        .widgetURL(WidgetLink.url(.myDay))
+    }
+}
 
-            VStack(alignment: .leading, spacing: 8) {
-                if rows.isEmpty, let quiet = snapshot.quiet(at: now) {
-                    Spacer(minLength: 0)
-                    QuietBlock(quiet: quiet)
-                    Spacer(minLength: 0)
-                    if let tomorrow = quiet.tomorrow {
-                        Text(WidgetText.tomorrow(tomorrow))
-                            .font(.system(size: 12))
+/// "Tomorrow · Sun" with "+", level with the date mark, then tomorrow's rows;
+/// a free tomorrow says so.
+private struct TomorrowColumn: View {
+    let snapshot: WidgetSnapshot
+    let now: Date
+
+    var body: some View {
+        let calendar = Calendar.current
+        let day = calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: now)) ?? now
+        let rows = snapshot.tomorrowRows(at: now)
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .bottom, spacing: 6) {
+                Text("Tomorrow · \(day.formatted(.dateTime.weekday(.abbreviated)))")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(Ink.secondary)
+                    .lineLimit(1)
+                    .padding(.bottom, 2)
+                Spacer(minLength: 0)
+                PlusButton(size: 28)
+            }
+            .frame(height: 32)
+            Group {
+                if rows.shown.isEmpty {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Nothing planned")
+                            .font(.system(size: 13, weight: .semibold))
+                            .lineLimit(1)
+                        Text("A free \(day.formatted(.dateTime.weekday(.wide)))")
+                            .font(.system(size: 11.5))
                             .foregroundStyle(Ink.secondary)
                             .lineLimit(1)
                     }
                 } else {
-                    ForEach(Array(rows.enumerated()), id: \.offset) { _, item in
-                        Link(destination: WidgetText.link(item)) {
-                            WidgetRow(item: item, detail: WidgetText.detail(item, now: now))
-                        }
-                    }
+                    ShortList(rows: rows, links: true)
                 }
-                Spacer(minLength: 0)
             }
-            .padding(.top, 2)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .padding(.top, 8)
+            Spacer(minLength: 0)
         }
-        .frame(maxHeight: .infinity)
-        .foregroundStyle(Ink.primary)
-        .widgetURL(WidgetLink.url(.myDay))
     }
 }
 
@@ -568,15 +611,17 @@ private struct LargeView: View {
 /// and what it means. On the Lock Screen iOS draws it in one colour.
 private struct QuietBlock: View {
     let quiet: WidgetSnapshot.Quiet
+    /// Half of Medium (6Ж): the row sizes, so it fits next to tomorrow.
+    var compact = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 3) {
+        VStack(alignment: .leading, spacing: compact ? 2 : 3) {
             Text(WidgetText.quietHead(quiet))
-                .font(.system(size: 17, weight: .semibold))
-                .lineLimit(1)
+                .font(.system(size: compact ? 13 : 17, weight: .semibold))
+                .lineLimit(compact ? 2 : 1)
                 .minimumScaleFactor(0.85)
             Text(WidgetText.quietDetail(quiet))
-                .font(.system(size: 13))
+                .font(.system(size: compact ? 11.5 : 13))
                 .foregroundStyle(Ink.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
@@ -722,12 +767,15 @@ private struct StaleLine: View {
 
 /// "+" opens the New plan editor in the app.
 private struct PlusButton: View {
+    /// 36 in Large; 28 next to "Tomorrow" in Medium (6Ж).
+    var size: CGFloat = 36
+
     var body: some View {
         Link(destination: WidgetLink.url(.newPlan)) {
             Image(systemName: "plus")
-                .font(.system(size: 17, weight: .semibold))
+                .font(.system(size: size * 17 / 36, weight: .semibold))
                 .foregroundStyle(HoldsPalette.adaptive(dark: HoldsPalette.rgb(230, 244, 240), light: HoldsPalette.rgb(27, 77, 69)))
-                .frame(width: 36, height: 36)
+                .frame(width: size, height: size)
                 .background(
                     Circle().fill(LinearGradient(
                         colors: [HoldsPalette.rgb(125, 189, 175, 0.42), HoldsPalette.rgb(96, 152, 141, 0.26)],
