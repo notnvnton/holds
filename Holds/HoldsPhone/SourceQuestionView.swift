@@ -69,8 +69,8 @@ struct SourceQuestionView: View {
             OnboardingPage(
                 button: "Use this one",
                 enabled: choice != nil,
-                back: question.mode == .sameName ? { model.answer(question, calendarID: nil) } : nil,
-                backTitle: "None of these",
+                secondaryTitle: "None of these",
+                secondary: question.mode == .sameName ? { model.answer(question, calendarID: nil) } : nil,
                 action: { model.answer(question, calendarID: choice) }
             ) {
                 StepHeader(step: "One quick question", title: question.heading(),

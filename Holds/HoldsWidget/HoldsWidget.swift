@@ -427,9 +427,15 @@ private struct WidgetRow: View {
     /// A plan or meeting as tall as a reminder, its name at the same height
     /// (6Ж.1, Anton 16:48: tomorrow's rows sat higher than today's). A
     /// reminder's name sits 3 pt into its box; without this a plan's name
-    /// starts at the top. Small and Medium only: Large has one column and
-    /// needs the room for six rows.
+    /// starts at the top. Small, Medium and, since 6L, Large.
+    /// Build 6L: one fixed height for both kinds. A reminder's row could be
+    /// squeezed in a tight widget (its time shrinks to 0.85), a plan's could
+    /// not, so the columns of Medium drifted apart row by row. With the same
+    /// head, gap and row height, today's and tomorrow's rows stand in pairs.
     var even = false
+
+    /// 13 pt name + 1 + 11.5 pt time ≈ 30.2 pt, with 3 pt above and below.
+    static let evenHeight: CGFloat = 36
 
     var body: some View {
         if item.status == .reminder {
@@ -441,14 +447,21 @@ private struct WidgetRow: View {
             }
             .padding(.horizontal, 6)
             .padding(.vertical, 3)
+            .frame(height: even ? Self.evenHeight : nil)
             .background(RoundedRectangle(cornerRadius: 8).fill(Ink.reminderFill))
             .padding(.horizontal, -6)
+        } else if even {
+            HStack(spacing: 7) {
+                StatusBar(status: item.status, width: 3)
+                text
+            }
+            .padding(.vertical, 3)
+            .frame(height: Self.evenHeight)
         } else {
             HStack(spacing: 7) {
                 StatusBar(status: item.status, width: 3)
                 text
             }
-            .padding(.vertical, even ? 3 : 0)
             .fixedSize(horizontal: false, vertical: true)
         }
     }
@@ -533,15 +546,7 @@ private struct TomorrowColumn: View {
             .frame(height: 32)
             Group {
                 if rows.shown.isEmpty {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Nothing planned")
-                            .font(.system(size: 13, weight: .semibold))
-                            .lineLimit(1)
-                        Text("A free \(day.formatted(.dateTime.weekday(.wide)))")
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(Ink.secondary)
-                            .lineLimit(1)
-                    }
+                    FreeDay(day: day)
                 } else {
                     ShortList(rows: rows, links: true)
                 }
@@ -552,71 +557,88 @@ private struct TomorrowColumn: View {
     }
 }
 
-/// 3 · Large: the date mark with "+", the day's rows by kind, finished ones
-/// dimmed, and the count at the foot (build 6B).
+/// 3 · Large (build 6L, mockup S6lOnbWidget, variant A, Anton 2026-11-29
+/// 12:05): the date mark with "+", today on top, a hairline, then
+/// "Tomorrow · Mon" from the middle. Three lines in each half: three rows, or
+/// two rows and "+N more, until …"; rows as in Small and Medium, the same
+/// height and gap. Until 6L: up to six of today's rows, finished ones
+/// dimmed, and the day's count at the foot (6B).
 private struct LargeView: View {
     let snapshot: WidgetSnapshot
     let now: Date
 
-    /// Six rows fit; four when the quiet line takes the foot. With more,
-    /// finished rows go first, so what is on now and still to come stays.
-    private static func rows(_ all: [WidgetSnapshot.Item], now: Date, limit: Int) -> [WidgetSnapshot.Item] {
-        var rows = all
-        while rows.count > limit, let past = rows.firstIndex(where: { $0.isPast(at: now) }) {
-            rows.remove(at: past)
-        }
-        return Array(rows.prefix(limit))
-    }
+    /// Room for three rows, so tomorrow starts at the same place every time.
+    private static let half: CGFloat = 3 * WidgetRow.evenHeight + 2 * 6
 
     var body: some View {
-        let quiet = snapshot.quiet(at: now)
-        let rows = Self.rows(snapshot.items(on: now).filter { !$0.isAllDay }, now: now, limit: quiet == nil ? 6 : 4)
+        let stale = snapshot.isStale(at: now)
+        let today = snapshot.largeTodayRows(at: now)
+        let on = today.shown.isEmpty ? snapshot.goingOn(at: now) : nil
+        let calendar = Calendar.current
+        let day = calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: now)) ?? now
+        // The stale line takes tomorrow's third line.
+        let tomorrow = stale
+            ? WidgetSnapshot.fit(snapshot.tomorrowRows(at: now, limit: .max).shown, lines: 2)
+            : snapshot.largeTomorrowRows(at: now)
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .top) {
                 DateMark(date: now, size: 34)
                 Spacer(minLength: 0)
                 PlusButton()
             }
-            VStack(alignment: .leading, spacing: 8) {
-                ForEach(Array(rows.enumerated()), id: \.offset) { _, item in
-                    Link(destination: WidgetText.link(item)) {
-                        WidgetRow(item: item, detail: WidgetText.detail(item, now: now), titleSize: 14, detailSize: 12)
-                            .opacity(item.isPast(at: now) ? 0.45 : 1)
-                    }
-                }
-            }
-            .padding(.top, 12)
-            if let quiet {
-                VStack(alignment: .leading, spacing: 3) {
-                    if !rows.isEmpty {
-                        Rectangle().fill(Ink.hairline).frame(height: 0.5)
-                            .padding(.bottom, 9)
-                    }
+            VStack(alignment: .leading, spacing: 6) {
+                if !today.shown.isEmpty {
+                    ShortList(rows: today, links: true)
+                } else if let on {
+                    OpenRow(item: on, detail: "Now · until \(ClockText.time(on.end))", link: true)
+                    NothingElseLine()
+                } else if let quiet = snapshot.quiet(at: now) {
                     QuietBlock(quiet: quiet)
-                    if let tomorrow = quiet.tomorrow {
-                        Text(WidgetText.tomorrow(tomorrow))
-                            .font(.system(size: 12))
-                            .foregroundStyle(Ink.secondary)
-                            .lineLimit(1)
-                    }
                 }
-                .padding(.top, 12)
             }
+            .frame(maxWidth: .infinity, minHeight: Self.half, maxHeight: Self.half, alignment: .topLeading)
+            .padding(.top, 10)
+            Rectangle().fill(Ink.hairline).frame(height: 0.5)
+                .padding(.top, 8)
+            Text("Tomorrow · \(day.formatted(.dateTime.weekday(.abbreviated)))")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(Ink.secondary)
+                .lineLimit(1)
+                .padding(.top, 7)
+            Group {
+                if tomorrow.shown.isEmpty {
+                    FreeDay(day: day)
+                } else {
+                    ShortList(rows: tomorrow, links: true)
+                }
+            }
+            .padding(.top, 4)
             Spacer(minLength: 0)
-            if snapshot.isStale(at: now) {
+            if stale {
                 StaleLine()
-            } else if !rows.isEmpty {
-                Text(WidgetText.long(snapshot.summary(on: now, now: now),
-                                     reminders: snapshot.items(on: now).filter { $0.status == .reminder }.count))
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(Ink.secondary)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .foregroundStyle(Ink.primary)
         .widgetURL(WidgetLink.url(.myDay))
+    }
+}
+
+/// "Nothing planned · A free Monday" when tomorrow is empty (6Ж; shared
+/// with Large in 6L).
+private struct FreeDay: View {
+    let day: Date
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text("Nothing planned")
+                .font(.system(size: 13, weight: .semibold))
+                .lineLimit(1)
+            Text("A free \(day.formatted(.dateTime.weekday(.wide)))")
+                .font(.system(size: 11.5))
+                .foregroundStyle(Ink.secondary)
+                .lineLimit(1)
+        }
     }
 }
 

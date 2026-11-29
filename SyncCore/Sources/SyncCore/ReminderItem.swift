@@ -19,6 +19,12 @@ public struct ReminderItem: Identifiable, Hashable, Sendable {
         self.listTitle = listTitle
     }
 
+    /// The same reminder at another time (build 6L: shown there while a
+    /// move counts down, before it is written).
+    public func moved(to newDue: Date) -> ReminderItem {
+        ReminderItem(id: id, title: title, due: newDue, listTitle: listTitle)
+    }
+
     /// The reminders due inside one day, in time order.
     public static func on(_ day: Date, in all: [ReminderItem], calendar: Calendar = .current) -> [ReminderItem] {
         let start = calendar.startOfDay(for: day)

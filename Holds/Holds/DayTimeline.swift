@@ -129,11 +129,29 @@ struct DayTimeline: View {
                                 let placed = MacReminderLook.layout(reminders(on: day), dayStart: day, dayIndex: index,
                                                                     dayWidth: width, metrics: metrics)
                                 ForEach(placed.rows, id: \.reminder.id) { row in
+                                    let dragged = draggedMinutes(row.reminder) != 0
                                     MacReminderRow(reminder: row.reminder,
                                                    compact: MacReminderLook.isCompact(dayWidth: row.rect.width),
                                                    done: model.tickedReminders.contains(row.reminder.id))
                                         .frame(width: row.rect.width, height: row.rect.height)
+                                        .opacity(dragged ? 0.35 : 1)
                                         .offset(x: row.rect.minX, y: row.rect.minY)
+                                    // Build 6L: the reminder at its new time while dragged.
+                                    if dragged {
+                                        let minutes = draggedMinutes(row.reminder)
+                                        let rect = row.rect.offsetBy(dx: 0, dy: CGFloat(minutes) / 60 * hourHeight)
+                                        MacReminderRow(reminder: row.reminder.moved(
+                                                           to: row.reminder.due.addingTimeInterval(Double(minutes) * 60)),
+                                                       compact: MacReminderLook.isCompact(dayWidth: rect.width),
+                                                       done: false)
+                                            .frame(width: rect.width, height: rect.height)
+                                            .overlay {
+                                                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                                    .strokeBorder(Color.accentColor.opacity(0.8),
+                                                                  style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+                                            }
+                                            .offset(x: rect.minX, y: rect.minY)
+                                    }
                                 }
                                 ForEach(placed.more) { more in
                                     MacReminderMoreChip(text: more.text)
@@ -347,6 +365,12 @@ struct DayTimeline: View {
         }
     }
 
+    /// How far a reminder is being dragged right now, in minutes (6L).
+    private func draggedMinutes(_ reminder: ReminderItem) -> Int {
+        guard let drag, drag.key == MacReminderLook.dragPrefix + reminder.id else { return 0 }
+        return drag.minutes
+    }
+
     private func moved(_ info: MoveInfo, byMinutes minutes: Int) -> Interval {
         let start = info.occurrenceStart.addingTimeInterval(Double(minutes) * 60)
         return Interval(start: start, end: start.addingTimeInterval(info.occurrenceEnd.timeIntervalSince(info.occurrenceStart)))
@@ -378,6 +402,18 @@ struct DayTimeline: View {
                         withAnimation(.easeOut(duration: 0.15)) { selectedKey = nil }
                     }
                 }
+                // Build 6L: a reminder is dragged the same way, inside its day.
+                if pointer.press?.consumed != true, case .reminder(let region, _)? = pointer.press?.target {
+                    if pointer.press?.dragging != true {
+                        guard hypot(value.translation.width, value.translation.height) >= 4 else { return }
+                        pointer.press?.dragging = true
+                        model.closeDetails(in: surface)
+                    }
+                    let state = DragState(key: MacReminderLook.dragPrefix + region.reminder.id,
+                                          minutes: reminderMinutes(value.translation.height, region))
+                    if state != drag { drag = state }
+                    return
+                }
                 guard pointer.press?.consumed != true, case .event(let region)? = pointer.press?.target,
                       let info = region.item.move, let key = key(for: region.item) else { return }
                 if pointer.press?.dragging != true {
@@ -407,6 +443,14 @@ struct DayTimeline: View {
                         openDetails(region)
                     }
                 case .reminder(let region, let onCircle):
+                    if press.dragging {
+                        drag = nil
+                        let minutes = reminderMinutes(value.translation.height, region)
+                        guard minutes != 0 else { return }
+                        model.requestReminderMove(region.reminder,
+                                                  to: region.reminder.due.addingTimeInterval(Double(minutes) * 60))
+                        return
+                    }
                     // The circle ticks it, as on iPhone; the rest of the row
                     // opens its card (build 6D.2).
                     if onCircle {
@@ -469,6 +513,14 @@ struct DayTimeline: View {
         if let region = more.last(where: { $0.more.rect.contains(location) }) { return .more(region) }
         if let region = regions.last(where: { $0.rect.contains(location) }) { return .event(region) }
         return .slot(slot(at: location))
+    }
+
+    /// A reminder's drag in steps of 15 minutes, inside its day, at the
+    /// latest 23:45 (6L).
+    private func reminderMinutes(_ distance: CGFloat, _ region: ReminderRegion) -> Int {
+        let due = region.reminder.due
+        return metrics.clamp(minutes: metrics.snappedMinutes(forDistance: distance),
+                             start: due, end: due.addingTimeInterval(15 * 60), dayStart: region.day)
     }
 
     /// Steps of 15 minutes, kept inside the day on screen.

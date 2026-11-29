@@ -225,6 +225,30 @@ public struct WidgetSnapshot: Codable, Equatable, Sendable {
         return SmallRows(shown: shown, hidden: Array(rows.dropFirst(shown.count)))
     }
 
+    /// Large (build 6L, mockup S6lOnbWidget, variant A, Anton 2026-11-29
+    /// 12:05): today on top and tomorrow from the middle, three lines in each
+    /// half. Three rows or fewer are all shown; with more, two rows and the
+    /// "+N more, until …" line take the three lines.
+    public static let largeLineLimit = 3
+
+    /// Rows that fit `lines` lines, the hidden line counted as one.
+    public static func fit(_ rows: [Item], lines: Int) -> SmallRows {
+        let keep = rows.count <= lines ? rows.count : max(1, lines - 1)
+        return SmallRows(shown: Array(rows.prefix(keep)), hidden: Array(rows.dropFirst(keep)))
+    }
+
+    /// Large's top half: what still starts today, as in Small.
+    public func largeTodayRows(at now: Date, calendar: Calendar = .current) -> SmallRows {
+        let coming = upcoming(at: now, calendar: calendar).filter { $0.start > now }
+        return Self.fit(coming, lines: Self.largeLineLimit)
+    }
+
+    /// Large's bottom half: tomorrow, as in Medium's right column.
+    public func largeTomorrowRows(at now: Date, calendar: Calendar = .current) -> SmallRows {
+        let all = tomorrowRows(at: now, limit: .max, calendar: calendar).shown
+        return Self.fit(all, lines: Self.largeLineLimit)
+    }
+
     /// "+2 more, until 22:00" (build 6E); `until` is the time as the widget
     /// writes it. Replaces "2 more things planned" from 6B.
     public static func hiddenLine(_ count: Int, until: String) -> String {

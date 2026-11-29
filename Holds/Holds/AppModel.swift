@@ -24,6 +24,9 @@ struct PendingMove: Equatable {
     let newStart: Date?
     let futureEvents: Bool
     let deadline: Date
+    /// Set when a reminder is moving (build 6L); `info` then only carries
+    /// its old time, for the pill's wording.
+    var reminder: ReminderItem? = nil
 }
 
 /// A new name and time for an existing plan.
@@ -505,8 +508,19 @@ final class AppModel {
     }
 
     /// The reminders due on one day, in time order.
+    /// One still counting down to its move already stands at its new time (6L).
     func reminders(on day: Date) -> [ReminderItem] {
-        showReminders ? reminderDays[Calendar.current.startOfDay(for: day)] ?? [] : []
+        guard showReminders else { return [] }
+        let calendar = Calendar.current
+        let start = calendar.startOfDay(for: day)
+        var list = reminderDays[start] ?? []
+        guard let move = pendingMove, let moving = move.reminder, let newDue = move.newStart else { return list }
+        list.removeAll { $0.id == moving.id }
+        if calendar.isDate(newDue, inSameDayAs: start) {
+            list.append(moving.moved(to: newDue))
+            list.sort { ($0.due, $0.title) < ($1.due, $1.title) }
+        }
+        return list
     }
 
     /// The switch in Settings. Turning it on asks for access the first time;
@@ -862,8 +876,19 @@ final class AppModel {
     /// The plan being moved or deleted, during the question and the countdown.
     var movePreview: (info: MoveInfo, newStart: Date?)? {
         if let question = seriesQuestion { return (question.info, question.edit?.start ?? question.newStart) }
-        if let move = pendingMove { return (move.info, move.newStart) }
+        if let move = pendingMove, move.reminder == nil { return (move.info, move.newStart) }
         return nil
+    }
+
+    /// A reminder dragged to a new time (build 6L, as on iPhone): it stands
+    /// there at once and is written after the 10-second undo ring.
+    func requestReminderMove(_ reminder: ReminderItem, to newDue: Date) {
+        guard abs(newDue.timeIntervalSince(reminder.due)) >= 60 else { return }
+        closeDetails()
+        moveMessage = nil
+        let info = MoveInfo(eventID: reminder.id, calendarID: "", occurrenceStart: reminder.due,
+                            occurrenceEnd: reminder.due, isRecurring: false)
+        startCountdown(title: reminder.title, info: info, newStart: newDue, futureEvents: false, reminder: reminder)
     }
 
     func requestMove(_ item: DayItem, to newStart: Date) {
@@ -908,6 +933,20 @@ final class AppModel {
     func commitPendingMove() {
         guard let move = pendingMove else { return }
         pendingMove = nil
+        if let reminder = move.reminder, let newDue = move.newStart {
+            do {
+                try bridge.moveReminder(id: reminder.id, to: newDue)
+                let calendar = Calendar.current
+                reminderDays[calendar.startOfDay(for: reminder.due)]?.removeAll { $0.id == reminder.id }
+                reminderDays[calendar.startOfDay(for: newDue), default: []].append(reminder.moved(to: newDue))
+                reminderDays[calendar.startOfDay(for: newDue)]?.sort { ($0.due, $0.title) < ($1.due, $1.title) }
+                moveMessage = nil
+            } catch {
+                moveMessage = "Couldn't move “\(move.title)”: it changed a moment ago."
+            }
+            reloadReminders()
+            return
+        }
         do {
             if let newStart = move.newStart {
                 try bridge.moveEvent(move.info, to: newStart, futureEvents: move.futureEvents)
@@ -1027,12 +1066,13 @@ final class AppModel {
         reloadDay()
     }
 
-    private func startCountdown(title: String, info: MoveInfo, newStart: Date?, futureEvents: Bool) {
+    private func startCountdown(title: String, info: MoveInfo, newStart: Date?, futureEvents: Bool,
+                                reminder: ReminderItem? = nil) {
         // One move at a time: an earlier one still counting down is written now.
         commitPendingMove()
         let move = PendingMove(
             title: title, info: info, newStart: newStart, futureEvents: futureEvents,
-            deadline: Date().addingTimeInterval(Self.undoSeconds))
+            deadline: Date().addingTimeInterval(Self.undoSeconds), reminder: reminder)
         pendingMove = move
         Task { [weak self] in
             try? await Task.sleep(nanoseconds: UInt64(Self.undoSeconds * 1_000_000_000))

@@ -19,6 +19,9 @@ import SyncCore
 // on one centre with the circle.
 
 enum MacReminderLook {
+    /// The grid's drag names a reminder by this before its id (6L).
+    static let dragPrefix = "rem|"
+
     /// Height of the row in the grid: half an hour at 36 points an hour.
     static let rowHeight: CGFloat = 18
     /// From the row's left edge: the circle and the room around it that

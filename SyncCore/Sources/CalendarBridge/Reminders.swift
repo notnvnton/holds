@@ -45,6 +45,54 @@ extension CalendarBridge {
         }
     }
 
+    /// A reminder dragged to a new time (build 6L). The due date moves, and
+    /// by the same amount the start date (on iOS EventKit wants one whenever
+    /// a due date is set; Apple, EKReminder.dueDateComponents) and alerts at
+    /// a fixed time, so the alert still comes at the reminder's time. Alerts
+    /// set relative to the due date follow it on their own. A floating
+    /// reminder (no time zone) stays floating. A repeating one moves as in
+    /// Reminders: the next one and the rest after it.
+    public func moveReminder(id: String, to newDue: Date) throws {
+        guard let reminder = store.calendarItem(withIdentifier: id) as? EKReminder,
+              let due = reminder.dueDateComponents,
+              let oldDue = Self.date(of: due)
+        else { throw MoveError.notFound }
+        let shift = newDue.timeIntervalSince(oldDue)
+        reminder.dueDateComponents = Self.components(newDue, zone: due.timeZone)
+        if let start = reminder.startDateComponents, let oldStart = Self.date(of: start) {
+            reminder.startDateComponents = Self.components(oldStart.addingTimeInterval(shift), zone: start.timeZone)
+        } else {
+            reminder.startDateComponents = Self.components(newDue, zone: due.timeZone)
+        }
+        for alarm in reminder.alarms ?? [] {
+            if let fixed = alarm.absoluteDate {
+                alarm.absoluteDate = fixed.addingTimeInterval(shift)
+            }
+        }
+        try store.save(reminder, commit: true)
+    }
+
+    /// The moment of a reminder's date, in its own zone or this device's.
+    private static func date(of parts: DateComponents) -> Date? {
+        var parts = parts
+        if parts.calendar == nil { parts.calendar = Calendar(identifier: .gregorian) }
+        if parts.calendar?.timeZone != parts.timeZone, let zone = parts.timeZone {
+            parts.calendar?.timeZone = zone
+        }
+        return parts.date
+    }
+
+    /// Year to minute, in the Gregorian calendar EventKit requires for
+    /// reminders (Apple: any other calendar raises an exception).
+    private static func components(_ date: Date, zone: TimeZone?) -> DateComponents {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = zone ?? .current
+        var parts = calendar.dateComponents([.year, .month, .day, .hour, .minute], from: date)
+        parts.calendar = calendar
+        parts.timeZone = zone
+        return parts
+    }
+
     /// "Mark as done": the reminder is completed in Reminders itself.
     public func completeReminder(id: String) throws {
         guard let reminder = store.calendarItem(withIdentifier: id) as? EKReminder else {

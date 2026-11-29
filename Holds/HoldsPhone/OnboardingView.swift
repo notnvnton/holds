@@ -3,14 +3,20 @@ import HoldsUI
 import SwiftUI
 import SyncCore
 
-/// First launch, five steps, as in the v2 mockups.
+/// First launch, as in the v2 mockups. Build 6L (mockup S6lOnbWidget, Anton
+/// 2026-11-29 12:05): a Reminders step before Preview, Back at the top left
+/// of steps 1 to 4 and a swipe from the left edge, as in iOS.
 struct OnboardingView: View {
     @Bindable var model: PhoneModel
 
-    private let stepTransition = AnyTransition.asymmetric(
-        insertion: .opacity.combined(with: .offset(x: 28)),
-        removal: .opacity.combined(with: .offset(x: -28))
-    )
+    /// Forward: in from the right, out to the left. Back: the other way.
+    private var stepTransition: AnyTransition {
+        let side: CGFloat = model.stepBack ? -28 : 28
+        return .asymmetric(
+            insertion: .opacity.combined(with: .offset(x: side)),
+            removal: .opacity.combined(with: .offset(x: -side))
+        )
+    }
 
     var body: some View {
         ZStack {
@@ -24,12 +30,24 @@ struct OnboardingView: View {
                 }
             case .work: WorkCalendarStep(model: model).transition(stepTransition)
             case .personal: PersonalCalendarsStep(model: model).transition(stepTransition)
+            case .reminders: RemindersStep(model: model).transition(stepTransition)
             case .preview: PreviewStep(model: model).transition(stepTransition)
             case .done: DoneStep(model: model).transition(stepTransition)
             }
         }
         .animation(.smooth(duration: 0.4), value: model.step)
         .animation(.smooth(duration: 0.4), value: model.setupOffer == nil)
+        // The swipe back: from the left edge to the right, mostly sideways.
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 20, coordinateSpace: .global)
+                .onEnded { drag in
+                    guard drag.startLocation.x < 32,
+                          drag.translation.width > 72,
+                          abs(drag.translation.height) < drag.translation.width
+                    else { return }
+                    model.goBack()
+                }
+        )
     }
 }
 
@@ -39,9 +57,13 @@ struct OnboardingPage<Content: View>: View {
     var enabled = true
     var busy = false
     var note: String? = nil
+    /// Back at the top left (6L; until then a link under the button).
     var back: (() -> Void)? = nil
-    /// "Back" in onboarding, "None of these" in the source question (6V).
-    var backTitle = "Back"
+    /// The link under the button: "Not now" on the Reminders step, "Start
+    /// fresh" or "Not now" on the setup offer, "None of these" in the
+    /// source question (6V).
+    var secondaryTitle = ""
+    var secondary: (() -> Void)? = nil
     let action: () -> Void
     @ViewBuilder var content: () -> Content
 
@@ -60,6 +82,26 @@ struct OnboardingPage<Content: View>: View {
             .scrollIndicators(.hidden)
         }
         .overlay(alignment: .top) { TopFade() }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if let back {
+                HStack {
+                    Button(action: back) {
+                        HStack(spacing: 5) {
+                            Image(systemName: "chevron.left")
+                                .font(.system(size: 17, weight: .semibold))
+                            Text("Back")
+                                .font(.system(size: 17))
+                        }
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(Tone.link)
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, Space.screen - 6)
+            }
+        }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: 16) {
                 if let note {
@@ -78,8 +120,8 @@ struct OnboardingPage<Content: View>: View {
                 }
                 .buttonStyle(SagePrimaryButtonStyle())
                 .disabled(!enabled || busy)
-                if let back {
-                    Button(backTitle, action: back)
+                if let secondary {
+                    Button(secondaryTitle, action: secondary)
                         .font(.system(size: 16))
                         .foregroundStyle(Tone.link)
                         .frame(height: 44)
@@ -135,8 +177,8 @@ struct SetupOfferStep: View {
         OnboardingPage(
             button: SetupText.useButton(from: setup.device),
             busy: busy,
-            back: { model.isOnboarded ? model.postponeSetupOffer() : model.startFresh() },
-            backTitle: model.isOnboarded ? SetupText.laterButton : SetupText.freshButton,
+            secondaryTitle: model.isOnboarded ? SetupText.laterButton : SetupText.freshButton,
+            secondary: { model.isOnboarded ? model.postponeSetupOffer() : model.startFresh() },
             action: {
                 busy = true
                 Task {
@@ -186,7 +228,7 @@ private struct PromiseStep: View {
             action: {
                 Task {
                     await model.requestAccess()
-                    if model.access == .full { model.step = .work }
+                    if model.access == .full { model.go(to: .work) }
                 }
             }
         ) {
@@ -242,11 +284,11 @@ private struct WorkCalendarStep: View {
     let model: PhoneModel
 
     var body: some View {
-        OnboardingPage(button: "Continue", enabled: model.targetCalendar != nil, action: {
-            model.step = .personal
+        OnboardingPage(button: "Continue", enabled: model.targetCalendar != nil, back: { model.goBack() }, action: {
+            model.go(to: .personal)
         }) {
             StepHeader(
-                step: "Step 1 of 3",
+                step: "Step 1 of 4",
                 title: "Where do colleagues check if you're free?",
                 text: "Pick the main calendar of your work account. It's the only one colleagues can see. Holds adds its blocks there and never touches anything else."
             )
@@ -285,12 +327,12 @@ private struct PersonalCalendarsStep: View {
     let model: PhoneModel
 
     var body: some View {
-        OnboardingPage(button: "Continue", enabled: !model.activeSourceIDs.isEmpty, action: {
+        OnboardingPage(button: "Continue", enabled: !model.activeSourceIDs.isEmpty, back: { model.goBack() }, action: {
             model.preparePreview()
-            model.step = .preview
+            model.go(to: .reminders)
         }) {
             StepHeader(
-                step: "Step 2 of 3",
+                step: "Step 2 of 4",
                 title: "Which calendars hold your personal plans?",
                 text: "Every event in these blocks the same time in \(model.targetCalendar?.title ?? "your work calendar")."
             )
@@ -331,6 +373,137 @@ struct SkipRules: View {
     }
 }
 
+// MARK: 3½. Reminders (build 6L)
+
+/// "Show your reminders in Holds?" (wording Anton, 2026-11-29 10:42; mockup
+/// S6lOnbWidget, "ок" 12:05). The Settings switch was easy to miss. "Turn on"
+/// asks iOS for access; with it, a tick and Continue; refused, a line that
+/// it can be turned on later in Settings. "Not now" goes on to Preview.
+private struct RemindersStep: View {
+    let model: PhoneModel
+    @State private var busy = false
+
+    private var refused: Bool {
+        guard !model.showReminders else { return false }
+        let access = CalendarBridge.remindersAccess
+        return access == .denied || access == .restricted || access == .writeOnly
+    }
+
+    private var decided: Bool { model.showReminders || refused }
+
+    var body: some View {
+        OnboardingPage(
+            button: decided ? "Continue" : "Turn on",
+            busy: busy,
+            note: "Only you see reminders. Holds never blocks time for them.",
+            back: { model.goBack() },
+            secondaryTitle: "Not now",
+            secondary: decided ? nil : { model.go(to: .preview) },
+            action: {
+                if decided {
+                    model.go(to: .preview)
+                    return
+                }
+                busy = true
+                Task {
+                    await model.setShowReminders(true)
+                    busy = false
+                }
+            }
+        ) {
+            StepHeader(
+                step: "Step 3 of 4",
+                title: "Show your reminders in Holds?",
+                text: "Reminders with a time sit in your day next to your plans. Tick them off right here or drag one to a new time."
+            )
+            ReminderPreviewCard()
+            if model.showReminders {
+                HStack(spacing: 8) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundStyle(Tone.sage)
+                    Text("Reminders are on")
+                        .foregroundStyle(Tone.link)
+                }
+                .font(.system(size: 15, weight: .medium))
+                .transition(.opacity)
+            } else if refused {
+                Text("Holds can’t see your reminders. You can turn this on later in Settings.")
+                    .font(.system(size: 15))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .animation(.smooth(duration: 0.3), value: model.showReminders)
+    }
+}
+
+/// A small piece of My day: a plan at 15:00 and a reminder being dragged
+/// from 17:30 to 16:30, as on the mockup.
+private struct ReminderPreviewCard: View {
+    private let hour: CGFloat = 44
+
+    var body: some View {
+        GroupCard(note: "Your reminders in My day, next to your plans.") {
+            ZStack(alignment: .topLeading) {
+                ForEach(0..<4, id: \.self) { index in
+                    HStack(alignment: .top, spacing: 8) {
+                        Text("\(15 + index):00")
+                            .font(.system(size: 11))
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                            .frame(width: 38, alignment: .leading)
+                            .offset(y: -6)
+                        Rectangle().fill(Ink.hairline).frame(height: 0.5)
+                    }
+                    .offset(y: CGFloat(index) * hour)
+                }
+                PairCard(title: "Dentist", detail: "15:00 to 16:00", locked: true, compact: true)
+                    .frame(height: 40)
+                    .padding(.leading, 46)
+                    .offset(y: 2)
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .strokeBorder(Ink.tertiary, style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
+                    .frame(width: 190, height: 22)
+                    .padding(.leading, 46)
+                    .offset(y: 1.5 * hour)
+                Image(systemName: "arrow.up")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(Tone.sage)
+                    .padding(.leading, 246)
+                    .offset(y: 1.5 * hour + 20)
+                reminderChip
+                    .padding(.leading, 46)
+                    .offset(y: 2.5 * hour)
+            }
+            .frame(maxWidth: .infinity, minHeight: 150, maxHeight: 150, alignment: .topLeading)
+            .padding(.horizontal, Space.card)
+            .padding(.top, 18)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("A reminder at 17:30 next to a plan at 15:00, dragged to a new time.")
+        }
+    }
+
+    private var reminderChip: some View {
+        HStack(spacing: 7) {
+            Circle()
+                .strokeBorder(Ink.secondary, lineWidth: 1.6)
+                .frame(width: 12, height: 12)
+            Text("Call the bank")
+                .font(.system(size: 13, weight: .medium))
+                .lineLimit(1)
+            Spacer(minLength: 6)
+            Text("17:30")
+                .font(.system(size: 11.5))
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+        }
+        .padding(.horizontal, 8)
+        .frame(width: 190, height: 24)
+        .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Ink.glass(0.10)))
+        .shadow(color: .black.opacity(0.18), radius: 7, y: 6)
+    }
+}
+
 // MARK: 4. Preview
 
 private struct PreviewStep: View {
@@ -348,11 +521,11 @@ private struct PreviewStep: View {
             button: buttonTitle,
             busy: model.isAdding,
             note: "Undo any time: Settings, Remove all blocks.",
-            back: { model.step = .personal },
+            back: { model.goBack() },
             action: { Task { await model.addBlocks() } }
         ) {
             StepHeader(
-                step: "Step 3 of 3",
+                step: "Step 4 of 4",
                 title: "Here's what colleagues will see",
                 text: "A placeholder for the time, with no details from your calendar. Nothing has been added yet."
             )

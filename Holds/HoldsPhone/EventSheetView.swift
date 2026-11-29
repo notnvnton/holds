@@ -96,9 +96,8 @@ private struct DetailsScreen: View {
         .navigationTitle("Details")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .confirmationAction) {
-                Button("Done") { model.closeSheet() }
-                    .tint(Tone.link)
+            ToolbarItem(placement: .topBarTrailing) {
+                SheetCloseButton { model.closeSheet() }
             }
         }
     }
@@ -576,7 +575,9 @@ private struct WheelDatePicker: UIViewRepresentable {
         picker.datePickerMode = .dateAndTime
         picker.preferredDatePickerStyle = .wheels
         picker.minuteInterval = 5
-        picker.overrideUserInterfaceStyle = .dark
+        // Build 6L: no fixed style. The wheel follows the sheet's light or
+        // dark look; a leftover `.dark` from the dark-only theme drew white
+        // digits on the light sheet.
         picker.setDate(date, animated: false)
         picker.addTarget(context.coordinator, action: #selector(Coordinator.changed(_:)), for: .valueChanged)
         picker.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)

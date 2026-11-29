@@ -83,6 +83,8 @@ final class DayStore {
     var openReminder: ((ReminderItem) -> Void)?
     /// A tap on a reminder's circle: done, or undone within 0.6 s (build 5F).
     var tickReminder: ((ReminderItem) -> Void)?
+    /// A reminder dragged to a new time (build 6L).
+    var moveReminder: ((ReminderItem, Date) -> Void)?
     let ticks = ReminderTicks()
     /// Every reminder read, split onto the days as they are shown.
     private var reminders: [ReminderItem] = []

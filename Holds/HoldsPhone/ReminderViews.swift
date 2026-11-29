@@ -31,6 +31,18 @@ enum ReminderLook {
         dayWidth < 160
     }
 
+    /// The menu and the drag name a reminder by this before its id (6L).
+    static let liftPrefix = "rem|"
+
+    /// A reminder's row at a time of a day, across the whole column: where
+    /// it lands while dragged (build 6L).
+    static func rect(due: Date, dayStart: Date, dayIndex: Int, dayWidth: CGFloat, metrics: GridMetrics) -> CGRect {
+        let y = min(max(CGFloat(due.timeIntervalSince(dayStart) / 3600) * metrics.hourHeight, 0),
+                    metrics.dayHeight - chipHeight) + 0.5
+        let left = metrics.labelWidth + metrics.gap + CGFloat(dayIndex) * dayWidth
+        return CGRect(x: left, y: y, width: max(dayWidth - 2, 10), height: chipHeight)
+    }
+
     /// The narrowest column for reminders side by side (build 6D.1).
     static let minColumn: CGFloat = 80
 
@@ -348,9 +360,8 @@ struct ReminderSheet: View {
             .navigationTitle("Reminder")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }
-                        .tint(Tone.link)
+                ToolbarItem(placement: .topBarTrailing) {
+                    SheetCloseButton { dismiss() }
                 }
             }
         }

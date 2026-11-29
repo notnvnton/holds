@@ -36,6 +36,13 @@ final class MyDayState {
         let newStart: Date
     }
     var dragMove: DragMove?
+    /// A reminder being dragged (build 6L): faded at its time and drawn
+    /// with a dashed edge at the quarter hour under the finger.
+    struct ReminderDrag: Equatable {
+        let id: String
+        let newDue: Date
+    }
+    var reminderDrag: ReminderDrag?
     /// Month: the first of the month on screen, and the day picked in it.
     private(set) var monthStart: Date
     private(set) var monthSelected: Date
@@ -795,6 +802,23 @@ final class DayPageController: UIViewController, UIScrollViewDelegate, UIContext
         // Build 6D.2: no menu while a list is unfolded; a tap folds it first.
         guard fold == nil, let gridView = grid?.view, let map = hitMap(), let view = interaction.view else { return nil }
         let point = view.convert(location, to: gridView)
+        // Build 6L: a reminder lies over the events and has its own menu;
+        // holding it lifts it, and moving the finger drags it, as a plan.
+        if let hit = reminderUnder(point, in: gridView) {
+            state.selectedKey = nil
+            let reminder = hit.reminder
+            let key = ReminderLook.liftPrefix + reminder.id
+            return UIContextMenuConfiguration(identifier: key as NSString, previewProvider: nil) { [weak self] _ in
+                UIMenu(children: [
+                    UIAction(title: "Mark as done", image: UIImage(systemName: "checkmark.circle")) { _ in
+                        self?.store.tickReminder?(reminder)
+                    },
+                    UIAction(title: "Show details", image: UIImage(systemName: "info.circle")) { _ in
+                        self?.store.openReminder?(reminder)
+                    },
+                ])
+            }
+        }
         guard let id = map.id(at: point), let item = item(withID: id) else {
             return newPlanMenu(at: point)
         }
@@ -876,6 +900,13 @@ final class DayPageController: UIViewController, UIScrollViewDelegate, UIContext
         let touchY: CGFloat
     }
     private var dragStart: DragStart?
+    /// A reminder being dragged (build 6L), the same way as a plan.
+    private struct ReminderDragStart {
+        let reminder: ReminderItem
+        let dayIndex: Int
+        let touchY: CGFloat
+    }
+    private var reminderDragStart: ReminderDragStart?
     /// The last place shown, for the drop animation: the new start and its day.
     private var dropStart: (start: Date, index: Int)?
     private let tick = UISelectionFeedbackGenerator()
@@ -885,6 +916,17 @@ final class DayPageController: UIViewController, UIScrollViewDelegate, UIContext
     func dragInteraction(_ interaction: UIDragInteraction, itemsForBeginning session: UIDragSession) -> [UIDragItem] {
         guard fold == nil, let gridView = grid?.view, let map = hitMap() else { return [] }
         let point = session.location(in: gridView)
+        // Build 6L: a reminder lies over the events and moves like a plan.
+        if let hit = reminderUnder(point, in: gridView),
+           let index = boxes.firstIndex(where: { $0.reminders.contains { $0.id == hit.reminder.id } }) {
+            dragStart = nil
+            dropStart = nil
+            reminderDragStart = ReminderDragStart(reminder: hit.reminder, dayIndex: index, touchY: point.y)
+            let dragItem = UIDragItem(itemProvider: NSItemProvider())
+            dragItem.localObject = (ReminderLook.liftPrefix + hit.reminder.id) as NSString
+            return [dragItem]
+        }
+        reminderDragStart = nil
         guard let id = map.id(at: point, slop: 0), let item = item(withID: id), let info = item.move,
               let index = boxes.firstIndex(where: { $0.entries.contains { $0.id == id } })
         else { return [] }
@@ -900,7 +942,7 @@ final class DayPageController: UIViewController, UIScrollViewDelegate, UIContext
         guard let id = item.localObject as? NSString, let lift = liftPicture(for: id as String) else { return nil }
         let parameters = UIDragPreviewParameters()
         parameters.backgroundColor = .clear
-        parameters.visiblePath = UIBezierPath(roundedRect: lift.view.bounds, cornerRadius: style.cornerRadius)
+        parameters.visiblePath = UIBezierPath(roundedRect: lift.view.bounds, cornerRadius: cornerRadius(forKey: id as String))
         return UITargetedDragPreview(view: lift.view, parameters: parameters,
                                      target: UIDragPreviewTarget(container: lift.container, center: lift.center))
     }
@@ -912,6 +954,13 @@ final class DayPageController: UIViewController, UIScrollViewDelegate, UIContext
     }
 
     func dragInteraction(_ interaction: UIDragInteraction, sessionWillBegin session: UIDragSession) {
+        if let start = reminderDragStart {
+            state.liftedKey = nil
+            state.selectedKey = nil
+            state.reminderDrag = MyDayState.ReminderDrag(id: start.reminder.id, newDue: start.reminder.due)
+            tick.prepare()
+            return
+        }
         guard let start = dragStart else { return }
         state.liftedKey = nil
         state.selectedKey = start.key
@@ -922,14 +971,25 @@ final class DayPageController: UIViewController, UIScrollViewDelegate, UIContext
     func dragInteraction(_ interaction: UIDragInteraction, session: UIDragSession,
                          didEndWith operation: UIDropOperation) {
         dragStart = nil
+        reminderDragStart = nil
         state.dragMove = nil
+        state.reminderDrag = nil
     }
 
     func dropInteraction(_ interaction: UIDropInteraction, canHandle session: UIDropSession) -> Bool {
-        session.localDragSession != nil && dragStart != nil
+        session.localDragSession != nil && (dragStart != nil || reminderDragStart != nil)
     }
 
     func dropInteraction(_ interaction: UIDropInteraction, sessionDidUpdate session: UIDropSession) -> UIDropProposal {
+        if let start = reminderDragStart, let gridView = grid?.view {
+            let drag = MyDayState.ReminderDrag(id: start.reminder.id,
+                                               newDue: reminderTarget(session.location(in: gridView), start).start)
+            if state.reminderDrag != drag {
+                if state.reminderDrag != nil { tick.selectionChanged() }
+                state.reminderDrag = drag
+            }
+            return UIDropProposal(operation: .move)
+        }
         guard let start = dragStart, let gridView = grid?.view else { return UIDropProposal(operation: .cancel) }
         let newStart = dragTarget(session.location(in: gridView), start).start
         let move = MyDayState.DragMove(key: start.key, info: start.info, newStart: newStart)
@@ -942,6 +1002,10 @@ final class DayPageController: UIViewController, UIScrollViewDelegate, UIContext
 
     /// Off the grid: the plan goes back to its time if dropped there.
     func dropInteraction(_ interaction: UIDropInteraction, sessionDidExit session: UIDropSession) {
+        if let start = reminderDragStart {
+            state.reminderDrag = MyDayState.ReminderDrag(id: start.reminder.id, newDue: start.reminder.due)
+            return
+        }
         guard let start = dragStart else { return }
         state.dragMove = MyDayState.DragMove(key: start.key, info: start.info, newStart: start.info.occurrenceStart)
     }
@@ -949,6 +1013,15 @@ final class DayPageController: UIViewController, UIScrollViewDelegate, UIContext
     /// The drop goes the way of "Move 15 minutes later": the question for a
     /// repeating plan, then the 10-second undo ring. Nothing is written here.
     func dropInteraction(_ interaction: UIDropInteraction, performDrop session: UIDropSession) {
+        // A reminder: the same 10-second undo ring as a plan (6L).
+        if let start = reminderDragStart, let gridView = grid?.view {
+            let target = reminderTarget(session.location(in: gridView), start)
+            dropStart = target
+            state.reminderDrag = nil
+            guard abs(target.start.timeIntervalSince(start.reminder.due)) >= 60 else { return }
+            store.moveReminder?(start.reminder, target.start)
+            return
+        }
         guard let start = dragStart, let gridView = grid?.view else { return }
         let target = dragTarget(session.location(in: gridView), start)
         let newStart = target.start
@@ -961,6 +1034,15 @@ final class DayPageController: UIViewController, UIScrollViewDelegate, UIContext
     /// The lifted plan settles onto its new place.
     func dropInteraction(_ interaction: UIDropInteraction, previewForDropping item: UIDragItem,
                          withDefault defaultPreview: UITargetedDragPreview) -> UITargetedDragPreview? {
+        if let start = reminderDragStart, let gridView = grid?.view {
+            let due = dropStart?.start ?? start.reminder.due
+            let index = dropStart?.index ?? start.dayIndex
+            let width = metrics.dayWidth(total: gridView.bounds.width, days: boxes.count)
+            let rect = ReminderLook.rect(due: due, dayStart: boxes[index].day, dayIndex: index, dayWidth: width,
+                                         metrics: metrics)
+            return defaultPreview.retargetedPreview(
+                with: UIDragPreviewTarget(container: gridView, center: CGPoint(x: rect.midX, y: rect.midY)))
+        }
         guard let start = dragStart, let gridView = grid?.view else { return nil }
         let newStart = dropStart?.start ?? start.info.occurrenceStart
         let index = dropStart?.index ?? start.dayIndex
@@ -989,6 +1071,19 @@ final class DayPageController: UIViewController, UIScrollViewDelegate, UIContext
         return (base.addingTimeInterval(Double(shift) * 60), index)
     }
 
+    /// A reminder's new time under the finger, the way `dragTarget` finds a
+    /// plan's: whole quarter hours from where the drag began, inside the day
+    /// under the finger, at the latest 23:45 (6L).
+    private func reminderTarget(_ point: CGPoint, _ start: ReminderDragStart) -> (start: Date, index: Int) {
+        let index = dayIndex(atX: point.x)
+        let due = start.reminder.due
+        let base = Calendar.current.date(byAdding: .day, value: index - start.dayIndex, to: due) ?? due
+        let shift = metrics.clamp(minutes: metrics.snappedMinutes(forDistance: point.y - start.touchY),
+                                  start: base, end: base.addingTimeInterval(15 * 60),
+                                  dayStart: boxes[index].day)
+        return (base.addingTimeInterval(Double(shift) * 60), index)
+    }
+
     /// The day column under a point; over the hour labels, the first day.
     private func dayIndex(atX pointX: CGFloat) -> Int {
         guard boxes.count > 1, let gridView = grid?.view else { return 0 }
@@ -1000,11 +1095,34 @@ final class DayPageController: UIViewController, UIScrollViewDelegate, UIContext
 
     /// A picture of one event as it is drawn in the grid, for lifting it.
     private func liftPicture(for id: String) -> (view: UIView, container: UIView, center: CGPoint)? {
-        guard let gridView = grid?.view,
-              let frame = hitMap()?.frames.first(where: { $0.id == id })?.rect else { return nil }
+        guard let gridView = grid?.view, let frame = frame(forKey: id) else { return nil }
         let picture = gridView.resizableSnapshotView(from: frame, afterScreenUpdates: false, withCapInsets: .zero)
             ?? UIView(frame: CGRect(origin: .zero, size: frame.size))
         return (picture, gridView, CGPoint(x: frame.midX, y: frame.midY))
+    }
+
+    /// An event's frame by its grid id, or a reminder's row (6L).
+    private func frame(forKey key: String) -> CGRect? {
+        if key.hasPrefix(ReminderLook.liftPrefix) {
+            return reminderFrame(String(key.dropFirst(ReminderLook.liftPrefix.count)))
+        }
+        return hitMap()?.frames.first(where: { $0.id == key })?.rect
+    }
+
+    private func cornerRadius(forKey key: String) -> CGFloat {
+        key.hasPrefix(ReminderLook.liftPrefix) ? 7 : style.cornerRadius
+    }
+
+    /// A reminder's row on this page, by its id.
+    private func reminderFrame(_ id: String) -> CGRect? {
+        guard let gridView = grid?.view else { return nil }
+        let width = metrics.dayWidth(total: gridView.bounds.width, days: boxes.count)
+        for (index, box) in boxes.enumerated() {
+            let rows = ReminderLook.layout(box.reminders, dayStart: box.day, dayIndex: index, dayWidth: width,
+                                           metrics: metrics).rows
+            if let row = rows.first(where: { $0.reminder.id == id }) { return row.rect }
+        }
+        return nil
     }
 
     /// The event alone lifts, not the whole page: a picture of its frame.
@@ -1034,13 +1152,13 @@ final class DayPageController: UIViewController, UIScrollViewDelegate, UIContext
             let target = UIPreviewTarget(container: gridView, center: CGPoint(x: plan.rect.midX, y: plan.rect.midY))
             return UITargetedPreview(view: picture, parameters: parameters, target: target)
         }
-        guard let frame = hitMap()?.frames.first(where: { $0.id == id as String })?.rect else { return nil }
+        guard let frame = frame(forKey: id as String) else { return nil }
         let picture = gridView.resizableSnapshotView(from: frame, afterScreenUpdates: false, withCapInsets: .zero)
             ?? UIView(frame: CGRect(origin: .zero, size: frame.size))
         let parameters = UIPreviewParameters()
         parameters.backgroundColor = .clear
         parameters.visiblePath = UIBezierPath(roundedRect: CGRect(origin: .zero, size: frame.size),
-                                              cornerRadius: style.cornerRadius)
+                                              cornerRadius: cornerRadius(forKey: id as String))
         let target = UIPreviewTarget(container: gridView, center: CGPoint(x: frame.midX, y: frame.midY))
         return UITargetedPreview(view: picture, parameters: parameters, target: target)
     }
@@ -1123,14 +1241,46 @@ private struct DayEvents: View {
                     .frame(width: more.rect.width, height: more.rect.height)
                     .offset(x: more.rect.minX, y: more.rect.minY)
             }
+            let reminderDrag = state.reminderDrag
             ForEach(placed.rows, id: \.reminder.id) { row in
                 ReminderChip(reminder: row.reminder, compact: ReminderLook.isCompact(dayWidth: row.rect.width),
                              done: ticks.isOn(row.reminder.id))
                     .frame(width: row.rect.width, height: row.rect.height)
+                    .opacity(reminderOpacity(row.reminder, lifted: lifted, drag: reminderDrag))
                     .offset(x: row.rect.minX, y: row.rect.minY)
+            }
+            // Build 6L: the reminder under the finger, at its new time.
+            if let reminderDrag, let moving = movingReminder(reminderDrag) {
+                let rect = ReminderLook.rect(due: reminderDrag.newDue, dayStart: box.day, dayIndex: index,
+                                             dayWidth: dayWidth, metrics: metrics)
+                ReminderChip(reminder: moving, compact: ReminderLook.isCompact(dayWidth: rect.width), done: false)
+                    .frame(width: rect.width, height: rect.height)
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .strokeBorder(Tone.sage, style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+                    }
+                    .offset(x: rect.minX, y: rect.minY)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    /// Hidden while lifted by the menu; faded while dragged away (6L).
+    private func reminderOpacity(_ reminder: ReminderItem, lifted: String?,
+                                 drag: MyDayState.ReminderDrag?) -> Double {
+        if lifted == ReminderLook.liftPrefix + reminder.id { return 0 }
+        if let drag, drag.id == reminder.id, drag.newDue != reminder.due { return 0.35 }
+        return 1
+    }
+
+    /// The dragged reminder at its new time, when that falls on this day.
+    private func movingReminder(_ drag: MyDayState.ReminderDrag) -> ReminderItem? {
+        let dayEnd = Calendar.current.date(byAdding: .day, value: 1, to: box.day) ?? box.day.addingTimeInterval(86_400)
+        guard drag.newDue >= box.day, drag.newDue < dayEnd,
+              let reminder = pageBoxes.flatMap(\.reminders).first(where: { $0.id == drag.id }),
+              reminder.due != drag.newDue
+        else { return nil }
+        return reminder.moved(to: drag.newDue)
     }
 
     /// A plan moving onto this day, drawn at its new time until the move is written.

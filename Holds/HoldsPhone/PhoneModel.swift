@@ -20,8 +20,21 @@ struct PreviewPair: Identifiable {
     let interval: Interval
 }
 
-enum OnboardingStep {
-    case promise, work, personal, preview, done
+/// In order: Back goes to the step before (build 6L adds `reminders`).
+enum OnboardingStep: Int {
+    case promise, work, personal, reminders, preview, done
+
+    /// Where Back and the swipe from the left edge go; none on the first
+    /// step and on Done, when the blocks are already added.
+    var previous: OnboardingStep? {
+        switch self {
+        case .work: .promise
+        case .personal: .work
+        case .reminders: .personal
+        case .preview: .reminders
+        case .promise, .done: nil
+        }
+    }
 }
 
 /// What Holds' own editor changes on an existing plan (build E).
@@ -47,6 +60,9 @@ struct PhonePendingChange: Equatable {
     let deadline: Date
     /// Set when the change comes from the editor.
     var edit: PlanEdit? = nil
+    /// Set when a reminder is moving (build 6L); `info` then only carries
+    /// its old time, for the pill's wording.
+    var reminder: ReminderItem? = nil
 }
 
 /// A repeating plan is being moved, edited or deleted: ask how far it goes.
@@ -124,6 +140,8 @@ final class PhoneModel {
     private(set) var message: String?
 
     var step: OnboardingStep = .promise
+    /// The last move went back, so screens slide in from the left (6L).
+    private(set) var stepBack = false
     /// The block name while it is being typed; saved by `commitTitle`.
     var titleDraft: String
     /// Upcoming plans that get a block, the first few shown as pairs.
@@ -229,6 +247,9 @@ final class PhoneModel {
         }
         dayStore.tickReminder = { [weak self] reminder in
             self?.tickReminder(reminder)
+        }
+        dayStore.moveReminder = { [weak self] reminder, due in
+            self?.moveReminder(reminder, to: due)
         }
         isLaunched = true
     }
@@ -370,7 +391,7 @@ final class PhoneModel {
             let found = await bridge.reminders(from: from, to: to)
             guard showReminders, found != reminderCache else { return }
             reminderCache = found
-            dayStore.setReminders(found)
+            dayStore.setReminders(shownReminders(found))
             if UIApplication.shared.applicationState == .active {
                 publishWidget()
             }
@@ -406,8 +427,26 @@ final class PhoneModel {
         }
         reminderSheet = nil
         reminderCache = reminderCache?.filter { $0.id != reminder.id }
-        dayStore.setReminders(reminderCache ?? [])
+        dayStore.setReminders(shownReminders(reminderCache ?? []))
         publishWidget()
+    }
+
+    /// A reminder dragged to a new time (build 6L, mockup S6lOnbWidget): it
+    /// stands there at once, and the move is written after the same 10-second
+    /// undo ring as a plan's. The pill says "… moves to 16:30".
+    func moveReminder(_ reminder: ReminderItem, to newDue: Date) {
+        guard abs(newDue.timeIntervalSince(reminder.due)) >= 60 else { return }
+        message = nil
+        let info = MoveInfo(eventID: reminder.id, calendarID: "", occurrenceStart: reminder.due,
+                            occurrenceEnd: reminder.due, isRecurring: false)
+        startCountdown(title: reminder.title, info: info, newStart: newDue, futureEvents: false, reminder: reminder)
+    }
+
+    /// The reminders as My day shows them: one still counting down to its
+    /// move already stands at its new time.
+    private func shownReminders(_ list: [ReminderItem]) -> [ReminderItem] {
+        guard let change = pendingChange, let moving = change.reminder, let newDue = change.newStart else { return list }
+        return list.map { $0.id == moving.id ? $0.moved(to: newDue) : $0 }
     }
 
     // MARK: Calendars
@@ -698,7 +737,28 @@ final class PhoneModel {
             addedCount = 0
         }
         isAdding = false
-        step = .done
+        go(to: .done)
+    }
+
+    /// One onboarding move (6L). When the direction changes, the screen on
+    /// show first takes the new side to leave by, then the step changes, so
+    /// Back slides to the right and Continue to the left, as in iOS.
+    func go(to next: OnboardingStep) {
+        let back = next.rawValue < step.rawValue
+        guard back != stepBack else {
+            step = next
+            return
+        }
+        stepBack = back
+        DispatchQueue.main.async { [weak self] in
+            self?.step = next
+        }
+    }
+
+    /// Back and the swipe from the left edge (6L). Not while blocks are added.
+    func goBack() {
+        guard !isAdding, let previous = step.previous else { return }
+        go(to: previous)
     }
 
     func finishOnboarding() {
@@ -944,8 +1004,11 @@ final class PhoneModel {
     }
 
     func undoChange() {
+        let wasReminder = pendingChange?.reminder != nil
         pendingChange = nil
         updateMark()
+        // A reminder goes back to its time (6L).
+        if wasReminder { dayStore.setReminders(reminderCache ?? []) }
     }
 
     /// At the end of the countdown, and when Holds leaves the screen: iOS may
@@ -954,6 +1017,17 @@ final class PhoneModel {
         guard let change = pendingChange else { return }
         pendingChange = nil
         updateMark()
+        if let reminder = change.reminder, let newDue = change.newStart {
+            do {
+                try bridge.moveReminder(id: reminder.id, to: newDue)
+                reminderCache = reminderCache?.map { $0.id == reminder.id ? $0.moved(to: newDue) : $0 }
+            } catch {
+                message = "Couldn't move “\(change.title)”: it changed a moment ago."
+            }
+            dayStore.setReminders(reminderCache ?? [])
+            publishWidget()
+            return
+        }
         do {
             if let edit = change.edit {
                 try bridge.updateEvent(change.info, title: edit.title, start: edit.start, end: edit.end,
@@ -970,13 +1044,15 @@ final class PhoneModel {
     }
 
     private func startCountdown(title: String, info: MoveInfo, newStart: Date?, futureEvents: Bool,
-                                edit: PlanEdit? = nil) {
+                                edit: PlanEdit? = nil, reminder: ReminderItem? = nil) {
         // One change at a time: an earlier one still counting down is written now.
         commitPendingChange()
         let change = PhonePendingChange(title: title, info: info, newStart: newStart, futureEvents: futureEvents,
-                                        deadline: Date().addingTimeInterval(Self.undoSeconds), edit: edit)
+                                        deadline: Date().addingTimeInterval(Self.undoSeconds), edit: edit,
+                                        reminder: reminder)
         pendingChange = change
         updateMark()
+        if reminder != nil { dayStore.setReminders(shownReminders(reminderCache ?? [])) }
         Task { [weak self] in
             try? await Task.sleep(for: .seconds(Self.undoSeconds))
             guard let self, self.pendingChange?.id == change.id else { return }
@@ -988,7 +1064,8 @@ final class PhoneModel {
         if let question = seriesQuestion {
             dayStore.changing.set(question.info, newStart: question.newStart, newEnd: question.edit?.end,
                                   newTitle: question.edit?.title)
-        } else if let change = pendingChange {
+        } else if let change = pendingChange, change.reminder == nil {
+            // A reminder is not an event: it stands at its new time instead (6L).
             dayStore.changing.set(change.info, newStart: change.newStart, newEnd: change.edit?.end,
                                   newTitle: change.edit?.title)
         } else {
@@ -1412,11 +1489,12 @@ final class PhoneModel {
         // Set up already (before build 6G): the sync goes on with the new setup.
         guard !isOnboarded else { return }
         if targetCalendar == nil {
-            step = .work
+            go(to: .work)
         } else if activeSourceIDs.isEmpty {
-            step = .personal
+            go(to: .personal)
         } else {
-            step = .preview
+            // Reminders stay on each device, so the new one still asks (6L).
+            go(to: .reminders)
         }
     }
 

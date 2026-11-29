@@ -20,7 +20,7 @@ enum HowTo: String, Identifiable {
     }
 }
 
-/// One how-to screen. In a sheet it shows Done; pushed from Settings it has
+/// One how-to screen. In a sheet it shows the close X (6L); pushed from Settings it has
 /// the system back button.
 struct HowToView: View {
     let topic: HowTo
@@ -63,9 +63,8 @@ struct HowToView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             if inSheet {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }
-                        .tint(Tone.link)
+                ToolbarItem(placement: .topBarTrailing) {
+                    SheetCloseButton { dismiss() }
                 }
             }
         }
