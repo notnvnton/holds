@@ -55,6 +55,11 @@ struct DayTimeline: View {
     private struct DragState: Equatable {
         let key: String
         let minutes: Int
+        /// Build 6M.1: days to the right (or left, below 0) in 3 Days and
+        /// Week, as on iPhone (build D1); `minutes` count from that day.
+        var days = 0
+
+        var isMoved: Bool { minutes != 0 || days != 0 }
     }
 
     /// Grid geometry, shared with iPhone and iPad later.
@@ -129,7 +134,8 @@ struct DayTimeline: View {
                                 let placed = MacReminderLook.layout(reminders(on: day), dayStart: day, dayIndex: index,
                                                                     dayWidth: width, metrics: metrics)
                                 ForEach(placed.rows, id: \.reminder.id) { row in
-                                    let dragged = draggedMinutes(row.reminder) != 0
+                                    let move = reminderDrag(row.reminder)
+                                    let dragged = move != nil
                                     MacReminderRow(reminder: row.reminder,
                                                    compact: MacReminderLook.isCompact(dayWidth: row.rect.width),
                                                    done: model.tickedReminders.contains(row.reminder.id))
@@ -137,11 +143,13 @@ struct DayTimeline: View {
                                         .opacity(dragged ? 0.35 : 1)
                                         .offset(x: row.rect.minX, y: row.rect.minY)
                                     // Build 6L: the reminder at its new time while dragged.
-                                    if dragged {
-                                        let minutes = draggedMinutes(row.reminder)
-                                        let rect = row.rect.offsetBy(dx: 0, dy: CGFloat(minutes) / 60 * hourHeight)
+                                    // Build 6M.1: in the day the pointer is over.
+                                    if let move {
+                                        let rect = row.rect.offsetBy(dx: CGFloat(move.days) * width,
+                                                                     dy: CGFloat(move.minutes) / 60 * hourHeight)
                                         MacReminderRow(reminder: row.reminder.moved(
-                                                           to: row.reminder.due.addingTimeInterval(Double(minutes) * 60)),
+                                                           to: shifted(row.reminder.due, days: move.days)
+                                                               .addingTimeInterval(Double(move.minutes) * 60)),
                                                        compact: MacReminderLook.isCompact(dayWidth: rect.width),
                                                        done: false)
                                             .frame(width: rect.width, height: rect.height)
@@ -320,7 +328,7 @@ struct DayTimeline: View {
 
     /// True while this plan is being dragged, asked about, or counting down.
     private func isBeingMoved(_ item: DayItem) -> Bool {
-        if let drag, drag.minutes != 0, drag.key == key(for: item) { return true }
+        if let drag, drag.isMoved, drag.key == key(for: item) { return true }
         if let preview = model.movePreview, preview.info == item.move { return true }
         if let editing = model.draftEditing, model.draftSurface == surface, editing == item.move { return true }
         return false
@@ -342,11 +350,12 @@ struct DayTimeline: View {
     @ViewBuilder
     private func moveOverlay(day: Date, index: Int, width: CGFloat) -> some View {
         let dayItems = items(on: day)
-        if let drag, drag.minutes != 0,
+        if let drag, drag.isMoved,
            let item = dayItems.first(where: { key(for: $0) == drag.key }),
-           let info = item.move {
-            let interval = moved(info, byMinutes: drag.minutes)
-            let box = rect(for: interval, day: day, index: index, width: width)
+           let info = item.move,
+           days.indices.contains(index + drag.days) {
+            let interval = moved(info, byDays: drag.days, minutes: drag.minutes)
+            let box = rect(for: interval, day: days[index + drag.days], index: index + drag.days, width: width)
             EventBox(item: item, height: box.height, appearance: .lifted)
                 .frame(width: box.width, height: box.height)
                 .offset(x: box.minX, y: box.minY)
@@ -355,9 +364,10 @@ struct DayTimeline: View {
                 .offset(x: max(box.maxX - 96, box.minX), y: max(box.minY - 20, 0))
                 .allowsHitTesting(false)
         } else if let preview = model.movePreview, let newStart = preview.newStart,
-                  let item = dayItems.first(where: { $0.move == preview.info }) {
+                  let item = dayItems.first(where: { $0.move == preview.info }),
+                  let target = days.firstIndex(where: { Calendar.current.isDate($0, inSameDayAs: newStart) }) {
             let minutes = Int(newStart.timeIntervalSince(preview.info.occurrenceStart) / 60)
-            let box = rect(for: moved(preview.info, byMinutes: minutes), day: day, index: index, width: width)
+            let box = rect(for: moved(preview.info, byMinutes: minutes), day: days[target], index: target, width: width)
             EventBox(item: item, height: box.height, appearance: .moving)
                 .frame(width: box.width, height: box.height)
                 .offset(x: box.minX, y: box.minY)
@@ -365,10 +375,10 @@ struct DayTimeline: View {
         }
     }
 
-    /// How far a reminder is being dragged right now, in minutes (6L).
-    private func draggedMinutes(_ reminder: ReminderItem) -> Int {
-        guard let drag, drag.key == MacReminderLook.dragPrefix + reminder.id else { return 0 }
-        return drag.minutes
+    /// The drag of this reminder right now, if it is being dragged (6L, 6M.1).
+    private func reminderDrag(_ reminder: ReminderItem) -> DragState? {
+        guard let drag, drag.key == MacReminderLook.dragPrefix + reminder.id, drag.isMoved else { return nil }
+        return drag
     }
 
     private func moved(_ info: MoveInfo, byMinutes minutes: Int) -> Interval {
@@ -376,9 +386,26 @@ struct DayTimeline: View {
         return Interval(start: start, end: start.addingTimeInterval(info.occurrenceEnd.timeIntervalSince(info.occurrenceStart)))
     }
 
+    /// Build 6M.1: the same time `days` days later, then `minutes` on.
+    private func shifted(_ date: Date, days: Int) -> Date {
+        days == 0 ? date : Calendar.current.date(byAdding: .day, value: days, to: date) ?? date
+    }
+
+    private func moved(_ info: MoveInfo, byDays days: Int, minutes: Int) -> Interval {
+        let start = shifted(info.occurrenceStart, days: days).addingTimeInterval(Double(minutes) * 60)
+        return Interval(start: start, end: start.addingTimeInterval(info.occurrenceEnd.timeIntervalSince(info.occurrenceStart)))
+    }
+
+    /// Build 6M.1: how many days the pointer is from where the drag began,
+    /// kept inside the days on screen. The menu bar shows one day: always 0.
+    private func dayShift(from day: Date, to location: CGPoint) -> Int {
+        guard days.count > 1, let from = days.firstIndex(of: day) else { return 0 }
+        return slot(at: location).day - from
+    }
+
     /// Every left click on the grid. An event is selected the moment the
     /// button goes down, like in Calendar; a plan dragged by more than 4 points
-    /// moves (inside its own day, in this version); a double click edits a plan
+    /// moves (to another day on screen too, since 6M.1); a double click edits a plan
     /// or starts a new one on an empty spot.
     private func pressGesture(regions: [GridRegion], reminders: [ReminderRegion],
                               more: [MoreRegion]) -> some Gesture {
@@ -409,8 +436,10 @@ struct DayTimeline: View {
                         pointer.press?.dragging = true
                         model.closeDetails(in: surface)
                     }
+                    let shift = dayShift(from: region.day, to: value.location)
                     let state = DragState(key: MacReminderLook.dragPrefix + region.reminder.id,
-                                          minutes: reminderMinutes(value.translation.height, region))
+                                          minutes: reminderMinutes(value.translation.height, region, days: shift),
+                                          days: shift)
                     if state != drag { drag = state }
                     return
                 }
@@ -421,7 +450,10 @@ struct DayTimeline: View {
                     pointer.press?.dragging = true
                     model.closeDetails(in: surface)
                 }
-                let state = DragState(key: key, minutes: snappedMinutes(value.translation.height, info: info, day: region.day))
+                let shift = dayShift(from: region.day, to: value.location)
+                let state = DragState(key: key,
+                                      minutes: snappedMinutes(value.translation.height, info: info, day: region.day, days: shift),
+                                      days: shift)
                 if state != drag { drag = state }
             }
             .onEnded { value in
@@ -433,9 +465,11 @@ struct DayTimeline: View {
                     if press.dragging {
                         drag = nil
                         guard let info = region.item.move else { return }
-                        let minutes = snappedMinutes(value.translation.height, info: info, day: region.day)
-                        guard minutes != 0 else { return }
-                        model.requestMove(region.item, to: info.occurrenceStart.addingTimeInterval(Double(minutes) * 60))
+                        let shift = dayShift(from: region.day, to: value.location)
+                        let minutes = snappedMinutes(value.translation.height, info: info, day: region.day, days: shift)
+                        guard minutes != 0 || shift != 0 else { return }
+                        model.requestMove(region.item, to: shifted(info.occurrenceStart, days: shift)
+                            .addingTimeInterval(Double(minutes) * 60))
                     } else if region.item.move != nil, isDoubleClick(on: region.key, at: value.location) {
                         fade { model.startEdit(region.item, in: surface) }
                     } else {
@@ -445,10 +479,12 @@ struct DayTimeline: View {
                 case .reminder(let region, let onCircle):
                     if press.dragging {
                         drag = nil
-                        let minutes = reminderMinutes(value.translation.height, region)
-                        guard minutes != 0 else { return }
+                        let shift = dayShift(from: region.day, to: value.location)
+                        let minutes = reminderMinutes(value.translation.height, region, days: shift)
+                        guard minutes != 0 || shift != 0 else { return }
                         model.requestReminderMove(region.reminder,
-                                                  to: region.reminder.due.addingTimeInterval(Double(minutes) * 60))
+                                                  to: shifted(region.reminder.due, days: shift)
+                                                      .addingTimeInterval(Double(minutes) * 60))
                         return
                     }
                     // The circle ticks it, as on iPhone; the rest of the row
@@ -515,18 +551,19 @@ struct DayTimeline: View {
         return .slot(slot(at: location))
     }
 
-    /// A reminder's drag in steps of 15 minutes, inside its day, at the
-    /// latest 23:45 (6L).
-    private func reminderMinutes(_ distance: CGFloat, _ region: ReminderRegion) -> Int {
-        let due = region.reminder.due
+    /// A reminder's drag in steps of 15 minutes, inside the day it lands on,
+    /// at the latest 23:45 (6L; other days since 6M.1).
+    private func reminderMinutes(_ distance: CGFloat, _ region: ReminderRegion, days: Int = 0) -> Int {
+        let due = shifted(region.reminder.due, days: days)
         return metrics.clamp(minutes: metrics.snappedMinutes(forDistance: distance),
-                             start: due, end: due.addingTimeInterval(15 * 60), dayStart: region.day)
+                             start: due, end: due.addingTimeInterval(15 * 60), dayStart: shifted(region.day, days: days))
     }
 
-    /// Steps of 15 minutes, kept inside the day on screen.
-    private func snappedMinutes(_ distance: CGFloat, info: MoveInfo, day: Date) -> Int {
+    /// Steps of 15 minutes, kept inside the day it lands on.
+    private func snappedMinutes(_ distance: CGFloat, info: MoveInfo, day: Date, days: Int = 0) -> Int {
         metrics.clamp(minutes: metrics.snappedMinutes(forDistance: distance),
-                      start: info.occurrenceStart, end: info.occurrenceEnd, dayStart: day)
+                      start: shifted(info.occurrenceStart, days: days), end: shifted(info.occurrenceEnd, days: days),
+                      dayStart: shifted(day, days: days))
     }
 
     /// Our own double-click check. SwiftUI's double-tap gesture stopped firing

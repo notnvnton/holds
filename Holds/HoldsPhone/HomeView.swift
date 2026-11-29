@@ -204,7 +204,7 @@ private struct StatusButton: View {
         if model.isPaused { return .paused }
         if engine.isPassing || tapped { return .updating }
         if let error = engine.lastError { return .error(error) }
-        if !model.isTestTarget { return .test }
+        if !model.writesBlocks { return .test }
         return .ok
     }
 

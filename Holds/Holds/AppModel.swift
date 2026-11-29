@@ -297,8 +297,10 @@ final class AppModel {
         calendars.first { $0.id == targetID }
     }
 
-    var isTestTarget: Bool {
-        targetCalendar?.title == Self.testCalendarTitle
+    /// Stage 7, build 7A (Anton 2026-11-29 22:03): Holds writes blocks to
+    /// the work calendar chosen, any name. Until then only "Holds Test".
+    var writesBlocks: Bool {
+        targetCalendar != nil
     }
 
     static let deviceName = "Mac"
@@ -1404,7 +1406,7 @@ final class AppModel {
             skipAllDay: skipAllDay,
             skipFree: skipFree,
             skipDeclined: skipDeclined,
-            writes: isTestTarget
+            writes: writesBlocks
         )
         let newEngine = SyncEngine(bridge: bridge, config: config)
         newEngine.start()

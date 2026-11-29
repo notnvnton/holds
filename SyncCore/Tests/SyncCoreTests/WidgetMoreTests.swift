@@ -95,16 +95,41 @@ final class WidgetMoreTests: XCTestCase {
         XCTAssertEqual(small.hiddenUntil, at("2026-11-28 23:00"))
     }
 
-    /// One thing: one row, as before; something on now is not shown.
-    func testOneThingAndWhatIsGoingOn() {
+    /// Build 6M: something on now is the first row until it ends.
+    func testWhatIsGoingOnComesFirst() {
         let snapshot = WidgetSnapshot(madeAt: at("2026-11-19 14:05"), items: [
             row("Sport", "2026-11-19 12:30", "2026-11-19 14:30", .blocked),
             row("Dentist", "2026-11-19 15:00", "2026-11-19 16:00", .blocked),
         ])
         let small = snapshot.smallRows(at: at("2026-11-19 14:10"), calendar: berlin)
-        XCTAssertEqual(small.shown.map(\.title), ["Dentist"])
+        XCTAssertEqual(small.shown.map(\.title), ["Sport", "Dentist"])
         XCTAssertTrue(small.hidden.isEmpty)
+        XCTAssertEqual(snapshot.smallRows(at: at("2026-11-19 14:30"), calendar: berlin).shown.map(\.title), ["Dentist"])
         XCTAssertTrue(snapshot.smallRows(at: at("2026-11-19 16:30"), calendar: berlin).shown.isEmpty)
+    }
+
+    /// Anton's Home Screen at 15:01 on 29 Nov: Sport on, two reminders at 22:00.
+    func testSportStaysWhileItIsOn() {
+        let snapshot = WidgetSnapshot(madeAt: at("2026-11-29 14:50"), items: [
+            row("Sport", "2026-11-29 14:30", "2026-11-29 16:30", .blocked),
+            row("Buy cream", "2026-11-29 22:00", "2026-11-29 22:00", .reminder),
+            row("Reply", "2026-11-29 22:00", "2026-11-29 22:00", .reminder),
+        ])
+        let small = snapshot.smallRows(at: at("2026-11-29 15:01"), calendar: berlin)
+        XCTAssertEqual(small.shown.map(\.title), ["Sport", "Buy cream"])
+        XCTAssertEqual(small.hidden.map(\.title), ["Reply"])
+        let large = snapshot.largeTodayRows(at: at("2026-11-29 15:01"), calendar: berlin)
+        XCTAssertEqual(large.shown.map(\.title), ["Sport", "Buy cream", "Reply"])
+    }
+
+    /// A reminder whose time has come is not "now": it has no length.
+    func testReminderIsNeverNow() {
+        let snapshot = WidgetSnapshot(madeAt: at("2026-11-29 09:00"), items: [
+            row("Call", "2026-11-29 14:00", "2026-11-29 14:30", .reminder),
+            row("Dentist", "2026-11-29 15:00", "2026-11-29 16:00", .blocked),
+        ])
+        let small = snapshot.smallRows(at: at("2026-11-29 14:10"), calendar: berlin)
+        XCTAssertEqual(small.shown.map(\.title), ["Dentist"])
     }
 
     /// With the stale line Small keeps one row, the rest goes under "+N more".

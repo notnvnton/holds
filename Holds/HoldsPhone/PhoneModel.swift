@@ -456,8 +456,10 @@ final class PhoneModel {
         calendars.first { $0.id == targetID }
     }
 
-    var isTestTarget: Bool {
-        targetCalendar?.title == Self.testCalendarTitle
+    /// Stage 7, build 7A (Anton 2026-11-29 22:03): Holds writes blocks to
+    /// the work calendar chosen, any name; Remove all blocks works there too.
+    var writesBlocks: Bool {
+        targetCalendar != nil
     }
 
     /// Blocks can go only into a calendar Holds may write to.
@@ -731,7 +733,7 @@ final class PhoneModel {
         if let engine {
             await engine.runOnce(.start, deferDeletes: false)
         }
-        if isTestTarget, let targetID {
+        if writesBlocks, let targetID {
             let after = (try? bridge.countBlocks(targetID: targetID, from: Date(), to: end)) ?? before
             addedCount = max(after - before, 0)
         } else {
@@ -1342,10 +1344,9 @@ final class PhoneModel {
         (Date().addingTimeInterval(-30 * 86_400), Date().addingTimeInterval(400 * 86_400))
     }
 
-    /// Counts the blocks first, for the question. Only for the test
-    /// calendar until stage 7.
+    /// Counts the blocks first, for the question.
     func prepareRemoveAll() {
-        guard isTestTarget, let targetID else { return }
+        guard writesBlocks, let targetID else { return }
         let range = removeRange
         removeCount = (try? bridge.countBlocks(targetID: targetID, from: range.from, to: range.to)) ?? 0
     }
@@ -1357,7 +1358,7 @@ final class PhoneModel {
     /// Pauses first: a running engine would put the blocks straight back.
     func removeAll() {
         removeCount = nil
-        guard isTestTarget, let targetID else { return }
+        guard writesBlocks, let targetID else { return }
         setPaused(true)
         let range = removeRange
         do {
@@ -1541,7 +1542,7 @@ final class PhoneModel {
             skipAllDay: skipAllDay,
             skipFree: skipFree,
             skipDeclined: skipDeclined,
-            writes: isTestTarget,
+            writes: writesBlocks,
             schedulerIdentifier: "de.ahodge.holds.phone.sync"
         )
         let newEngine = SyncEngine(bridge: bridge, config: config)

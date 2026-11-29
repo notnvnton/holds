@@ -294,9 +294,7 @@ private struct WorkCalendarStep: View {
             )
             GroupCard(
                 label: "Calendars on this iPhone",
-                note: model.targetCalendar != nil && !model.isTestTarget
-                    ? "Test mode: until stage 7 Holds writes only to “\(PhoneModel.testCalendarTitle)”. With this choice it only shows what it would do."
-                    : nil,
+                note: nil,
                 noteColor: HoldsPalette.amber
             ) {
                 CalendarChecklist(
@@ -510,7 +508,7 @@ private struct PreviewStep: View {
     @Bindable var model: PhoneModel
 
     private var buttonTitle: String {
-        guard model.isTestTarget else { return "Continue in test mode" }
+        guard model.writesBlocks else { return "Continue" }
         let count = model.previewNewCount
         let target = model.targetCalendar?.title ?? "Work"
         return count == 0 ? "Continue" : "Add \(count) block\(count == 1 ? "" : "s") to \(target)"
@@ -600,8 +598,8 @@ private struct DoneStep: View {
 
     private var result: String {
         let target = model.targetCalendar?.title ?? "your work calendar"
-        guard model.isTestTarget else {
-            return "Test mode: nothing was written. Holds shows what it would do in Activity."
+        guard model.writesBlocks else {
+            return "Choose a work calendar in Settings, and Holds starts blocking your plans there."
         }
         guard model.addedCount > 0 else { return "Your plans are blocked in \(target). Colleagues now see that time as taken." }
         return "\(model.addedCount) block\(model.addedCount == 1 ? "" : "s") added to \(target). Colleagues now see that time as taken."

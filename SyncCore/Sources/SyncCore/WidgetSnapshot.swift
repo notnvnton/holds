@@ -207,10 +207,21 @@ public struct WidgetSnapshot: Codable, Equatable, Sendable {
     /// Two rows fit in Small under the date (build 6E).
     public static let smallRowLimit = 2
 
-    /// What is going on now is left out, as before: Small shows what comes next.
+    /// Build 6M (Anton 2026-11-29 15:08, mockup S10bNowTime): today's rows
+    /// for Small, Medium and Large. A plan or meeting going on now comes
+    /// first and stays until it ends, as on the Lock Screen; until then
+    /// Small hid it from its start (Sport 14:30 to 16:30 gone at 15:01).
+    /// A reminder is a moment and is never "now".
+    public func todayRows(at now: Date, calendar: Calendar = .current) -> [Item] {
+        let rows = upcoming(at: now, calendar: calendar)
+        let on = rows.filter { $0.status != .reminder && $0.isGoingOn(at: now) }
+        return on + rows.filter { $0.start > now }
+    }
+
+    /// What is going on now first, then what comes next (build 6M).
     public func smallRows(at now: Date, limit: Int = smallRowLimit,
                           calendar: Calendar = .current) -> SmallRows {
-        let coming = upcoming(at: now, calendar: calendar).filter { $0.start > now }
+        let coming = todayRows(at: now, calendar: calendar)
         let shown = Array(coming.prefix(max(1, limit)))
         return SmallRows(shown: shown, hidden: Array(coming.dropFirst(shown.count)))
     }
@@ -241,9 +252,9 @@ public struct WidgetSnapshot: Codable, Equatable, Sendable {
         return SmallRows(shown: Array(rows.prefix(keep)), hidden: Array(rows.dropFirst(keep)))
     }
 
-    /// Large's top half: what still starts today, as in Small.
+    /// Large's top half: what is on now and what still starts today, as in Small.
     public func largeTodayRows(at now: Date, calendar: Calendar = .current) -> SmallRows {
-        let coming = upcoming(at: now, calendar: calendar).filter { $0.start > now }
+        let coming = todayRows(at: now, calendar: calendar)
         return Self.fit(coming, lines: Self.largeLineLimit)
     }
 

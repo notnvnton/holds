@@ -228,6 +228,8 @@ private enum Ink {
     static let circle = HoldsPalette.adaptive(dark: HoldsPalette.rgb(235, 235, 245, 0.75), light: HoldsPalette.rgb(60, 60, 67, 0.72))
     static let reminderFill = HoldsPalette.adaptive(dark: Color.white.opacity(0.08), light: Color.black.opacity(0.05))
     static let hairline = HoldsPalette.adaptive(dark: Color.white.opacity(0.10), light: Color.black.opacity(0.09))
+    /// Build 6M: the tint under the plan going on now.
+    static let nowFill = HoldsPalette.adaptive(dark: HoldsPalette.rgb(125, 189, 175, 0.16), light: HoldsPalette.rgb(79, 138, 126, 0.12))
 }
 
 private enum WidgetText {
@@ -390,12 +392,12 @@ private struct TodayColumn: View {
             .frame(height: 32)
             VStack(alignment: .leading, spacing: 6) {
                 if !small.shown.isEmpty {
-                    ShortList(rows: small, links: inMedium)
+                    ShortList(rows: small, links: inMedium, now: now)
                     if small.hidden.isEmpty, small.shown.count == 1 {
                         NothingElseLine()
                     }
                 } else if let on {
-                    OpenRow(item: on, detail: "Now · until \(ClockText.time(on.end))", link: inMedium)
+                    OpenRow(item: on, detail: "Now · until \(ClockText.time(on.end))", link: inMedium, isNow: true)
                     NothingElseLine()
                 } else if let quiet = snapshot.quiet(at: now) {
                     QuietBlock(quiet: quiet, compact: inMedium)
@@ -419,11 +421,16 @@ private struct TodayColumn: View {
 private struct ShortList: View {
     let rows: WidgetSnapshot.SmallRows
     var links = false
+    /// Build 6M: today's lists pass the moment, so a plan going on reads
+    /// "Now · until 16:30" (as on the Lock Screen); tomorrow's pass nil.
+    var now: Date? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             ForEach(Array(rows.shown.enumerated()), id: \.offset) { _, item in
-                OpenRow(item: item, detail: WidgetText.when(item), link: links)
+                let on = now.map { item.status != .reminder && item.isGoingOn(at: $0) } ?? false
+                OpenRow(item: item, detail: now.map { WidgetText.detail(item, now: $0) } ?? WidgetText.when(item),
+                        link: links, isNow: on)
             }
             if let until = rows.hiddenUntil {
                 HiddenLine(count: rows.hidden.count, until: until)
@@ -438,11 +445,12 @@ private struct OpenRow: View {
     let item: WidgetSnapshot.Item
     let detail: String
     var link = false
+    var isNow = false
 
     /// Build 6K: a reminder's circle ticks it off in every size; the rest
     /// of the row opens it, where the widget takes taps per row.
     var body: some View {
-        WidgetRow(item: item, detail: detail, even: true,
+        WidgetRow(item: item, detail: detail, even: true, isNow: isNow,
                   link: link ? WidgetText.link(item) : nil,
                   tickID: item.status == .reminder ? item.reminderID : nil)
     }
@@ -542,6 +550,9 @@ private struct WidgetRow: View {
     /// not, so the columns of Medium drifted apart row by row. With the same
     /// head, gap and row height, today's and tomorrow's rows stand in pairs.
     var even = false
+    /// Build 6M (mockup S10bNowTime): the plan going on now, on a soft tint,
+    /// "Now" in the accent colour.
+    var isNow = false
     /// Build 6K: the row opens this (Medium, Large); a reminder's circle
     /// stays out of the link, so a tap on it ticks the reminder instead.
     var link: URL? = nil
@@ -570,7 +581,10 @@ private struct WidgetRow: View {
                     text
                 }
                 .padding(.vertical, 3)
+                .padding(.horizontal, isNow ? 6 : 0)
                 .frame(height: Self.evenHeight)
+                .background(RoundedRectangle(cornerRadius: 8).fill(isNow ? Ink.nowFill : Color.clear))
+                .padding(.horizontal, isNow ? -6 : 0)
             )
         } else {
             HStack(spacing: 7) {
@@ -611,6 +625,16 @@ private struct WidgetRow: View {
         }
     }
 
+    /// "Now" in the accent colour while the plan is on; the rest grey.
+    private var detailText: Text {
+        let head = "Now · "
+        guard isNow, detail.hasPrefix(head) else {
+            return Text(detail).foregroundColor(Ink.secondary)
+        }
+        return Text("Now").fontWeight(.bold).foregroundColor(Ink.accent)
+            + Text(" · " + detail.dropFirst(head.count)).foregroundColor(Ink.secondary)
+    }
+
     private var text: some View {
         VStack(alignment: .leading, spacing: 1) {
             HStack(spacing: 4) {
@@ -619,10 +643,9 @@ private struct WidgetRow: View {
                     .lineLimit(1)
                 StatusIcon(status: item.status, size: 9)
             }
-            Text(detail)
+            detailText
                 .font(.system(size: detailSize))
                 .monospacedDigit()
-                .foregroundStyle(Ink.secondary)
                 .lineLimit(1)
                 .minimumScaleFactor(0.85)
         }
@@ -740,9 +763,9 @@ private struct LargeView: View {
             }
             VStack(alignment: .leading, spacing: 6) {
                 if !today.shown.isEmpty {
-                    ShortList(rows: today, links: true)
+                    ShortList(rows: today, links: true, now: now)
                 } else if let on {
-                    OpenRow(item: on, detail: "Now · until \(ClockText.time(on.end))", link: true)
+                    OpenRow(item: on, detail: "Now · until \(ClockText.time(on.end))", link: true, isNow: true)
                     NothingElseLine()
                 } else if let quiet = snapshot.quiet(at: now) {
                     QuietBlock(quiet: quiet)

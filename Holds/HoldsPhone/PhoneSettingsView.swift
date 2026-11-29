@@ -69,9 +69,7 @@ struct PhoneSettingsView: View {
 
                     GroupCard(
                         label: "Write blocks to",
-                        note: model.isTestTarget || model.targetCalendar == nil
-                            ? "Your work account's main calendar. It's the only one colleagues see."
-                            : "Test mode: until stage 7 Holds writes only to “\(PhoneModel.testCalendarTitle)”. With this choice it only shows what it would do."
+                        note: "Your work account's main calendar. It's the only one colleagues see."
                     ) {
                         NavigationLink {
                             TargetPicker(model: model)
@@ -161,7 +159,7 @@ struct PhoneSettingsView: View {
                         note: "Holds updates when you open it, and in the background when iOS allows. iOS sets that pace. The shortcut updates blocks each time you close Calendar."
                     ) {
                         ValueRow(title: "Last updated",
-                                 value: model.engine?.lastPassAt.map(ClockText.time) ?? "Not yet")
+                                 value: model.engine?.lastPassAt.map { ClockText.time($0) } ?? "Not yet")
                             .padding(.horizontal, Space.card)
                         RowDivider()
                         Button {
@@ -215,9 +213,9 @@ struct PhoneSettingsView: View {
                     }
 
                     GroupCard(
-                        note: model.isTestTarget
+                        note: model.writesBlocks
                             ? "Removes every Holds block from \(targetTitle), including the ones Holds placed from your other devices. Your own events stay."
-                            : "Available for “\(PhoneModel.testCalendarTitle)” only until stage 7."
+                            : "Choose a work calendar first."
                     ) {
                         Button {
                             model.prepareRemoveAll()
@@ -231,8 +229,8 @@ struct PhoneSettingsView: View {
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        .disabled(!model.isTestTarget)
-                        .opacity(model.isTestTarget ? 1 : 0.5)
+                        .disabled(!model.writesBlocks)
+                        .opacity(model.writesBlocks ? 1 : 0.5)
                     }
                 }
                 .padding(.horizontal, Space.screen)

@@ -45,6 +45,11 @@ private struct UndoPillContent: View {
 
     private var headline: String {
         guard let newStart = move.newStart else { return "\(move.title) will be deleted" }
+        // Build 6M.1: a move to another day names the day, as on iPhone.
+        let from = move.reminder?.due ?? move.info.occurrenceStart
+        if !Calendar.current.isDate(newStart, inSameDayAs: from) {
+            return "\(move.title) moves to \(DayText.short(newStart)), \(ClockText.time(newStart))"
+        }
         return "\(move.title) moves to \(ClockText.time(newStart))"
     }
 

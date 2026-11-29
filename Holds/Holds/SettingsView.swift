@@ -27,9 +27,6 @@ struct SettingsView: View {
                             Text("\(calendar.title) (\(calendar.account))").tag(calendar.id)
                         }
                     }
-                    Text("Until Holds replaces your n8n sync, blocks are written only to a calendar named “\(AppModel.testCalendarTitle)”. Any other choice runs as a dry run.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
                 }
 
                 Section("Personal calendars") {

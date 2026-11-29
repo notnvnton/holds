@@ -28,6 +28,7 @@ func fail(_ message: String) -> Never {
 func usage() -> Never {
     print("""
     holds-cli calendars
+    holds-cli ids --source <id> [--days 14]
     holds-cli plan --source <id> [--source <id>] --target <id> [--days 14] [--title "Busy 🔒"] [--refresh 20]
     holds-cli run  --source <id> [--source <id>] --target <id> [--days 14] [--title "Busy 🔒"] [--allow-mass-delete]
 
@@ -36,6 +37,7 @@ func usage() -> Never {
     plan   shows what would change and writes nothing.
     run    makes the changes. Only a calendar named "\(allowedTargetTitle)" is accepted.
     watch  keeps running like the app will, until Ctrl+C. Without --write it only logs.
+    ids    prints the identifiers of every event in one calendar, from yesterday on. Writes nothing.
     """)
     exit(2)
 }
@@ -117,6 +119,35 @@ struct HoldsCLI {
             for calendar in bridge.calendars() {
                 let mode = calendar.allowsContentModifications ? "writable" : "read-only"
                 print("[\(calendar.source.title)] \(calendar.title)  (\(mode))  id: \(calendar.calendarIdentifier)")
+            }
+
+        case "ids":
+            // Stage 10 probe: does calendarItemExternalIdentifier match Google's iCalUID?
+            guard options.sourceIDs.count == 1 else { usage() }
+            do {
+                let calendar = try bridge.calendar(id: options.sourceIDs[0])
+                let start = Calendar.current.date(byAdding: .day, value: -1, to: Calendar.current.startOfDay(for: Date()))!
+                let end = Calendar.current.date(byAdding: .day, value: options.days, to: start)!
+                let predicate = bridge.store.predicateForEvents(withStart: start, end: end, calendars: [calendar])
+                let events = bridge.store.events(matching: predicate).sorted { $0.startDate < $1.startDate }
+                let clock = DateFormatter()
+                clock.locale = Locale(identifier: "en_US_POSIX")
+                clock.dateFormat = "yyyy-MM-dd HH:mm"
+                print("Calendar: \"\(calendar.title)\" [\(calendar.source.title)], \(events.count) events")
+                for event in events {
+                    let repeats = event.hasRecurrenceRules ? (event.isDetached ? "moved occurrence" : "repeats") : "single"
+                    let guests = event.attendees?.count ?? 0
+                    let mine = event.attendees?.first(where: { $0.isCurrentUser }).map { " my answer: \($0.participantStatus.rawValue)" } ?? ""
+                    print("""
+                    ---
+                    \(clock.string(from: event.startDate))  \(event.title ?? "(no title)")  [\(repeats), \(guests) guests\(mine)]
+                      external: \(event.calendarItemExternalIdentifier ?? "nil")
+                      item:     \(event.calendarItemIdentifier)
+                      event:    \(event.eventIdentifier ?? "nil")
+                    """)
+                }
+            } catch {
+                fail("\(error)")
             }
 
         case "watch":

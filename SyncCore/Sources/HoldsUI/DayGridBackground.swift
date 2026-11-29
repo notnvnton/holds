@@ -56,13 +56,15 @@ public struct DayGridBackground: View {
         let metrics = self.metrics
         let days = self.days
         let style = self.style
+        // Build 6M: "1 PM" on a 12-hour clock, as the times in the rows.
+        let labels = (0..<24).map { ClockText.hour($0) }
         Canvas { context, size in
             let gridX = metrics.labelWidth + metrics.gap
             for hour in 0..<24 {
                 let y = CGFloat(hour) * metrics.hourHeight
                 context.fill(Path(CGRect(x: gridX, y: y, width: max(size.width - gridX, 0), height: 0.5)),
                              with: .color(style.lineColor))
-                let label = Text(String(format: "%02d:00", hour))
+                let label = Text(labels[hour])
                     .font(.system(size: style.labelSize).monospacedDigit())
                     .foregroundColor(style.labelColor)
                 context.draw(label, at: CGPoint(x: metrics.labelWidth, y: y - style.labelRise), anchor: .topTrailing)

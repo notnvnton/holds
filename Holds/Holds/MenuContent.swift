@@ -207,12 +207,6 @@ struct MenuContent: View {
                     .font(.callout)
                     .fixedSize(horizontal: false, vertical: true)
             } else if let engine = model.engine {
-                if !model.isTestTarget {
-                    Text("Dry run: until Holds replaces your n8n sync, it writes only to a calendar named “\(AppModel.testCalendarTitle)”.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
             }
             if let message = model.moveMessage {
                 Text(message).font(.caption).foregroundStyle(.red)
