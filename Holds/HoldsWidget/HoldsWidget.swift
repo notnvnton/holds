@@ -263,12 +263,14 @@ private enum WidgetText {
         item.status == .reminder ? ClockText.time(item.start) : ClockText.range(item.start, item.end)
     }
 
-    /// The quiet line's head (decision 2026-11-27).
+    /// The quiet line's head (decision 2026-11-27). Build 6N: a no-break
+    /// space ties the sign to the last word, so a head that wraps reads
+    /// "Evening's all / yours 🌙", never a sign alone on its line.
     static func quietHead(_ quiet: WidgetSnapshot.Quiet) -> String {
         switch quiet.mood {
-        case .chill: return "Time to chill ☕️"
-        case .evening: return "Evening's all yours 🌙"
-        case .freeDay: return "A free day 🌤️"
+        case .chill: return "Time to chill\u{00A0}☕️"
+        case .evening: return "Evening's all yours\u{00A0}🌙"
+        case .freeDay: return "A free day\u{00A0}🌤️"
         }
     }
 
@@ -826,10 +828,14 @@ private struct QuietBlock: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: compact ? 2 : 3) {
+            // Build 6N (screenshot 2026-11-29 22:51): in Small the head had
+            // one line and lost its end ("Evening's all your..."); it needs
+            // ~150 pt at 85 %, Small gives ~133. Now two lines, as in Medium.
             Text(WidgetText.quietHead(quiet))
                 .font(.system(size: compact ? 13 : 17, weight: .semibold))
-                .lineLimit(compact ? 2 : 1)
+                .lineLimit(2)
                 .minimumScaleFactor(0.85)
+                .fixedSize(horizontal: false, vertical: true)
             Text(WidgetText.quietDetail(quiet))
                 .font(.system(size: compact ? 11.5 : 13))
                 .foregroundStyle(Ink.secondary)
