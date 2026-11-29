@@ -1,3 +1,5 @@
+import AppIntents
+import CalendarBridge
 import EventKit
 import HoldsUI
 import SwiftUI
@@ -36,6 +38,32 @@ nonisolated struct DayEntry: TimelineEntry {
     let date: Date
     /// nil until Holds has written its first snapshot.
     let snapshot: WidgetSnapshot?
+    /// Build 6K.1: how the arrow by the date looks in this entry.
+    var refresh = RefreshState()
+}
+
+/// Build 6K.1 (Anton 2026-11-29 12:58): after a tap on the arrow, the next
+/// entry turns it once and it becomes the lavender tick; an entry a moment
+/// later turns it back into the arrow. Widgets animate only between entries,
+/// at most two seconds (Apple, "Animating data updates in widgets and Live
+/// Activities"), so the turn plays when the fresh day arrives, not while it
+/// is read.
+nonisolated struct RefreshState: Equatable {
+    /// Taps so far; each one adds a full turn.
+    var turn = 0
+    /// Show the tick in place of the arrow.
+    var done = false
+}
+
+nonisolated private struct RefreshStateKey: EnvironmentKey {
+    static let defaultValue = RefreshState()
+}
+
+extension EnvironmentValues {
+    nonisolated var refreshState: RefreshState {
+        get { self[RefreshStateKey.self] }
+        set { self[RefreshStateKey.self] = newValue }
+    }
 }
 
 nonisolated struct MyDayProvider: TimelineProvider {
@@ -49,44 +77,107 @@ nonisolated struct MyDayProvider: TimelineProvider {
         completion(DayEntry(date: now, snapshot: stored ?? (context.isPreview ? .sample(now: now) : nil)))
     }
 
+    /// Build 6K: how soon the widget asks to be read again. iOS decides when
+    /// it really happens (a budget of roughly 40 to 70 reloads a day for a
+    /// widget people look at, Apple, "Keeping a widget up to date").
+    static let refreshAfter: TimeInterval = 15 * 60
+    /// Build 6K.1: how long after the tap the lavender tick stays.
+    static let tickShown: TimeInterval = 2.5
+
     /// An entry for every start and end still to come, so "Now" and "Next"
-    /// move on by themselves. When the snapshot turns six hours old, WidgetKit
-    /// asks again: by then the app has usually written a newer one.
+    /// move on by themselves. Build 6K: the widget first reads today and
+    /// tomorrow itself, so a change in Calendar or Reminders shows up without
+    /// opening Holds, and asks again in 15 minutes. Until 6K it showed only
+    /// the app's snapshot and asked again after six hours. The app's snapshot
+    /// stays the fallback when the widget can't read (a locked iPhone after a
+    /// restart, no access, nothing set up yet).
     func getTimeline(in context: Context, completion: @escaping (Timeline<DayEntry>) -> Void) {
-        let now = Date()
-        let snapshot = WidgetSnapshotStore.load()
-        CalendarProbe.note(snapshot: snapshot, now: now)
-        guard let snapshot else {
-            completion(Timeline(entries: [DayEntry(date: now, snapshot: nil)], policy: .never))
-            return
+        Task {
+            let now = Date()
+            let kept = WidgetSnapshotStore.load()
+            var snapshot = kept
+            if let fresh = await WidgetReader.read(now: now, kept: kept) {
+                WidgetSnapshotStore.save(fresh)
+                snapshot = fresh
+            }
+            let next = now.addingTimeInterval(Self.refreshAfter)
+            guard let snapshot else {
+                completion(Timeline(entries: [DayEntry(date: now, snapshot: nil)], policy: .after(next)))
+                return
+            }
+            // Build 6K.1: right after a tap on the arrow, the tick first, then
+            // the arrow again a moment later. Both reloads that follow a tap
+            // (the system may ask twice) draw the same.
+            let tap = WidgetSnapshotStore.refreshTap()
+            let tickUntil = tap.at.map { $0.addingTimeInterval(Self.tickShown) }
+            var entries = snapshot.entryDates(from: now).map {
+                DayEntry(date: $0, snapshot: snapshot, refresh: RefreshState(turn: tap.turn))
+            }
+            if let tickUntil, tickUntil > now, !entries.isEmpty {
+                entries[0].refresh.done = true
+                entries.append(DayEntry(date: tickUntil, snapshot: snapshot, refresh: RefreshState(turn: tap.turn)))
+                entries.sort { $0.date < $1.date }
+            }
+            completion(Timeline(entries: entries, policy: .after(next)))
         }
-        let entries = snapshot.entryDates(from: now).map { DayEntry(date: $0, snapshot: snapshot) }
-        let staleAt = snapshot.madeAt.addingTimeInterval(WidgetSnapshot.staleAfter)
-        completion(Timeline(entries: entries, policy: staleAt > now ? .after(staleAt) : .atEnd))
     }
 }
 
-/// Decision 3 of stage 5: can the widget read the calendars itself? One line
-/// per timeline into the shared notes; the app copies them into its
-/// background log. Only reads, never asks for access.
-enum CalendarProbe {
-    nonisolated static func note(snapshot: WidgetSnapshot?, now: Date) {
-        let status = EKEventStore.authorizationStatus(for: .event)
-        var text = "Widget timeline. Calendar access in the widget: \(name(of: status))"
-        if status == .fullAccess {
-            let store = EKEventStore()
-            let calendar = Calendar.current
-            let start = calendar.startOfDay(for: now)
-            let end = calendar.date(byAdding: .day, value: 1, to: start) ?? now.addingTimeInterval(86_400)
-            let events = store.events(matching: store.predicateForEvents(withStart: start, end: end, calendars: nil))
-            text += ", \(store.calendars(for: .event).count) calendars, \(events.count) events today"
+/// Build 6K: the widget reads the day by itself, the way the app does it
+/// (`CalendarBridge.snapshot`, then `DayModel` folds each plan and its block
+/// into one row), with the setup the app leaves in the App Group. One line
+/// per read goes into the app's background log, so the first run also
+/// answers whether the widget may read reminders on its own.
+enum WidgetReader {
+    nonisolated static func read(now: Date, kept: WidgetSnapshot?) async -> WidgetSnapshot? {
+        guard let setup = WidgetSnapshotStore.loadSetup(), !setup.sourceIDs.isEmpty else {
+            WidgetSnapshotStore.noteFromWidget("Widget read skipped: no setup from the app yet", at: now)
+            return nil
         }
-        if let snapshot {
-            text += ". Snapshot \(Int(now.timeIntervalSince(snapshot.madeAt) / 60)) min old, \(snapshot.items.count) rows"
+        guard EKEventStore.authorizationStatus(for: .event) == .fullAccess else {
+            WidgetSnapshotStore.noteFromWidget(
+                "Widget read skipped: calendar access \(name(of: EKEventStore.authorizationStatus(for: .event)))", at: now)
+            return nil
+        }
+        let calendar = Calendar.current
+        let today = calendar.startOfDay(for: now)
+        guard let end = calendar.date(byAdding: .day, value: 2, to: today) else { return nil }
+        let bridge = CalendarBridge()
+        guard let read = try? bridge.snapshot(sourceIDs: setup.sourceIDs, keys: setup.keys,
+                                              targetID: setup.targetID, from: today, to: end)
+        else {
+            WidgetSnapshotStore.noteFromWidget("Widget read failed: a calendar is missing; kept the app's day", at: now)
+            return nil
+        }
+        let items = DayModel.items(sources: read.sources, target: read.target,
+                                   settings: setup.settings(from: today, to: end), from: today, to: end)
+        // An empty answer is not "no events": the system can lose calendars
+        // for a moment. The app's day stays while it still has rows to come.
+        if items.isEmpty, let kept, kept.items.contains(where: { $0.status != .reminder && $0.end > now }) {
+            WidgetSnapshotStore.noteFromWidget("Widget read 0 events; kept the app's day", at: now)
+            return nil
+        }
+        // nil: reminders on, but the widget can't read them; it keeps the
+        // ones it has.
+        var reminders: [ReminderItem]? = []
+        let reminderAccess = EKEventStore.authorizationStatus(for: .reminder)
+        if setup.showReminders {
+            reminders = reminderAccess == .fullAccess ? await bridge.reminders(from: today, to: end) : nil
+        }
+        var snapshot = WidgetSnapshot(madeAt: now, dayItems: items, reminders: reminders ?? [])
+        if reminders == nil, let kept {
+            snapshot = WidgetSnapshot(madeAt: now, items: snapshot.items + kept.items.filter { $0.status == .reminder })
+        }
+        let reminderPart: String
+        if !setup.showReminders {
+            reminderPart = "reminders off"
+        } else if let reminders {
+            reminderPart = "\(reminders.count) reminders"
         } else {
-            text += ". No snapshot yet"
+            reminderPart = "reminders not readable (access \(name(of: reminderAccess))), kept \(kept?.items.filter { $0.status == .reminder }.count ?? 0)"
         }
-        WidgetSnapshotStore.noteFromWidget(text, at: now)
+        WidgetSnapshotStore.noteFromWidget("Widget read the day itself: \(items.count) events, \(reminderPart)", at: now)
+        return snapshot
     }
 
     nonisolated private static func name(of status: EKAuthorizationStatus) -> String {
@@ -209,6 +300,7 @@ struct MyDayView: View {
     var body: some View {
         content
             .environment(\.colorScheme, isAccessory ? .dark : scheme)
+            .environment(\.refreshState, entry.refresh)
             .containerBackground(for: .widget) { background }
     }
 
@@ -276,7 +368,26 @@ private struct TodayColumn: View {
         let small = snapshot.smallRows(at: now, limit: stale ? 1 : WidgetSnapshot.smallRowLimit)
         let on = small.shown.isEmpty ? snapshot.goingOn(at: now) : nil
         VStack(alignment: .leading, spacing: 0) {
-            DateMark(date: now)
+            // Build 6K (mockup S6kWidgetTap v2, Anton 12:46): the arrow that
+            // reads the day again. Small: the arrow alone (S1); Medium: a 26 pt
+            // circle, level with "+" (M1). The date words shorten before they
+            // would reach it. Build 6K.2 (screenshots 13:06): centred on the
+            // date's row; on its bottom it hung up to 6 pt below the "29".
+            HStack(alignment: .center, spacing: 4) {
+                DateMark(date: now)
+                    .layoutPriority(1)
+                Spacer(minLength: 0)
+                if inMedium {
+                    RefreshButton(circle: 26)
+                } else {
+                    // Build 6K.3 (screenshot 13:10): the arrow's foot on the
+                    // line the "29" and the weekday stand on. Centred it sat
+                    // 10 px (≈3.3 pt) above that line, on the bottom 9 px below.
+                    RefreshButton()
+                        .offset(y: 3.3)
+                }
+            }
+            .frame(height: 32)
             VStack(alignment: .leading, spacing: 6) {
                 if !small.shown.isEmpty {
                     ShortList(rows: small, links: inMedium)
@@ -328,14 +439,12 @@ private struct OpenRow: View {
     let detail: String
     var link = false
 
+    /// Build 6K: a reminder's circle ticks it off in every size; the rest
+    /// of the row opens it, where the widget takes taps per row.
     var body: some View {
-        if link {
-            Link(destination: WidgetText.link(item)) {
-                WidgetRow(item: item, detail: detail, even: true)
-            }
-        } else {
-            WidgetRow(item: item, detail: detail, even: true)
-        }
+        WidgetRow(item: item, detail: detail, even: true,
+                  link: link ? WidgetText.link(item) : nil,
+                  tickID: item.status == .reminder ? item.reminderID : nil)
     }
 }
 
@@ -433,6 +542,12 @@ private struct WidgetRow: View {
     /// not, so the columns of Medium drifted apart row by row. With the same
     /// head, gap and row height, today's and tomorrow's rows stand in pairs.
     var even = false
+    /// Build 6K: the row opens this (Medium, Large); a reminder's circle
+    /// stays out of the link, so a tap on it ticks the reminder instead.
+    var link: URL? = nil
+    /// Build 6K: the reminder's id; its circle becomes a button that marks
+    /// it done in Reminders (`WidgetTickReminderIntent`).
+    var tickID: String? = nil
 
     /// 13 pt name + 1 + 11.5 pt time ≈ 30.2 pt, with 3 pt above and below.
     static let evenHeight: CGFloat = 36
@@ -440,10 +555,8 @@ private struct WidgetRow: View {
     var body: some View {
         if item.status == .reminder {
             HStack(spacing: 7) {
-                Circle()
-                    .strokeBorder(Ink.circle, lineWidth: 1.6)
-                    .frame(width: 12, height: 12)
-                text
+                tickMark
+                linked(text)
             }
             .padding(.horizontal, 6)
             .padding(.vertical, 3)
@@ -451,18 +564,50 @@ private struct WidgetRow: View {
             .background(RoundedRectangle(cornerRadius: 8).fill(Ink.reminderFill))
             .padding(.horizontal, -6)
         } else if even {
-            HStack(spacing: 7) {
-                StatusBar(status: item.status, width: 3)
-                text
-            }
-            .padding(.vertical, 3)
-            .frame(height: Self.evenHeight)
+            linked(
+                HStack(spacing: 7) {
+                    StatusBar(status: item.status, width: 3)
+                    text
+                }
+                .padding(.vertical, 3)
+                .frame(height: Self.evenHeight)
+            )
         } else {
             HStack(spacing: 7) {
                 StatusBar(status: item.status, width: 3)
                 text
             }
             .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    @ViewBuilder private func linked<Content: View>(_ content: Content) -> some View {
+        if let link {
+            Link(destination: link) { content }
+        } else {
+            content
+        }
+    }
+
+    /// The circle; with an id, a button with 6 pt more to tap on every side
+    /// that does not change the row's layout. While the intent runs, the
+    /// system dims what it marked as invalidatable.
+    @ViewBuilder private var tickMark: some View {
+        let ring = Circle()
+            .strokeBorder(Ink.circle, lineWidth: 1.6)
+            .frame(width: 12, height: 12)
+        if let tickID {
+            Button(intent: WidgetTickReminderIntent(reminderID: tickID)) {
+                ring
+                    .padding(6)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .padding(-6)
+            .invalidatableContent()
+            .accessibilityLabel("Mark as done")
+        } else {
+            ring
         }
     }
 
@@ -541,9 +686,12 @@ private struct TomorrowColumn: View {
                     .lineLimit(1)
                     .padding(.bottom, 2)
                 Spacer(minLength: 0)
-                PlusButton(size: 28)
+                // Build 6K.2: "+" centred in the 32 pt row, as the arrow on
+                // the left is; "Tomorrow · Mon" stays on the weekday's line.
+                PlusButton(size: 26)
+                    .frame(height: 32)
             }
-            .frame(height: 32)
+            .frame(height: 32, alignment: .bottom)
             Group {
                 if rows.shown.isEmpty {
                     FreeDay(day: day)
@@ -584,7 +732,11 @@ private struct LargeView: View {
             HStack(alignment: .top) {
                 DateMark(date: now, size: 34)
                 Spacer(minLength: 0)
-                PlusButton()
+                // Build 6K: the arrow and "+" the same size, 30 pt (Anton 12:42).
+                HStack(spacing: 8) {
+                    RefreshButton(circle: 30)
+                    PlusButton(size: 30)
+                }
             }
             VStack(alignment: .leading, spacing: 6) {
                 if !today.shown.isEmpty {
@@ -800,10 +952,48 @@ private struct StaleLine: View {
     }
 }
 
+/// Build 6K: reads Calendar and Reminders again at once. A tap on a button
+/// in a widget always reloads it, and outside its daily budget (Apple,
+/// "Keeping a widget up to date"). nil `circle`: the arrow alone (Small).
+private struct RefreshButton: View {
+    var circle: CGFloat? = nil
+    @Environment(\.refreshState) private var state
+
+    var body: some View {
+        Button(intent: WidgetRefreshIntent()) {
+            if let circle {
+                mark(size: (circle * 0.46).rounded())
+                    .frame(width: circle, height: circle)
+                    .background(Circle().fill(Ink.reminderFill))
+            } else {
+                mark(size: 12.5)
+                    .frame(width: 22, height: 22, alignment: .trailing)
+                    .contentShape(Rectangle())
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Read the day again")
+        .widgetAccentable()
+    }
+
+    /// Build 6K.1: one smooth turn per tap while the arrow becomes the
+    /// lavender tick (`Ink.workBar`, the lavender end of the Holds stroke),
+    /// and back without a turn. 0.9 s, inside the two seconds widgets allow.
+    private func mark(size: CGFloat) -> some View {
+        Image(systemName: state.done ? "checkmark" : "arrow.clockwise")
+            .font(.system(size: size, weight: state.done ? .bold : .semibold))
+            .foregroundStyle(state.done ? Ink.workBar : Ink.secondary)
+            .contentTransition(.symbolEffect(.replace))
+            .rotationEffect(.degrees(Double(state.turn) * 360))
+            .animation(.smooth(duration: 0.9), value: state)
+    }
+}
+
 /// "+" opens the New plan editor in the app.
 private struct PlusButton: View {
-    /// 36 in Large; 28 next to "Tomorrow" in Medium (6Ж).
-    var size: CGFloat = 36
+    /// 30 in Large and 26 next to "Tomorrow" in Medium since 6K, the size
+    /// of the arrow next to it (until then 36 and 28).
+    var size: CGFloat = 30
 
     var body: some View {
         Link(destination: WidgetLink.url(.newPlan)) {

@@ -31,6 +31,8 @@ struct RootView: View {
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
                 model.becameActive()
+                // Build 6K: free while Holds is in the foreground.
+                if model.isOnboarded { model.refreshWidgetNow() }
                 // Build G1: every time Holds comes onto the screen, in the background log.
                 if model.isOnboarded {
                     model.noteOpened()
@@ -40,8 +42,19 @@ struct RootView: View {
             }
             // iOS may stop the app once it leaves the screen: a move or a
             // deletion still counting down is written now.
-            if phase == .background {
+            // Build 6K: leaving the screen, the widget takes what changed here.
+            if phase == .inactive, model.isOnboarded {
+                // Build 6K.1: a move still counting down is written first, so
+                // the widget reads the new time, not the old one. A request
+                // from the background later may be ignored by iOS.
                 model.commitPendingChange()
+                model.refreshWidgetNow()
+            }
+            if phase == .background {
+                let hadChange = model.pendingChange != nil
+                model.commitPendingChange()
+                // A move written only now reaches the widget too (6K).
+                if hadChange { model.refreshWidgetNow() }
                 // The next background run is asked for each time Holds leaves the screen (build G).
                 model.scheduleBackgroundRefresh()
             }

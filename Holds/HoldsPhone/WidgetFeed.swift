@@ -36,4 +36,12 @@ final class WidgetFeed {
             WidgetCenter.shared.reloadAllTimelines()
         }
     }
+
+    /// Build 6K: Holds came onto the screen or is leaving it. While Holds is
+    /// in the foreground a reload does not count against the widget's daily
+    /// budget (Apple, "Keeping a widget up to date"), so the widget reads
+    /// the day again now, with whatever was changed in Holds.
+    func reloadNow() {
+        WidgetCenter.shared.reloadAllTimelines()
+    }
 }

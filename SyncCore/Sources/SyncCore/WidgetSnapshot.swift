@@ -30,9 +30,13 @@ public struct WidgetSnapshot: Codable, Equatable, Sendable {
         public let calendarID: String?
         public let eventID: String?
         public let occurrenceStart: Date?
+        /// A reminder's own id, so the widget can tick it off (build 6K).
+        /// Snapshots written before 6K have none.
+        public let reminderID: String?
 
         public init(title: String, start: Date, end: Date, isAllDay: Bool, status: Status,
-                    ref: EventRef? = nil) {
+                    ref: EventRef? = nil, reminderID: String? = nil) {
+            self.reminderID = reminderID
             self.title = title
             self.start = start
             self.end = end
@@ -118,7 +122,7 @@ public struct WidgetSnapshot: Codable, Equatable, Sendable {
                         isAllDay: row.isAllDay, status: status, ref: row.ref)
         }
         let moments = reminders.map {
-            Item(title: $0.title, start: $0.due, end: $0.due, isAllDay: false, status: .reminder)
+            Item(title: $0.title, start: $0.due, end: $0.due, isAllDay: false, status: .reminder, reminderID: $0.id)
         }
         self.init(madeAt: madeAt, items: items + moments)
     }
@@ -295,12 +299,83 @@ public struct WidgetSnapshot: Codable, Equatable, Sendable {
     }
 }
 
+/// What the widget needs to read the day by itself (build 6K): which
+/// calendars are the person's, which is the work one, and the rules My day
+/// folds a plan and its block by. The app keeps its settings; this is a copy
+/// for the widget, in the App Group.
+public struct WidgetSetup: Codable, Equatable, Sendable {
+    public var sourceIDs: [String]
+    /// Calendar id to the key of its source, as the blocks' markers carry it.
+    public var keys: [String: String]
+    /// The keys of `sourceIDs`: whose blocks count as this person's.
+    public var visibleKeys: [String]
+    public var targetID: String
+    public var blockTitle: String
+    public var skipAllDay: Bool
+    public var skipFree: Bool
+    public var skipDeclined: Bool
+    public var showReminders: Bool
+
+    public init(sourceIDs: [String], keys: [String: String], visibleKeys: [String], targetID: String,
+                blockTitle: String, skipAllDay: Bool, skipFree: Bool, skipDeclined: Bool, showReminders: Bool) {
+        self.sourceIDs = sourceIDs
+        self.keys = keys
+        self.visibleKeys = visibleKeys
+        self.targetID = targetID
+        self.blockTitle = blockTitle
+        self.skipAllDay = skipAllDay
+        self.skipFree = skipFree
+        self.skipDeclined = skipDeclined
+        self.showReminders = showReminders
+    }
+
+    /// The same settings the app builds My day with.
+    public func settings(from: Date, to: Date) -> SyncSettings {
+        SyncSettings(blockTitle: blockTitle, visibleSourceIDs: Set(visibleKeys), windowStart: from, windowEnd: to,
+                     skipAllDay: skipAllDay, skipFree: skipFree, skipDeclined: skipDeclined)
+    }
+}
+
 /// The snapshot file and the widget's own notes, in the App Group both the
 /// app and the widget can reach.
 public enum WidgetSnapshotStore {
     public static let appGroup = "group.de.ahodge.holds"
     static let fileName = "widget-snapshot.json"
     static let notesKey = "widgetNotes"
+    static let setupKey = "widgetSetup.v1"
+    static let refreshTurnKey = "widgetRefreshTurn"
+    static let refreshAtKey = "widgetRefreshAt"
+
+    /// Build 6K.1: a tap on the widget's arrow. Counted, so each tap turns
+    /// the arrow once more, and timed, so the tick shows only right after.
+    public static func noteRefreshTap(at date: Date = Date()) {
+        guard let defaults = UserDefaults(suiteName: appGroup) else { return }
+        defaults.set(defaults.integer(forKey: refreshTurnKey) + 1, forKey: refreshTurnKey)
+        defaults.set(date.timeIntervalSinceReferenceDate, forKey: refreshAtKey)
+    }
+
+    /// How many taps so far, and when the last one came.
+    public static func refreshTap() -> (turn: Int, at: Date?) {
+        guard let defaults = UserDefaults(suiteName: appGroup) else { return (0, nil) }
+        let seconds = defaults.double(forKey: refreshAtKey)
+        return (defaults.integer(forKey: refreshTurnKey),
+                seconds > 0 ? Date(timeIntervalSinceReferenceDate: seconds) : nil)
+    }
+
+    /// Build 6K: written by the app whenever it publishes the day; only when
+    /// something changed.
+    public static func saveSetup(_ setup: WidgetSetup) {
+        guard let defaults = UserDefaults(suiteName: appGroup), loadSetup() != setup,
+              let data = try? JSONEncoder().encode(setup) else { return }
+        defaults.set(data, forKey: setupKey)
+    }
+
+    public static func loadSetup() -> WidgetSetup? {
+        guard let defaults = UserDefaults(suiteName: appGroup), let data = defaults.data(forKey: setupKey) else {
+            return nil
+        }
+        return try? JSONDecoder().decode(WidgetSetup.self, from: data)
+    }
 
     public static var fileURL: URL? {
         FileManager.default

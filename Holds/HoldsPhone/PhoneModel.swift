@@ -370,7 +370,8 @@ final class PhoneModel {
         showReminders = on
         defaults.set(on, forKey: Keys.showReminders)
         reloadReminders()
-        if !on { publishWidget() }
+        // The widget learns the switch at once (6K); the reminders follow.
+        publishWidget()
     }
 
     /// Reads the reminders with a time from 45 days back to 400 ahead, the
@@ -1275,7 +1276,12 @@ final class PhoneModel {
 
     /// Today and tomorrow for the My day widget, from the same rows My day shows.
     func publishWidget() {
-        guard isOnboarded, isConfigured else { return }
+        guard isOnboarded, isConfigured, let targetID else { return }
+        // Build 6K: the widget reads the day itself, by the same setup.
+        WidgetSnapshotStore.saveSetup(WidgetSetup(
+            sourceIDs: activeSourceIDs, keys: sourceKeys, visibleKeys: activeKeys, targetID: targetID,
+            blockTitle: blockTitle, skipAllDay: skipAllDay, skipFree: skipFree, skipDeclined: skipDeclined,
+            showReminders: showReminders))
         let calendar = Calendar.current
         let today = calendar.startOfDay(for: Date())
         guard let end = calendar.date(byAdding: .day, value: 2, to: today) else { return }
@@ -1284,6 +1290,13 @@ final class PhoneModel {
             ? reminderCache?.filter { $0.due >= today && $0.due < end }
             : []
         widgetFeed.publish(dayItems(from: today, to: end), reminders: reminders)
+    }
+
+    /// Build 6K: the widget reads the day again right away, when Holds comes
+    /// onto the screen and when it leaves it.
+    func refreshWidgetNow() {
+        publishWidget()
+        widgetFeed.reloadNow()
     }
 
     /// What the widget wrote about itself, into the background log: can it
