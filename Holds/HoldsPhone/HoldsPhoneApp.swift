@@ -11,6 +11,9 @@ struct HoldsPhoneApp: App {
         let model = PhoneModel.shared
         _model = State(initialValue: model)
         BackgroundRefresh.register(model: model)
+        #if DEBUG && targetEnvironment(simulator)
+        DemoSeed.runIfAsked()  // screenshots only, see DemoSeed.swift
+        #endif
     }
 
     var body: some Scene {

@@ -23,3 +23,6 @@ xcuserdata/
 # Google sign-in client (stage 10). Kept out of the public repo, AGPL forks
 # must register their own client.
 private/
+
+# App Store screenshots: the originals hold personal calendar data
+holds-appstore/
