@@ -18,7 +18,13 @@ struct Options {
     var refreshWait = 0
     var timerMinutes = 15
     var writes = false
+    /// alarm-probe: "create", "check" or "remove".
+    var probeAction = "create"
 }
+
+/// Stage 10 probe: the only calendar alarm-probe touches.
+let probeCalendarTitle = "Holds Probe"
+let probeTitlePrefix = "Alarm probe"
 
 func fail(_ message: String) -> Never {
     FileHandle.standardError.write(Data(("Error: " + message + "\n").utf8))
@@ -29,6 +35,7 @@ func usage() -> Never {
     print("""
     holds-cli calendars
     holds-cli ids --source <id> [--days 14]
+    holds-cli alarm-probe --target <id> [--check | --remove]
     holds-cli plan --source <id> [--source <id>] --target <id> [--days 14] [--title "Busy 🔒"] [--refresh 20]
     holds-cli run  --source <id> [--source <id>] --target <id> [--days 14] [--title "Busy 🔒"] [--allow-mass-delete]
 
@@ -38,6 +45,9 @@ func usage() -> Never {
     run    makes the changes. Only a calendar named "\(allowedTargetTitle)" is accepted.
     watch  keeps running like the app will, until Ctrl+C. Without --write it only logs.
     ids    prints the identifiers of every event in one calendar, from yesterday on. Writes nothing.
+    alarm-probe  puts three test events tomorrow 09:00, 09:30 and 10:00 in "\(probeCalendarTitle)":
+           A leaves alerts untouched, B sets an empty alert list, C sets one alert far in the past.
+           --check prints their alerts, --remove deletes them. Only "\(probeCalendarTitle)" is accepted.
     """)
     exit(2)
 }
@@ -70,6 +80,8 @@ func parseOptions() -> Options {
             guard let minutes = Int(value(for: flag)), minutes >= 1, minutes <= 60 else { fail("--interval must be 1 to 60 minutes") }
             options.timerMinutes = minutes
         case "--write": options.writes = true
+        case "--check": options.probeAction = "check"
+        case "--remove": options.probeAction = "remove"
         default: fail("unknown option \(flag)")
         }
     }
@@ -145,6 +157,80 @@ struct HoldsCLI {
                       item:     \(event.calendarItemIdentifier)
                       event:    \(event.eventIdentifier ?? "nil")
                     """)
+                }
+            } catch {
+                fail("\(error)")
+            }
+
+        case "alarm-probe":
+            // Stage 10 probe: can a block written through the device calendar
+            // reach Google without the calendar's default notification?
+            guard !options.targetID.isEmpty else { usage() }
+            do {
+                let calendar = try bridge.calendar(id: options.targetID)
+                guard calendar.title == probeCalendarTitle else {
+                    fail("alarm-probe only touches a calendar named \"\(probeCalendarTitle)\". This one is \"\(calendar.title)\".")
+                }
+                let today = Calendar.current.startOfDay(for: Date())
+                let tomorrow = Calendar.current.date(byAdding: .day, value: 1, to: today)!
+                let dayAfter = Calendar.current.date(byAdding: .day, value: 2, to: today)!
+                let clock = DateFormatter()
+                clock.locale = Locale(identifier: "en_US_POSIX")
+                clock.dateFormat = "yyyy-MM-dd HH:mm"
+
+                func probeEvents() -> [EKEvent] {
+                    bridge.store.refreshSourcesIfNecessary()
+                    let predicate = bridge.store.predicateForEvents(withStart: tomorrow, end: dayAfter, calendars: [calendar])
+                    return bridge.store.events(matching: predicate)
+                        .filter { ($0.title ?? "").hasPrefix(probeTitlePrefix) }
+                        .sorted { $0.startDate < $1.startDate }
+                }
+                func describe(_ event: EKEvent) -> String {
+                    let alarms = event.alarms ?? []
+                    let list = alarms.map { alarm -> String in
+                        if let date = alarm.absoluteDate { return "at \(clock.string(from: date))" }
+                        return "\(Int(-alarm.relativeOffset / 60)) min before"
+                    }
+                    return "\(clock.string(from: event.startDate))  \(event.title ?? "")  alerts: \(alarms.isEmpty ? "none" : list.joined(separator: ", "))"
+                }
+
+                switch options.probeAction {
+                case "check":
+                    let events = probeEvents()
+                    print("\(events.count) probe events in \"\(calendar.title)\"")
+                    for event in events { print("  " + describe(event)) }
+
+                case "remove":
+                    let events = probeEvents()
+                    for event in events { try bridge.store.remove(event, span: .thisEvent, commit: false) }
+                    try bridge.store.commit()
+                    print("Removed \(events.count) probe events.")
+
+                default:
+                    guard probeEvents().isEmpty else {
+                        fail("probe events already exist for tomorrow. Run --check or --remove first.")
+                    }
+                    let variants: [(String, Int, (EKEvent) -> Void)] = [
+                        ("A, alerts untouched", 9 * 60, { _ in }),
+                        ("B, empty alert list", 9 * 60 + 30, { $0.alarms = [] }),
+                        ("C, one alert in the past", 10 * 60, {
+                            $0.alarms = [EKAlarm(absoluteDate: Date(timeIntervalSinceReferenceDate: -781_052_655))]
+                        }),
+                    ]
+                    for (name, minute, adjust) in variants {
+                        let event = EKEvent(eventStore: bridge.store)
+                        event.calendar = calendar
+                        event.title = "\(probeTitlePrefix) \(name)"
+                        event.startDate = tomorrow.addingTimeInterval(Double(minute) * 60)
+                        event.endDate = event.startDate.addingTimeInterval(20 * 60)
+                        event.notes = "Stage 10 alert probe. Safe to delete."
+                        adjust(event)
+                        try bridge.store.save(event, span: .thisEvent, commit: false)
+                    }
+                    try bridge.store.commit()
+                    print("Created 3 probe events tomorrow in \"\(calendar.title)\":")
+                    for event in probeEvents() { print("  " + describe(event)) }
+                    print("Wait 2 minutes, then open each one in Google Calendar in the browser and run --check.")
                 }
             } catch {
                 fail("\(error)")
