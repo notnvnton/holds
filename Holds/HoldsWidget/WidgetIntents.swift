@@ -3,7 +3,7 @@ import CalendarBridge
 import SyncCore
 import WidgetKit
 
-// Build 6K, mockup S6kWidgetTap v2 ("ок" Anton 2026-11-29 12:46): the two
+// Build 6K, mockup S6kWidgetTap v2 ("ok" Anton 2026-11-29 12:46): the two
 // buttons in the widget. They run in the widget itself; when `perform`
 // returns, the system always reloads the widget (Apple, "Adding
 // interactivity to widgets and Live Activities"), and that reload does not

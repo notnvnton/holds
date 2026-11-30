@@ -144,7 +144,7 @@ final class WidgetMoreTests: XCTestCase {
         XCTAssertEqual(small.hiddenUntil, at("2026-11-28 16:00"))
     }
 
-    // Build 6Ж: Medium shows tomorrow by the same rule (mockup S6fWidgetMedium, variant A).
+    // Build 6Zh: Medium shows tomorrow by the same rule (mockup S6fWidgetMedium, variant A).
 
     /// Tomorrow's timed rows only: not all-day, not one that began today.
     func testTomorrowRowsLeaveOutAllDayAndTonight() {

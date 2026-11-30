@@ -18,7 +18,7 @@ import WidgetKit
 // apart from plans and meetings. The Lock Screen is unchanged.
 // Build 6E, mockup S6eWidgetSmall (variant A, approved 2026-11-28 16:26):
 // Small shows up to two rows, then "+N more, until 22:00".
-// Build 6Ж, mockup S6fWidgetMedium (variant A, approved 2026-11-28 16:41):
+// Build 6Zh, mockup S6fWidgetMedium (variant A, approved 2026-11-28 16:41):
 // Medium shows today on the left, as Small does, and tomorrow on the right.
 
 struct MyDayWidget: Widget {
@@ -358,7 +358,7 @@ private struct SmallView: View {
     }
 }
 
-/// Today as Small shows it (6E). Since 6Ж also Medium's left column, where
+/// Today as Small shows it (6E). Since 6Zh also Medium's left column, where
 /// rows open their events, the quiet line is smaller to fit half the width,
 /// and tomorrow has its own column instead of the "Tomorrow 09:00" line.
 private struct TodayColumn: View {
@@ -540,7 +540,7 @@ private struct WidgetRow: View {
     var titleSize: CGFloat = 13
     var detailSize: CGFloat = 11.5
     /// A plan or meeting as tall as a reminder, its name at the same height
-    /// (6Ж.1, Anton 16:48: tomorrow's rows sat higher than today's). A
+    /// (6Zh.1, Anton 16:48: tomorrow's rows sat higher than today's). A
     /// reminder's name sits 3 pt into its box; without this a plan's name
     /// starts at the top. Small, Medium and, since 6L, Large.
     /// Build 6L: one fixed height for both kinds. A reminder's row could be
@@ -669,9 +669,9 @@ private struct HiddenLine: View {
     }
 }
 
-/// 2 · Medium (build 6Ж, mockup S6fWidgetMedium, variant A, approved
+/// 2 · Medium (build 6Zh, mockup S6fWidgetMedium, variant A, approved
 /// 2026-11-28 16:41): today on the left, as in Small, and tomorrow on the
-/// right by the same rule, "+" next to its head. Until 6Ж: the day's count
+/// right by the same rule, "+" next to its head. Until 6Zh: the day's count
 /// on the left and the next three rows on the right (6B).
 private struct MediumView: View {
     let snapshot: WidgetSnapshot
@@ -801,7 +801,7 @@ private struct LargeView: View {
     }
 }
 
-/// "Nothing planned · A free Monday" when tomorrow is empty (6Ж; shared
+/// "Nothing planned · A free Monday" when tomorrow is empty (6Zh; shared
 /// with Large in 6L).
 private struct FreeDay: View {
     let day: Date
@@ -823,7 +823,7 @@ private struct FreeDay: View {
 /// and what it means. On the Lock Screen iOS draws it in one colour.
 private struct QuietBlock: View {
     let quiet: WidgetSnapshot.Quiet
-    /// Half of Medium (6Ж): the row sizes, so it fits next to tomorrow.
+    /// Half of Medium (6Zh): the row sizes, so it fits next to tomorrow.
     var compact = false
 
     var body: some View {

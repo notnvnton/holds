@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Build 6D.2, Anton 2026-11-28 14:21 ("glow ... куда-то вверх уехал"): the
+/// Build 6D.2, Anton 2026-11-28 14:21 ("the glow slid up somewhere"): the
 /// circle of a reminder drawn as a shape, not as the SF Symbol. The symbol's
 /// ring sat 0.35 pt below the centre of its frame (screenshot 14:19, measured:
 /// ring centre 151.25 px, glow and row centre 150.5 px at 2x), so a glow on

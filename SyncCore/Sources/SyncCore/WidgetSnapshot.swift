@@ -226,7 +226,7 @@ public struct WidgetSnapshot: Codable, Equatable, Sendable {
         return SmallRows(shown: shown, hidden: Array(coming.dropFirst(shown.count)))
     }
 
-    /// Tomorrow by the same rule, for Medium's right column (build 6Ж, mockup
+    /// Tomorrow by the same rule, for Medium's right column (build 6Zh, mockup
     /// S6fWidgetMedium, variant A, Anton 2026-11-28 16:41): timed rows that
     /// start tomorrow, at most `limit`, the rest hidden. All-day rows are
     /// left out, as today; a row that began today is today's.

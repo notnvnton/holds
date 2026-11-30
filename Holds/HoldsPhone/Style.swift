@@ -25,12 +25,12 @@ enum Space {
     static let noteBand: CGFloat = 14
 }
 
-/// Build 6D, mockup "iPhone v2 · Light theme" (S6dLight, "ок" Anton
+/// Build 6D, mockup "iPhone v2 · Light theme" (S6dLight, "ok" Anton
 /// 2026-11-28 13:13): Holds follows the iPhone's appearance, as the Mac
 /// does, with no switch of its own. Every colour below is the approved dark
 /// one, with its light twin from the Mac's light look. Greys for text are
 /// darker in light than the same alpha would give, so they keep a contrast
-/// of 4.5:1 on the light background [ОЦЕНКА: worked out by hand, check with
+/// of 4.5:1 on the light background [estimate: worked out by hand, check with
 /// Accessibility Inspector].
 enum Tone {
     static let base = HoldsPalette.adaptive(dark: HoldsPalette.rgb(22, 23, 27), light: HoldsPalette.rgb(246, 247, 249))

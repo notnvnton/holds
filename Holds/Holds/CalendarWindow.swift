@@ -587,7 +587,7 @@ private struct PanelEventCard: View {
 }
 
 /// "Quit Holds?", shared by the big window and the menu bar. Build D1.3
-/// (Anton 2026-11-28 18:09: the menu "не должно менять оттенок"): no
+/// (Anton 2026-11-28 18:09: the menu "must not change its tint"): no
 /// frosted, dimmed layer under the card any more, the window keeps its
 /// look, as behind a macOS sheet. The card is opaque with its own shadow.
 /// An all but invisible layer still takes the clicks around the card.

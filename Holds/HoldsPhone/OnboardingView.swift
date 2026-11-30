@@ -374,7 +374,7 @@ struct SkipRules: View {
 // MARK: 3½. Reminders (build 6L)
 
 /// "Show your reminders in Holds?" (wording Anton, 2026-11-29 10:42; mockup
-/// S6lOnbWidget, "ок" 12:05). The Settings switch was easy to miss. "Turn on"
+/// S6lOnbWidget, "ok" 12:05). The Settings switch was easy to miss. "Turn on"
 /// asks iOS for access; with it, a tick and Continue; refused, a line that
 /// it can be turned on later in Settings. "Not now" goes on to Preview.
 private struct RemindersStep: View {

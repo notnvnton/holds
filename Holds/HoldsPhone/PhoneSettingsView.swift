@@ -329,7 +329,7 @@ private struct CloudStatusRow: View {
                         .foregroundStyle(.tertiary)
                 }
             }
-            // D4.2 (Anton 18:58 «слева»): the bubble opens to the left of the
+            // D4.2 (Anton 18:58: "on the left"): the bubble opens to the left of the
             // status, its arrow on its right edge pointing at it. Below the
             // row iOS pushed it against the screen edge (18:55). The edge is
             // honoured since the iOS 18 SDK; before, iOS chose it.

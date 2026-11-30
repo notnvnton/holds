@@ -1,6 +1,6 @@
 #!/bin/zsh
 # Holds for the Mac: build in Release and install into /Applications, without
-# opening Xcode. The same steps as "Сборка и установка беты (Mac)" in the plan:
+# opening Xcode. The same steps as "Building and installing the beta (Mac)" in the plan:
 # archive, copy the app out of the archive (as Distribute App > Copy App does),
 # keep the installed app as backups/Holds-before-beta.app, start the new one.
 #

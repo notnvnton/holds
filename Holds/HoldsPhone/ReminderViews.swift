@@ -8,7 +8,7 @@ import SyncCore
 // Build 5F, mockup "Tap the circle", agreed 2026-11-27 23:09: the circle
 // itself ticks the reminder in Day, Month and the sheet; 3 Days, too
 // narrow, keeps a tap for the sheet.
-// Build 6D.2, mockup S6d2Reminders ("да" Anton 2026-11-28 14:03): "+N" and
+// Build 6D.2, mockup S6d2Reminders ("yes" Anton 2026-11-28 14:03): "+N" and
 // "2 reminders" unfold the list of the whole group (`ReminderFoldPanel`),
 // where the circle ticks and the title opens the sheet; a soft glow lights
 // the circle while the finger is on it (`DayPageController`).

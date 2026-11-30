@@ -24,7 +24,7 @@ nonisolated struct SyncNowIntent: AppIntent {
     /// Silent (build 6B). From 5F2 to 6A it said what the pass did, and the
     /// automation that runs it each time Calendar closes then showed
     /// "Holds is in sync." with a Done button every time (Anton, 2026-11-28
-    /// 09:13: "такой попап людей будет бесить"). The spoken answer moved to
+    /// 09:13: "a popup like this will annoy people"). The spoken answer moved to
     /// `SyncAloudIntent`, which only the Siri phrase runs. The type keeps its
     /// name, so shortcuts already made with it stay as they are.
     @MainActor

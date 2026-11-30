@@ -4,7 +4,7 @@ import SyncCore
 
 // Moved here from the iPhone's EventSheetView (build E) in the first build of
 // stage 6, so the Mac's details card (mockup MacDetails2, 2026-11-28) reads
-// the same fields in the same way: Anton, 2026-11-28, "должно быть консистентно".
+// the same fields in the same way: Anton, 2026-11-28, "it must be consistent".
 
 /// Everything a details screen or card shows, read once from the event.
 public struct EventDetails: Equatable {

@@ -3,7 +3,7 @@ import SwiftUI
 import SyncCore
 
 // Build 6D, mockup "Mac · Reminders in menu bar and window" (S6dMacReminders,
-// "ок" Anton 2026-11-28 13:13): reminders with a time, as on iPhone. A slim
+// "ok" Anton 2026-11-28 13:13): reminders with a time, as on iPhone. A slim
 // row with a circle at the reminder's time, over the events; no block, not
 // counted in the day's summary. The circle ticks it: a sage check, the
 // title fades, and after 0.6 s it is written as done in Reminders.
@@ -12,7 +12,7 @@ import SyncCore
 // own. The grid's one mouse handler finds them by their frames
 // (`MacReminderLook.rect`), and only `ReminderHoverLayer` follows the pointer.
 //
-// Build 6D.2, mockup S6d2Reminders ("да" Anton 2026-11-28 14:03): a click on
+// Build 6D.2, mockup S6d2Reminders ("yes" Anton 2026-11-28 14:03): a click on
 // the row opens the reminder's card (`ReminderCard`), as for a plan; "+N"
 // unfolds the list of the whole group (`MacReminderFold`), where the circle
 // ticks too; the soft ring became a glow (`TickGlow`) that fades in and out,
@@ -199,8 +199,8 @@ struct MacReminderMoreChip: View {
     }
 }
 
-/// Build 6D.2 (Anton 14:03: "появление кольца должно быть как glow эффект
-/// плавно"): a soft sage light around the circle, in place of the ring.
+/// Build 6D.2 (Anton 14:03: "the ring should appear smoothly, like a glow"):
+/// a soft sage light around the circle, in place of the ring.
 struct TickGlow: View {
     /// The circle's size it lights up.
     var size: CGFloat = MacReminderLook.circleSize

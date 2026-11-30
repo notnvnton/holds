@@ -1,6 +1,6 @@
 import Foundation
 
-/// Release 1.0 (12), mockup SReleaseLinks ("ок" Anton 2026-11-30 17:46): the
+/// Release 1.0 (12), mockup SReleaseLinks ("ok" Anton 2026-11-30 17:46): the
 /// links at the end of Settings on Mac and iPhone. The pages live on
 /// ahodge.de as flat files, because a folder named "holds" could shadow the
 /// Holds page itself.
