@@ -14,11 +14,31 @@
     {
       "kind": "local",
       "path": "../SyncCore",
+    }, {
+      "kind": "remote",
+      "repository": "https://github.com/sparkle-project/Sparkle",
+      "version": {
+        "up-to-next-major-version": "2.10.1",
+      },
     },
   ],
   "files": [
     { "path": "HoldsWidgetExtension.entitlements" },
-    { "kind": "folder", "path": "Holds", "target-membership": [ "Holds" ] },
+    {
+      "kind": "folder",
+      "path": "Holds",
+      "target-membership": [
+        "Holds",
+      ],
+      "membership-exceptions": [
+        {
+          "target": "Holds",
+          "exclusions": [
+            "Info.plist",
+          ],
+        },
+      ],
+    },
     {
       "kind": "folder",
       "path": "HoldsPhone",
@@ -83,6 +103,10 @@
           "product-name": "SyncCore",
           "build-phase": { "build-phase": "frameworks" },
         }, {
+          "package": "Sparkle",
+          "product-name": "Sparkle",
+          "build-phase": { "build-phase": "frameworks" },
+        }, {
           "package": "SyncCore",
           "product-name": "HoldsUI",
           "build-phase": { "build-phase": "frameworks" },
@@ -97,7 +121,7 @@
         "ENABLE_HARDENED_RUNTIME": "YES",
         "ENABLE_INCOMING_NETWORK_CONNECTIONS": "NO",
         "ENABLE_OUTGOING_NETWORK_CONNECTIONS[config=Debug]": "YES",
-        "ENABLE_OUTGOING_NETWORK_CONNECTIONS[config=Release]": "NO",
+        "ENABLE_OUTGOING_NETWORK_CONNECTIONS[config=Release]": "YES",
         "ENABLE_PREVIEWS": "YES",
         "ENABLE_RESOURCE_ACCESS_AUDIO_INPUT": "NO",
         "ENABLE_RESOURCE_ACCESS_BLUETOOTH": "NO",
@@ -109,6 +133,7 @@
         "ENABLE_RESOURCE_ACCESS_USB": "NO",
         "ENABLE_USER_SELECTED_FILES": "readonly",
         "GENERATE_INFOPLIST_FILE": "YES",
+        "INFOPLIST_FILE": "Holds/Info.plist",
         "INFOPLIST_KEY_CFBundleDisplayName": "Holds",
         "INFOPLIST_KEY_LSUIElement": "YES",
         "INFOPLIST_KEY_NSCalendarsFullAccessUsageDescription": "Holds reads your personal plans and adds placeholder blocks to the calendar you choose.",
@@ -177,13 +202,13 @@
         "ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME": "AccentColor",
         "CODE_SIGN_ENTITLEMENTS": "HoldsPhone/HoldsPhone.entitlements",
         "CODE_SIGN_STYLE": "Automatic",
-        "CURRENT_PROJECT_VERSION": "11",
+        "CURRENT_PROJECT_VERSION": "12",
         "DEVELOPMENT_TEAM": "U28AHSTDJ3",
         "ENABLE_PREVIEWS": "YES",
         "GENERATE_INFOPLIST_FILE": "YES",
         "INFOPLIST_FILE": "HoldsPhone/Info.plist",
         "INFOPLIST_KEY_CFBundleDisplayName": "Holds",
-        "INFOPLIST_KEY_NSCalendarsFullAccessUsageDescription": "Holds reads your personal plans and adds placeholder blocks to the calendar you choose",
+        "INFOPLIST_KEY_NSCalendarsFullAccessUsageDescription": "Holds reads your personal plans and adds placeholder blocks to the calendar you choose.",
         "INFOPLIST_KEY_UIApplicationSceneManifest_Generation": "YES",
         "INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents": "YES",
         "INFOPLIST_KEY_UILaunchScreen_Generation": "YES",
@@ -299,7 +324,7 @@
     "CLANG_WARN_UNREACHABLE_CODE": "YES",
     "CLANG_WARN__DUPLICATE_METHOD_MATCH": "YES",
     "COPY_PHASE_STRIP": "NO",
-    "CURRENT_PROJECT_VERSION": "11",
+    "CURRENT_PROJECT_VERSION": "12",
     "DEAD_CODE_STRIPPING": "YES",
     "DEBUG_INFORMATION_FORMAT[config=Debug]": "dwarf",
     "DEBUG_INFORMATION_FORMAT[config=Release]": "dwarf-with-dsym",

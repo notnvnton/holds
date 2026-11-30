@@ -146,7 +146,7 @@ struct SettingsView: View {
                 }
 
                 // Build D1 (mockup S6gMacQuit): the sync log, moved here from
-                // the menu bar's Activity. Temporary, for testing.
+                // the menu bar's Activity. Kept for support (release 1.0).
                 Section("Help") {
                     HStack {
                         Text("Sync log")
@@ -160,7 +160,22 @@ struct SettingsView: View {
                             }
                         }
                     }
-                    Text("The last 100 sync steps on this Mac. When blocks look wrong, copy them and paste them into a message. Temporary, for testing.")
+                    Text("The last 100 sync steps on this Mac. When blocks look wrong, copy them and send them to support.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
+                // Release 1.0 (12), mockup SReleaseLinks: version, updates,
+                // privacy policy and support, the same links as on iPhone.
+                Section("About") {
+                    HStack {
+                        Text(HoldsLinks.versionLine().replacingOccurrences(of: "Holds ", with: "Version "))
+                        Spacer()
+                        Button("Check for Updates…") { Updater.shared.checkForUpdates() }
+                    }
+                    Link(destination: HoldsLinks.privacy) { LinkRow(title: "Privacy Policy") }
+                    Link(destination: HoldsLinks.support) { LinkRow(title: "Support") }
+                    Text("Holds looks for a new version once a day and asks before it installs one.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -179,5 +194,22 @@ struct SettingsView: View {
         .sheet(item: Binding(get: { model.sourceQuestion }, set: { _ in })) { question in
             SourceQuestionSheet(model: model, question: question)
         }
+    }
+}
+
+/// A row in About that opens a page or an email (release 1.0, 12).
+private struct LinkRow: View {
+    let title: String
+
+    var body: some View {
+        HStack {
+            Text(title)
+                .foregroundStyle(.primary)
+            Spacer()
+            Image(systemName: "arrow.up.right")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+        .contentShape(Rectangle())
     }
 }

@@ -203,6 +203,14 @@ struct PhoneSettingsView: View {
                         .disabled(!model.writesBlocks)
                         .opacity(model.writesBlocks ? 1 : 0.5)
                     }
+
+                    // Release 1.0 (12), mockup SReleaseLinks: the same links
+                    // as in Mac Settings, with the version for support mail.
+                    GroupCard(label: "Holds", note: HoldsLinks.versionLine()) {
+                        LinkButtonRow(title: "Privacy Policy", url: HoldsLinks.privacy)
+                        RowDivider()
+                        LinkButtonRow(title: "Support", url: HoldsLinks.support)
+                    }
                 }
                 .padding(.horizontal, Space.screen)
                 .padding(.vertical, 24)
@@ -417,5 +425,32 @@ private struct TargetPicker: View {
         .background(HoldsBackground())
         .navigationTitle("Write blocks to")
         .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+/// A row that opens a page in Safari or a new email (release 1.0, 12).
+private struct LinkButtonRow: View {
+    let title: String
+    let url: URL
+    @Environment(\.openURL) private var openURL
+
+    var body: some View {
+        Button {
+            openURL(url)
+        } label: {
+            HStack {
+                Text(title)
+                    .font(.system(size: 17))
+                    .foregroundStyle(Tone.link)
+                Spacer()
+                Image(systemName: "arrow.up.right")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Tone.link)
+            }
+            .frame(height: Space.rowHeight)
+            .padding(.horizontal, Space.card)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 }

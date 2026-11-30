@@ -15,6 +15,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Spotlight, Xcode): menu bar and the big window.
     func applicationDidFinishLaunching(_ notification: Notification) {
         if !launchedAtLogin { launchedAtLogin = Self.isLoginLaunch() }
+        Updater.shared.start()  // release 1.0 (12): daily update checks
         let time = ClockText.time(Date())
         model.launchNote = launchedAtLogin ? "Started at login, \(time)" : "Started by you, \(time)"
         if launchedAtLogin {
