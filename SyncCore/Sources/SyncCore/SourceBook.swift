@@ -84,7 +84,7 @@ public struct SourceBook: Codable, Equatable, Sendable {
         title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     }
 
-    static func sameName(_ a: String, _ b: String) -> Bool {
+    public static func sameName(_ a: String, _ b: String) -> Bool {
         let left = normalized(a)
         return !left.isEmpty && left == normalized(b)
     }

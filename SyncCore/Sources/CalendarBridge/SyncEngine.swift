@@ -344,7 +344,10 @@ public final class SyncEngine {
             lastError = nil
         } catch {
             lastError = "\(error)"
-            note("\(label(reason)): failed, \(error). No deletions were made.")
+            // Build 6R: say what this pass did before it failed; until then
+            // the line always said "No deletions were made".
+            let done = lastChanges
+            note("\(label(reason)): failed, \(error). This pass made: created \(done.created), deleted \(done.deleted), renamed \(done.renamed)")
         }
     }
 
@@ -353,7 +356,15 @@ public final class SyncEngine {
             note("\(label(reason)): would create \(plan.create.count), delete \(plan.deleteIDs.count), rename \(plan.renameIDs.count) (dry run)")
             return
         }
-        let result = try bridge.apply(plan, snapshot: snapshot, targetID: config.targetID, blockTitle: config.blockTitle)
+        let result: ApplyResult
+        do {
+            result = try bridge.apply(plan, snapshot: snapshot, targetID: config.targetID, blockTitle: config.blockTitle)
+        } catch BridgeError.partlyApplied(let done, let message) {
+            lastChanges.created += done.created
+            lastChanges.deleted += done.deleted
+            lastChanges.renamed += done.renamed
+            throw BridgeError.partlyApplied(done, message)
+        }
         lastChanges.created += result.created
         lastChanges.deleted += result.deleted
         lastChanges.renamed += result.renamed

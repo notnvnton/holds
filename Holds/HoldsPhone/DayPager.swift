@@ -836,7 +836,8 @@ final class DayPageController: UIViewController, UIScrollViewDelegate, UIContext
         let identifier = "\(Self.newPlanPrefix)\(slot.index)|\(start.timeIntervalSinceReferenceDate)"
         return UIContextMenuConfiguration(identifier: identifier as NSString, previewProvider: nil) { [weak self] _ in
             UIMenu(children: [
-                UIAction(title: "New plan at \(ClockText.time(start))", image: UIImage(systemName: "plus")) { _ in
+                // Build 6R: "New plan", as on the Mac, where the time had to go.
+                UIAction(title: "New plan", image: UIImage(systemName: "plus")) { _ in
                     self?.create(start)
                 },
             ])

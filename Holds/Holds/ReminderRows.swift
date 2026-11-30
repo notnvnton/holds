@@ -208,17 +208,20 @@ struct TickGlow: View {
 
     var body: some View {
         let sage = MacReminderLook.tick(scheme)
+        // Build 6R (Anton 2026-11-30 12:42): with `.plusLighter` the glow
+        // mixed with what lies behind the window, and the menu bar window's
+        // glass turned see-through while it showed. Plain blending, a little
+        // stronger in dark appearance to keep the same light.
         ZStack {
             Circle()
-                .fill(sage.opacity(scheme == .dark ? 0.55 : 0.32))
+                .fill(sage.opacity(scheme == .dark ? 0.7 : 0.32))
                 .frame(width: size + 10, height: size + 10)
                 .blur(radius: 5)
             Circle()
-                .strokeBorder(sage.opacity(scheme == .dark ? 0.6 : 0.5), lineWidth: 1)
+                .strokeBorder(sage.opacity(scheme == .dark ? 0.75 : 0.5), lineWidth: 1)
                 .frame(width: size + 4, height: size + 4)
                 .blur(radius: 0.7)
         }
-        .blendMode(scheme == .dark ? .plusLighter : .normal)
         .frame(width: size + 22, height: size + 22)
         .allowsHitTesting(false)
         .accessibilityHidden(true)
@@ -230,6 +233,8 @@ struct TickGlow: View {
 /// follows the mouse.
 struct ReminderHoverLayer: View {
     let pointer: GridPointer
+
+    static let tipFill = HoldsPalette.adaptive(dark: HoldsPalette.rgb(48, 49, 54), light: HoldsPalette.rgb(255, 255, 255))
 
     private var region: ReminderRegion? {
         if case .reminder(let region, true)? = pointer.target { return region }
@@ -249,7 +254,9 @@ struct ReminderHoverLayer: View {
                     .foregroundStyle(.primary)
                     .padding(.horizontal, 7)
                     .padding(.vertical, 3)
-                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 5))
+                    // Build 6R: a plain fill; a material here is a second
+                    // see-through layer on the window's glass.
+                    .background(RoundedRectangle(cornerRadius: 5).fill(Self.tipFill))
                     .overlay(RoundedRectangle(cornerRadius: 5).stroke(Color.primary.opacity(0.12), lineWidth: 0.5))
                     .shadow(color: .black.opacity(0.2), radius: 4, y: 2)
                     .fixedSize()

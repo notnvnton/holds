@@ -6,12 +6,17 @@ public enum BridgeError: Error, CustomStringConvertible {
     case calendarNotFound(String)
     case targetIsAlsoSource
     case targetNotWritable(String)
+    /// Build 6R: a write failed part of the way. What was done before it is
+    /// saved, so the store never keeps half a plan waiting for the next save.
+    case partlyApplied(ApplyResult, String)
 
     public var description: String {
         switch self {
         case .calendarNotFound(let id): return "Calendar not found: \(id)"
         case .targetIsAlsoSource: return "The target calendar cannot also be a source."
         case .targetNotWritable(let title): return "Calendar is read-only: \(title)"
+        case .partlyApplied(let done, let error):
+            return "\(error). Done before it: created \(done.created), deleted \(done.deleted), renamed \(done.renamed)"
         }
     }
 }
@@ -43,7 +48,7 @@ public enum CalendarAccess: Equatable, Sendable {
     case notDetermined, full, writeOnly, denied, restricted
 }
 
-public struct ApplyResult {
+public struct ApplyResult: Sendable {
     public var created = 0
     public var deleted = 0
     public var renamed = 0
@@ -136,6 +141,9 @@ public final class CalendarBridge {
             let predicate = store.predicateForEvents(withStart: from, end: to, calendars: [sourceCalendar])
             for event in store.events(matching: predicate) {
                 let isBlock = Marker(notes: event.notes) != nil
+                // Build 6R: only a block Holds could have written is skipped
+                // as a block; an invitation carrying the text still counts.
+                let isHoldsBlock = Self.marker(of: event) != nil
                 let canMove = sourceCalendar.allowsContentModifications
                     && !event.isAllDay
                     && !event.hasAttendees
@@ -158,7 +166,7 @@ public final class CalendarBridge {
                     isAllDay: event.isAllDay,
                     isFree: event.availability == .free,
                     isDeclined: Self.isDeclinedByMe(event),
-                    hasHoldsMarker: isBlock,
+                    hasHoldsMarker: isHoldsBlock,
                     move: move,
                     ref: event.eventIdentifier.map {
                         EventRef(calendarID: sourceID, eventID: $0, occurrenceStart: event.startDate)
@@ -180,7 +188,9 @@ public final class CalendarBridge {
                 id: id,
                 interval: Interval(start: event.startDate, end: event.endDate),
                 title: event.title ?? "",
-                notes: event.notes,
+                // Build 6R: an event Holds could not have written keeps no
+                // notes here, so nothing downstream reads a copied marker.
+                notes: Self.marker(of: event) != nil ? event.notes : nil,
                 isAllDay: event.isAllDay,
                 ref: event.eventIdentifier.map {
                     EventRef(calendarID: targetID, eventID: $0, occurrenceStart: event.startDate)
@@ -209,40 +219,53 @@ public final class CalendarBridge {
                 result.skipped.append("not in target calendar: \(id)")
                 return nil
             }
-            guard Marker(notes: event.notes) != nil else {
+            guard Self.marker(of: event) != nil else {
                 result.skipped.append("no Holds marker: \(id)")
                 return nil
             }
             return event
         }
 
-        for id in plan.deleteIDs {
-            guard let event = ownBlock(id) else { continue }
-            try store.remove(event, span: .thisEvent, commit: false)
-            result.deleted += 1
-        }
+        do {
+            for id in plan.deleteIDs {
+                guard let event = ownBlock(id) else { continue }
+                try store.remove(event, span: .thisEvent, commit: false)
+                result.deleted += 1
+            }
 
-        for id in plan.renameIDs {
-            guard let event = ownBlock(id) else { continue }
-            event.title = blockTitle
-            try store.save(event, span: .thisEvent, commit: false)
-            result.renamed += 1
-        }
+            for id in plan.renameIDs {
+                guard let event = ownBlock(id) else { continue }
+                event.title = blockTitle
+                try store.save(event, span: .thisEvent, commit: false)
+                result.renamed += 1
+            }
 
-        for block in plan.create {
-            let event = EKEvent(eventStore: store)
-            event.calendar = targetCalendar
-            event.title = block.title
-            event.startDate = block.interval.start
-            event.endDate = block.interval.end
-            event.notes = block.notes
-            event.availability = .busy
-            try store.save(event, span: .thisEvent, commit: false)
-            result.created += 1
-        }
+            for block in plan.create {
+                let event = EKEvent(eventStore: store)
+                event.calendar = targetCalendar
+                event.title = block.title
+                event.startDate = block.interval.start
+                event.endDate = block.interval.end
+                event.notes = block.notes
+                event.availability = .busy
+                try store.save(event, span: .thisEvent, commit: false)
+                result.created += 1
+            }
 
-        try store.commit()
+            try store.commit()
+        } catch {
+            // Build 6R: save the checked part now. Left uncommitted, it would
+            // be saved by whatever commits next, a moved plan for example.
+            try? store.commit()
+            throw BridgeError.partlyApplied(result, "\(error)")
+        }
         return result
+    }
+
+    /// Build 6R: the marker of an event Holds could have written: single,
+    /// without guests (`Marker.ofBlock`).
+    static func marker(of event: EKEvent) -> Marker? {
+        Marker.ofBlock(notes: event.notes, hasAttendees: event.hasAttendees, isRecurring: event.hasRecurrenceRules)
     }
 
     /// The occurrence the person tapped, to show it in the system's event

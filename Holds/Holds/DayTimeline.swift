@@ -116,8 +116,16 @@ struct DayTimeline: View {
                             // takes the pointer away, and its items must not change.
                             .onContinuousHover { phase in
                                 guard case .active(let location) = phase else { return }
-                                let current = target(at: location, in: hitRegions, reminders: reminderHits,
+                                var current = target(at: location, in: hitRegions, reminders: reminderHits,
                                                      more: moreHits)
+                                // Build 6R (Time Profiler 2026-11-30): the empty quarter hour under
+                                // the pointer is kept aside, so crossing one no longer rebuilds the
+                                // menu and its watchers every few points; only moving onto or off
+                                // an event, a reminder or "+N" does.
+                                if case .slot(let slot) = current {
+                                    pointer.slot = slot
+                                    current = .slot(GridSlot.anywhere)
+                                }
                                 if current != pointer.target { pointer.target = current }
                             }
                             .contextMenu {
@@ -704,6 +712,10 @@ private struct ResizeHandle: View {
 struct GridSlot: Equatable {
     var day: Int
     var minutes: Int
+
+    /// Build 6R: "some empty spot" in `GridPointer.target`; the spot itself
+    /// is in `GridPointer.slot`.
+    static let anywhere = GridSlot(day: -1, minutes: -1)
 }
 
 /// An event's frame in the grid, for working out what was clicked.
@@ -755,6 +767,9 @@ struct GridClick {
 @Observable
 final class GridPointer {
     var target: GridTarget?
+    /// Build 6R: the empty quarter hour last under the pointer, read when a
+    /// menu item is chosen, never by a view body.
+    @ObservationIgnored var slot: GridSlot?
     @ObservationIgnored var press: GridPress?
     @ObservationIgnored var lastClick: GridClick?
     /// The part of the day on screen: how far it is scrolled, and how high
@@ -791,13 +806,8 @@ private struct GridMenu: View {
             Divider()
             Button("Open Reminders") { model.openRemindersApp() }
         } else {
-            emptyMenu(pointerSlot)
+            emptyMenu()
         }
-    }
-
-    private var pointerSlot: GridSlot? {
-        if case .slot(let slot)? = pointer.target { return slot }
-        return nil
     }
 
     /// The same items as a long press on iPhone, Show details first (mockup
@@ -837,23 +847,26 @@ private struct GridMenu: View {
         }
     }
 
+    /// Build 6R: "New plan", without the time, like "New Event" in
+    /// Calendar. The time is the spot right-clicked, read when the item is
+    /// chosen, so the menu needs no rebuild as the pointer moves.
     @ViewBuilder
-    private func emptyMenu(_ slot: GridSlot?) -> some View {
-        let begin = self.start(slot)
-        let time = ClockText.time(begin)
+    private func emptyMenu() -> some View {
         let calendars = model.creatableCalendars
-        Button("New plan at \(time)") { fade { model.startDraft(at: begin, in: surface) } }
+        Button("New plan") { fade { model.startDraft(at: start(pointer.slot), in: surface) } }
             .disabled(calendars.isEmpty)
         if calendars.count > 1 {
             Menu("New plan in") {
                 ForEach(calendars) { calendar in
-                    Button(calendar.title) { fade { model.startDraft(at: begin, calendarID: calendar.id, in: surface) } }
+                    Button(calendar.title) {
+                        fade { model.startDraft(at: start(pointer.slot), calendarID: calendar.id, in: surface) }
+                    }
                 }
             }
         }
         Divider()
         if let openInWindow {
-            Button("Open in full window") { openInWindow(self.day(slot)) }
+            Button("Open in full window") { openInWindow(day(pointer.slot)) }
         } else {
             Button("Open Calendar") { model.openCalendarApp() }
         }

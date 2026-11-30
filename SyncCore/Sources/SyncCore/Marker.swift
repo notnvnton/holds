@@ -27,6 +27,16 @@ public struct Marker: Equatable, Sendable {
         "\(Marker.humanLine)\n\(Marker.prefix)\(sourceID):\(nonce)"
     }
 
+    /// Build 6R (audit 2026-11-30): the marker only where Holds could have
+    /// put it. Holds writes blocks as single events without guests, but a
+    /// meeting's notes belong to its organizer, and colleagues can read a
+    /// block's marker and copy it into an invitation. Such a meeting is never
+    /// treated as a block: it is not deleted, renamed or counted as one.
+    public static func ofBlock(notes: String?, hasAttendees: Bool, isRecurring: Bool) -> Marker? {
+        guard !hasAttendees, !isRecurring else { return nil }
+        return Marker(notes: notes)
+    }
+
     /// Finds the marker anywhere in the notes. Servers may add their own text
     /// before or after it.
     public init?(notes: String?) {

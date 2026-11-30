@@ -27,9 +27,14 @@ if [[ "$(xcode-select -p)" != *Xcode*.app* ]]; then
   exit 1
 fi
 
-# One more than the installed app's build number.
+# One more than the installed app's build number, and never below the
+# project's own (build 6R): TestFlight takes that one, so both stay in step.
 current=$(/usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "$APP/Contents/Info.plist" 2>/dev/null || echo 0)
+[[ "$current" == <-> ]] || current=0
+project=$(grep -m1 -o '"CURRENT_PROJECT_VERSION": "[0-9]*"' "$PROJECT/project.xcproj" | grep -o '[0-9]*"$' | tr -d '"' || true)
+[[ "$project" == <-> ]] || project=0
 next=$((current + 1))
+(( project > next )) && next=$project
 settings=(CURRENT_PROJECT_VERSION="$next")
 [[ -n "$VERSION" ]] && settings+=(MARKETING_VERSION="$VERSION")
 

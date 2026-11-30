@@ -174,6 +174,8 @@ final class PhoneModel {
     @ObservationIgnored private var isLaunched = false
     @ObservationIgnored private let defaults = UserDefaults.standard
     @ObservationIgnored private var storeObserver: NSObjectProtocol?
+    @ObservationIgnored private var storeReloadGate: Task<Void, Never>?
+    @ObservationIgnored private var storeReloadPending = false
     /// The engine runs only after the person agreed to add blocks.
     @ObservationIgnored private var engineEnabled: Bool
     /// The reminders last read; nil before the first read of this launch, so
@@ -302,7 +304,28 @@ final class PhoneModel {
         storeObserver = NotificationCenter.default.addObserver(
             forName: .EKEventStoreChanged, object: bridge.store, queue: .main
         ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.reloadCalendars() }
+            MainActor.assumeIsolated { self?.storeChanged() }
+        }
+    }
+
+    /// Build 6R (audit 2026-11-30): calendar changes come in bursts, and
+    /// Holds' own writes add to them. The first change reloads at once, as
+    /// before; changes in the next half second merge into one more reload at
+    /// its end, so nothing is missed and a burst costs two reloads, not ten.
+    private func storeChanged() {
+        if storeReloadGate != nil {
+            storeReloadPending = true
+            return
+        }
+        reloadCalendars()
+        storeReloadGate = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            guard let self else { return }
+            storeReloadGate = nil
+            if storeReloadPending {
+                storeReloadPending = false
+                storeChanged()
+            }
         }
     }
 
@@ -501,6 +524,15 @@ final class PhoneModel {
 
     private var localCalendars: [LocalCalendar] {
         calendars.map { LocalCalendar(id: $0.id, title: $0.title) }
+    }
+
+    /// Build 6R: the work calendar named in iCloud is looked for among the
+    /// calendars Holds can write to first; only with none of that name does
+    /// it fall back to all of them, as before.
+    private func targetCandidates(for title: String?) -> [LocalCalendar] {
+        let writable = calendars.filter(\.isWritable).map { LocalCalendar(id: $0.id, title: $0.title) }
+        guard let title, writable.contains(where: { SourceBook.sameName($0.title, title) }) else { return localCalendars }
+        return writable
     }
 
     // MARK: Sources (build 6V)
@@ -1469,8 +1501,8 @@ final class PhoneModel {
         applyingSetup = true
         book.take(setup)
         setSharedTarget(setup.targetTitle)
-        targetID = SharedSetup.targetID(for: setup.targetTitle, calendars: localCalendars, current: targetID,
-                                        currentIsPicked: defaults.bool(forKey: Keys.targetPicked))
+        targetID = SharedSetup.targetID(for: setup.targetTitle, calendars: targetCandidates(for: setup.targetTitle),
+                                        current: targetID, currentIsPicked: defaults.bool(forKey: Keys.targetPicked))
         let picked = targetCalendar.map { SharedSetup.picking($0.title, shared: setup.targetTitle, calendars: localCalendars).picked }
         defaults.set(picked ?? false, forKey: Keys.targetPicked)
         defaults.set(targetCalendar?.title, forKey: Keys.targetSeen)

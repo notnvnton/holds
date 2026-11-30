@@ -213,6 +213,8 @@ final class AppModel {
     @ObservationIgnored private let bridge = CalendarBridge()
     @ObservationIgnored private let defaults = UserDefaults.standard
     @ObservationIgnored private var calendarObserver: NSObjectProtocol?
+    @ObservationIgnored private var storeReloadGate: Task<Void, Never>?
+    @ObservationIgnored private var storeReloadPending = false
     @ObservationIgnored private var terminateObserver: NSObjectProtocol?
     @ObservationIgnored private var dayChangeObserver: NSObjectProtocol?
 
@@ -332,6 +334,15 @@ final class AppModel {
 
     private var localCalendars: [LocalCalendar] {
         calendars.map { LocalCalendar(id: $0.id, title: $0.title) }
+    }
+
+    /// Build 6R: the work calendar named in iCloud is looked for among the
+    /// calendars Holds can write to first; only with none of that name does
+    /// it fall back to all of them, as before.
+    private func targetCandidates(for title: String?) -> [LocalCalendar] {
+        let writable = calendars.filter(\.isWritable).map { LocalCalendar(id: $0.id, title: $0.title) }
+        guard let title, writable.contains(where: { SourceBook.sameName($0.title, title) }) else { return localCalendars }
+        return writable
     }
 
     // MARK: Sources (build 6V)
@@ -457,6 +468,29 @@ final class AppModel {
     /// Today's day of the month, refreshed at midnight.
     private(set) var todayNumber = Calendar.current.component(.day, from: Date())
 
+    /// Build 6R (audit 2026-11-30): calendar changes come in bursts, and
+    /// Holds' own writes add to them. The first change reloads at once, as
+    /// before; changes in the next half second merge into one more reload at
+    /// its end, so nothing is missed and a burst costs two reloads, not ten.
+    private func storeChanged() {
+        if storeReloadGate != nil {
+            storeReloadPending = true
+            return
+        }
+        reloadCalendars()
+        reloadDay()
+        reloadReminders()
+        storeReloadGate = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            guard let self else { return }
+            storeReloadGate = nil
+            if storeReloadPending {
+                storeReloadPending = false
+                storeChanged()
+            }
+        }
+    }
+
     // MARK: Access
 
     func requestAccess() async {
@@ -470,11 +504,7 @@ final class AppModel {
             calendarObserver = NotificationCenter.default.addObserver(
                 forName: .EKEventStoreChanged, object: bridge.store, queue: .main
             ) { [weak self] _ in
-                MainActor.assumeIsolated {
-                    self?.reloadCalendars()
-                    self?.reloadDay()
-                    self?.reloadReminders()
-                }
+                MainActor.assumeIsolated { self?.storeChanged() }
             }
         }
         reloadCalendars()
@@ -1339,8 +1369,8 @@ final class AppModel {
         applyingSetup = true
         book.take(setup)
         setSharedTarget(setup.targetTitle)
-        targetID = SharedSetup.targetID(for: setup.targetTitle, calendars: localCalendars, current: targetID,
-                                        currentIsPicked: defaults.bool(forKey: Keys.targetPicked))
+        targetID = SharedSetup.targetID(for: setup.targetTitle, calendars: targetCandidates(for: setup.targetTitle),
+                                        current: targetID, currentIsPicked: defaults.bool(forKey: Keys.targetPicked))
         let picked = targetCalendar.map { SharedSetup.picking($0.title, shared: setup.targetTitle, calendars: localCalendars).picked }
         defaults.set(picked ?? false, forKey: Keys.targetPicked)
         defaults.set(targetCalendar?.title, forKey: Keys.targetSeen)
