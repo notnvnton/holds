@@ -19,3 +19,7 @@ xcuserdata/
 
 # One-off copies made by hand before a change
 *.backup-*
+
+# Google sign-in client (stage 10). Kept out of the public repo, AGPL forks
+# must register their own client.
+private/
