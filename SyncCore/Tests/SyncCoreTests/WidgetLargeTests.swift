@@ -35,17 +35,65 @@ final class WidgetLargeTests: XCTestCase {
         XCTAssertTrue(today.hidden.isEmpty)
     }
 
-    func testFourRowsGiveTwoAndTheHiddenLine() {
+    /// 6O: four rows today take four lines, tomorrow gets the two left.
+    func testFourRowsTodayLeaveTwoLinesForTomorrow() {
         let snapshot = WidgetSnapshot(madeAt: at("2026-11-29 09:00"), items: [
             row("A", "2026-11-29 13:00", "2026-11-29 14:00"),
             row("B", "2026-11-29 15:00", "2026-11-29 20:30"),
             row("C", "2026-11-29 16:00", "2026-11-29 17:00"),
             row("D", "2026-11-29 18:00", "2026-11-29 19:00"),
+            row("Lunch", "2026-11-30 13:30", "2026-11-30 14:30", .work),
+            row("Sport", "2026-11-30 14:00", "2026-11-30 15:30"),
+            row("Talk", "2026-11-30 17:30", "2026-11-30 19:00"),
         ])
-        let today = snapshot.largeTodayRows(at: at("2026-11-29 12:00"), calendar: berlin)
-        XCTAssertEqual(today.shown.map(\.title), ["A", "B"])
-        XCTAssertEqual(today.hidden.map(\.title), ["C", "D"])
-        XCTAssertEqual(today.hiddenUntil, at("2026-11-29 19:00"))
+        let split = snapshot.largeSplit(at: at("2026-11-29 12:00"), calendar: berlin)
+        XCTAssertEqual(split.todayLines, 4)
+        XCTAssertEqual(split.today.shown.map(\.title), ["A", "B", "C", "D"])
+        XCTAssertTrue(split.today.hidden.isEmpty)
+        XCTAssertEqual(split.tomorrow?.shown.map(\.title), ["Lunch"])
+        XCTAssertEqual(split.tomorrow?.hidden.count, 2)
+    }
+
+    /// 6O: a full day hides tomorrow; today keeps five rows and "+N more".
+    func testFullDayHidesTomorrow() {
+        let titles = ["A", "B", "C", "D", "E", "F", "G"]
+        var items = titles.enumerated().map { index, title in
+            row(title, "2026-11-29 \(13 + index):00", "2026-11-29 \(13 + index):30")
+        }
+        items.append(row("Lunch", "2026-11-30 13:30", "2026-11-30 14:30", .work))
+        let snapshot = WidgetSnapshot(madeAt: at("2026-11-29 09:00"), items: items)
+        let split = snapshot.largeSplit(at: at("2026-11-29 12:00"), calendar: berlin)
+        XCTAssertEqual(split.todayLines, 6)
+        XCTAssertEqual(split.today.shown.map(\.title), ["A", "B", "C", "D", "E"])
+        XCTAssertEqual(split.today.hidden.map(\.title), ["F", "G"])
+        XCTAssertNil(split.tomorrow)
+    }
+
+    /// 6O: five rows today leave one line: tomorrow's first row alone.
+    func testOneLineLeftShowsTomorrowsFirstRowOnly() {
+        let titles = ["A", "B", "C", "D", "E"]
+        var items = titles.enumerated().map { index, title in
+            row(title, "2026-11-29 \(13 + index):00", "2026-11-29 \(13 + index):30")
+        }
+        items.append(row("Lunch", "2026-11-30 13:30", "2026-11-30 14:30", .work))
+        items.append(row("Sport", "2026-11-30 14:00", "2026-11-30 15:30"))
+        let snapshot = WidgetSnapshot(madeAt: at("2026-11-29 09:00"), items: items)
+        let split = snapshot.largeSplit(at: at("2026-11-29 12:00"), calendar: berlin)
+        XCTAssertEqual(split.todayLines, 5)
+        XCTAssertEqual(split.tomorrow?.shown.map(\.title), ["Lunch"])
+        XCTAssertEqual(split.tomorrow?.hidden.count, 0)
+    }
+
+    /// 6O: as today ends, tomorrow rises a line at a time, never past the middle.
+    func testTomorrowRisesAsTodayEndsButStopsAtTheMiddle() {
+        let titles = ["A", "B", "C", "D", "E", "F"]
+        let snapshot = WidgetSnapshot(madeAt: at("2026-11-29 09:00"), items: titles.enumerated().map { index, title in
+            row(title, "2026-11-29 \(13 + index):00", "2026-11-29 \(13 + index):30")
+        })
+        let lines = ["12:00", "13:45", "14:45", "15:45", "16:45", "18:45"].map {
+            snapshot.largeSplit(at: at("2026-11-29 \($0)"), calendar: berlin).todayLines
+        }
+        XCTAssertEqual(lines, [6, 5, 4, 3, 3, 3])
     }
 
     func testTomorrowHalfKeepsOnlyTomorrow() {

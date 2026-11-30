@@ -76,7 +76,11 @@ struct DayTimeline: View {
         let allDay = showsAllDay ? allItems.filter(\.isAllDay) : []
         // Build M: each day laid out once per redraw, with the ids shared
         // with iPhone (`GridEntry`), for the events and for the clicks alike.
-        let entries = days.map { GridEntry.entries(for: items(on: $0)) }
+        // Build 6P: events keep room for the reminders that meet them.
+        let entries = days.map { day in
+            metrics.share(entries: GridEntry.entries(for: items(on: day)), reminderDues: reminders(on: day).map(\.due),
+                          rowHeight: MacReminderLook.rowHeight, dayStart: day).entries
+        }
 
         VStack(alignment: .leading, spacing: 6) {
             if !allDay.isEmpty {
@@ -93,8 +97,8 @@ struct DayTimeline: View {
                 ScrollView {
                     let columnWidth = dayWidth(total: gridWidth)
                     let hitRegions = regions(entries, columnWidth: columnWidth)
-                    let reminderHits = reminderRegions(columnWidth: columnWidth)
-                    let moreHits = moreRegions(columnWidth: columnWidth)
+                    let reminderHits = reminderRegions(entries, columnWidth: columnWidth)
+                    let moreHits = moreRegions(entries, columnWidth: columnWidth)
                     ZStack(alignment: .topLeading) {
                         // One set of mouse handlers for the whole grid. The events on
                         // top of it take no clicks: what was clicked is worked out from
@@ -132,7 +136,8 @@ struct DayTimeline: View {
                                 // Reminders over the events, at their time (build 6D).
                                 // Side by side when they share a time (build 6D.1).
                                 let placed = MacReminderLook.layout(reminders(on: day), dayStart: day, dayIndex: index,
-                                                                    dayWidth: width, metrics: metrics)
+                                                                    dayWidth: width, metrics: metrics,
+                                                                    events: index < entries.count ? entries[index] : [])
                                 ForEach(placed.rows, id: \.reminder.id) { row in
                                     let move = reminderDrag(row.reminder)
                                     let dragged = move != nil
@@ -523,20 +528,21 @@ struct DayTimeline: View {
 
     /// The reminders' frames. They are drawn over the events, so they are
     /// found first.
-    private func reminderRegions(columnWidth: CGFloat) -> [ReminderRegion] {
+    private func reminderRegions(_ entries: [[GridEntry]], columnWidth: CGFloat) -> [ReminderRegion] {
         days.enumerated().flatMap { index, day in
             MacReminderLook.layout(reminders(on: day), dayStart: day, dayIndex: index, dayWidth: columnWidth,
-                                   metrics: metrics).rows.map { row in
+                                   metrics: metrics, events: index < entries.count ? entries[index] : []).rows.map { row in
                 ReminderRegion(reminder: row.reminder, day: day, rect: row.rect)
             }
         }
     }
 
     /// The "+N" of each group that did not fit (build 6D.2).
-    private func moreRegions(columnWidth: CGFloat) -> [MoreRegion] {
+    private func moreRegions(_ entries: [[GridEntry]], columnWidth: CGFloat) -> [MoreRegion] {
         days.enumerated().flatMap { index, day in
             MacReminderLook.layout(reminders(on: day), dayStart: day, dayIndex: index, dayWidth: columnWidth,
-                                   metrics: metrics).more.map { MoreRegion(more: $0, day: day) }
+                                   metrics: metrics, events: index < entries.count ? entries[index] : [])
+                .more.map { MoreRegion(more: $0, day: day) }
         }
     }
 

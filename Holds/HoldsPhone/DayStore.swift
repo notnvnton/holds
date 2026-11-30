@@ -29,6 +29,13 @@ final class DayBox {
         reminders = new
     }
 
+    /// Build 6P: the events with the columns they keep when reminders stand
+    /// beside them, for a grid drawn with `metrics`.
+    func sharedEntries(_ metrics: GridMetrics) -> [GridEntry] {
+        metrics.share(entries: entries, reminderDues: reminders.map(\.due), rowHeight: ReminderLook.chipHeight,
+                      dayStart: day).entries
+    }
+
     func set(_ new: [DayItem]) {
         if !isLoaded { isLoaded = true }
         guard new != items else { return }

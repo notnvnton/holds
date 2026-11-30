@@ -50,24 +50,33 @@ enum MacReminderLook {
     /// the day, side by side when they share a time (`ReminderStack`), and
     /// "+N" where more share it than fit.
     static func layout(_ day: [ReminderItem], dayStart: Date, dayIndex: Int, dayWidth: CGFloat,
-                       metrics: GridMetrics) -> (rows: [ReminderPlacement], more: [ReminderMore]) {
-        let ys = day.map { min(max(CGFloat($0.due.timeIntervalSince(dayStart) / 3600) * metrics.hourHeight, 0),
-                               metrics.dayHeight - rowHeight) + 0.5 }
+                       metrics: GridMetrics, events: [GridEntry] = []) -> (rows: [ReminderPlacement], more: [ReminderMore]) {
         let width = max(dayWidth - 2, 10)
-        let stack = ReminderStack.layout(ys, rowHeight: rowHeight, maxColumns: Int(width / minColumn))
         let left = metrics.labelWidth + metrics.gap + CGFloat(dayIndex) * dayWidth
         func frame(_ column: Int, _ columns: Int, _ top: CGFloat) -> CGRect {
             let slot = width / CGFloat(columns)
             return CGRect(x: left + slot * CGFloat(column), y: top, width: slot - (column < columns - 1 ? 2 : 0),
                           height: rowHeight)
         }
-        let rows = stack.places.map { ReminderPlacement(reminder: day[$0.index], rect: frame($0.column, $0.columns, $0.top)) }
+        // Build 6P: a reminder that meets an event stands beside it
+        // (`DayShare`); the rest share the day among themselves, as before.
+        let slots = metrics.share(entries: events, reminderDues: day.map(\.due), rowHeight: rowHeight,
+                                  dayStart: dayStart).reminders
+        let ys = day.map { metrics.reminderTop($0.due, dayStart: dayStart, rowHeight: rowHeight) }
+        let apart = day.indices.filter { slots[$0] == nil }
+        let apartYs = apart.map { ys[$0] }
+        let stack = ReminderStack.layout(apartYs, rowHeight: rowHeight, maxColumns: Int(width / minColumn))
+        var placed: [(index: Int, rect: CGRect)] = stack.places.map { (apart[$0.index], frame($0.column, $0.columns, $0.top)) }
+        for index in day.indices {
+            if let slot = slots[index] { placed.append((index, frame(slot.column, slot.columns, ys[index]))) }
+        }
+        let rows = placed.sorted { $0.index < $1.index }.map { ReminderPlacement(reminder: day[$0.index], rect: $0.rect) }
         let more = stack.more.map { item -> ReminderMore in
             // Build 6D.2: the whole group, for the list that unfolds from "+N".
-            let group = ReminderStack.group(at: item.top, in: ys, rowHeight: rowHeight) ?? 0..<0
+            let group = ReminderStack.group(at: item.top, in: apartYs, rowHeight: rowHeight) ?? 0..<0
             return ReminderMore(id: "\(dayIndex)|\(item.top)", text: ReminderStack.moreText(item),
                                 rect: frame(item.column, item.columns, item.top),
-                                reminders: group.map { day[$0] },
+                                reminders: group.map { day[apart[$0]] },
                                 groupRect: CGRect(x: left, y: item.top, width: width, height: rowHeight))
         }
         return (rows, more)

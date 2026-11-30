@@ -220,7 +220,6 @@ private enum Ink {
     static let accent = HoldsPalette.adaptive(dark: HoldsPalette.rgb(143, 211, 196), light: HoldsPalette.rgb(47, 111, 99))
     static let secondary = HoldsPalette.adaptive(dark: HoldsPalette.rgb(235, 235, 245, 0.62), light: HoldsPalette.rgb(60, 60, 67, 0.72))
     static let lock = HoldsPalette.adaptive(dark: HoldsPalette.rgb(156, 207, 196), light: HoldsPalette.rgb(39, 110, 97))
-    static let stale = HoldsPalette.adaptive(dark: HoldsPalette.rgb(226, 192, 138), light: HoldsPalette.rgb(158, 104, 22))
     static let blockedBar = HoldsPalette.adaptive(dark: HoldsPalette.rgb(125, 189, 175), light: HoldsPalette.rgb(94, 156, 145))
     static let pendingBar = HoldsPalette.adaptive(dark: HoldsPalette.rgb(125, 189, 175, 0.78), light: HoldsPalette.rgb(94, 156, 145, 0.8))
     static let workBar = HoldsPalette.adaptive(dark: HoldsPalette.rgb(140, 159, 214), light: HoldsPalette.rgb(115, 136, 196))
@@ -345,8 +344,8 @@ struct MyDayView: View {
 /// the date as on the app icon and the next rows by their kind. Build 6E
 /// (mockup S6eWidgetSmall, variant A): up to two rows, as in Medium; with
 /// three things or more, two rows and "+N more, until 22:00"; with one,
-/// "Nothing else planned today". While the snapshot is old, the stale line
-/// takes the second row's room, so one row is shown.
+/// "Nothing else planned today". Build 6O: no stale line any more; the
+/// arrow updates the widget (Anton 2026-11-29 23:26).
 private struct SmallView: View {
     let snapshot: WidgetSnapshot
     let now: Date
@@ -368,8 +367,7 @@ private struct TodayColumn: View {
     var inMedium = false
 
     var body: some View {
-        let stale = snapshot.isStale(at: now)
-        let small = snapshot.smallRows(at: now, limit: stale ? 1 : WidgetSnapshot.smallRowLimit)
+        let small = snapshot.smallRows(at: now, limit: WidgetSnapshot.smallRowLimit)
         let on = small.shown.isEmpty ? snapshot.goingOn(at: now) : nil
         VStack(alignment: .leading, spacing: 0) {
             // Build 6K (mockup S6kWidgetTap v2, Anton 12:46): the arrow that
@@ -407,9 +405,7 @@ private struct TodayColumn: View {
             }
             .padding(.top, 8)
             Spacer(minLength: 0)
-            if stale {
-                StaleLine()
-            } else if !inMedium, small.shown.isEmpty, on == nil, let tomorrow = snapshot.quiet(at: now)?.tomorrow {
+            if !inMedium, small.shown.isEmpty, on == nil, let tomorrow = snapshot.quiet(at: now)?.tomorrow {
                 Text(WidgetText.tomorrow(tomorrow))
                     .font(.system(size: 12))
                     .foregroundStyle(Ink.secondary)
@@ -732,27 +728,26 @@ private struct TomorrowColumn: View {
 
 /// 3 · Large (build 6L, mockup S6lOnbWidget, variant A, Anton 2026-11-29
 /// 12:05): the date mark with "+", today on top, a hairline, then
-/// "Tomorrow · Mon" from the middle. Three lines in each half: three rows, or
-/// two rows and "+N more, until …"; rows as in Small and Medium, the same
-/// height and gap. Until 6L: up to six of today's rows, finished ones
-/// dimmed, and the day's count at the foot (6B).
+/// "Tomorrow · Mon"; rows as in Small and Medium, the same height and gap.
+/// Build 6O (mockup S6nLargeTomorrow v2, Anton 2026-11-30): today takes the
+/// lines it needs, three to six; tomorrow comes up from the bottom into the
+/// room left and never above the middle; a full day hides it. Until 6L: up
+/// to six of today's rows, finished ones dimmed, the day's count (6B).
 private struct LargeView: View {
     let snapshot: WidgetSnapshot
     let now: Date
 
-    /// Room for three rows, so tomorrow starts at the same place every time.
-    private static let half: CGFloat = 3 * WidgetRow.evenHeight + 2 * 6
+    /// The height of `lines` rows and the gaps between them.
+    private static func height(_ lines: Int) -> CGFloat {
+        CGFloat(lines) * WidgetRow.evenHeight + CGFloat(max(0, lines - 1)) * 6
+    }
 
     var body: some View {
-        let stale = snapshot.isStale(at: now)
-        let today = snapshot.largeTodayRows(at: now)
+        let split = snapshot.largeSplit(at: now)
+        let today = split.today
         let on = today.shown.isEmpty ? snapshot.goingOn(at: now) : nil
         let calendar = Calendar.current
         let day = calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: now)) ?? now
-        // The stale line takes tomorrow's third line.
-        let tomorrow = stale
-            ? WidgetSnapshot.fit(snapshot.tomorrowRows(at: now, limit: .max).shown, lines: 2)
-            : snapshot.largeTomorrowRows(at: now)
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .top) {
                 DateMark(date: now, size: 34)
@@ -773,28 +768,33 @@ private struct LargeView: View {
                     QuietBlock(quiet: quiet)
                 }
             }
-            .frame(maxWidth: .infinity, minHeight: Self.half, maxHeight: Self.half, alignment: .topLeading)
+            .frame(maxWidth: .infinity, minHeight: Self.height(split.todayLines),
+                   maxHeight: Self.height(split.todayLines), alignment: .topLeading)
             .padding(.top, 10)
-            Rectangle().fill(Ink.hairline).frame(height: 0.5)
-                .padding(.top, 8)
-            Text("Tomorrow · \(day.formatted(.dateTime.weekday(.abbreviated)))")
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(Ink.secondary)
-                .lineLimit(1)
-                .padding(.top, 7)
-            Group {
-                if tomorrow.shown.isEmpty {
-                    FreeDay(day: day)
-                } else {
-                    ShortList(rows: tomorrow, links: true)
+            if let tomorrow = split.tomorrow {
+                Group {
+                    Rectangle().fill(Ink.hairline).frame(height: 0.5)
+                        .padding(.top, 8)
+                    Text("Tomorrow · \(day.formatted(.dateTime.weekday(.abbreviated)))")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(Ink.secondary)
+                        .lineLimit(1)
+                        .padding(.top, 7)
+                    Group {
+                        if tomorrow.shown.isEmpty {
+                            FreeDay(day: day)
+                        } else {
+                            ShortList(rows: tomorrow, links: true)
+                        }
+                    }
+                    .padding(.top, 4)
                 }
+                .transition(.move(edge: .bottom).combined(with: .opacity))
             }
-            .padding(.top, 4)
             Spacer(minLength: 0)
-            if stale {
-                StaleLine()
-            }
         }
+        // Between timeline entries: tomorrow slides up as today's rows end.
+        .animation(.smooth(duration: 0.8), value: split.todayLines)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .foregroundStyle(Ink.primary)
         .widgetURL(WidgetLink.url(.myDay))
@@ -971,15 +971,6 @@ private struct NotSetUpView: View {
 }
 
 // MARK: Pieces
-
-/// 6 · The snapshot is six hours old: in place of the summary line.
-private struct StaleLine: View {
-    var body: some View {
-        Text("Open Holds to update")
-            .font(.system(size: 12))
-            .foregroundStyle(Ink.stale)
-    }
-}
 
 /// Build 6K: reads Calendar and Reminders again at once. A tap on a button
 /// in a widget always reloads it, and outside its daily budget (Apple,

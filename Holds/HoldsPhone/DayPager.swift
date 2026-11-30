@@ -472,7 +472,7 @@ final class DayPageController: UIViewController, UIScrollViewDelegate, UIContext
 
     private func hitMap() -> GridHitMap? {
         guard let gridView = grid?.view else { return nil }
-        return GridHitMap(days: boxes.map(\.entries), dayStarts: boxes.map(\.day), metrics: metrics,
+        return GridHitMap(days: boxes.map { $0.sharedEntries(metrics) }, dayStarts: boxes.map(\.day), metrics: metrics,
                           totalWidth: gridView.bounds.width)
     }
 
@@ -537,7 +537,7 @@ final class DayPageController: UIViewController, UIScrollViewDelegate, UIContext
         for inset in [CGFloat(0), reach] {
             for (index, box) in boxes.enumerated() {
                 let rows = ReminderLook.layout(box.reminders, dayStart: box.day, dayIndex: index, dayWidth: width,
-                                               metrics: metrics).rows
+                                               metrics: metrics, events: box.entries).rows
                 for row in rows.reversed() {
                     // 44 pt tall in Day: the row is 22 pt, so 11 pt above and below.
                     if row.rect.insetBy(dx: 0, dy: inset).contains(point) {
@@ -558,7 +558,7 @@ final class DayPageController: UIViewController, UIScrollViewDelegate, UIContext
         let inset: CGFloat = reach ? (ReminderLook.isCompact(dayWidth: width) ? -4 : -11) : 0
         for (index, box) in boxes.enumerated() {
             let more = ReminderLook.layout(box.reminders, dayStart: box.day, dayIndex: index, dayWidth: width,
-                                           metrics: metrics).more
+                                           metrics: metrics, events: box.entries).more
             if let hit = more.first(where: { $0.rect.insetBy(dx: 0, dy: inset).contains(point) }) {
                 return (hit, index)
             }
@@ -1119,7 +1119,7 @@ final class DayPageController: UIViewController, UIScrollViewDelegate, UIContext
         let width = metrics.dayWidth(total: gridView.bounds.width, days: boxes.count)
         for (index, box) in boxes.enumerated() {
             let rows = ReminderLook.layout(box.reminders, dayStart: box.day, dayIndex: index, dayWidth: width,
-                                           metrics: metrics).rows
+                                           metrics: metrics, events: box.entries).rows
             if let row = rows.first(where: { $0.reminder.id == id }) { return row.rect }
         }
         return nil
@@ -1214,7 +1214,7 @@ private struct DayEvents: View {
         let changing = mark.info
         let dragged = state.dragMove?.key
         ZStack(alignment: .topLeading) {
-            ForEach(box.entries) { entry in
+            ForEach(box.sharedEntries(metrics)) { entry in
                 let rect = metrics.frame(for: entry, dayStart: box.day, dayIndex: index, dayWidth: dayWidth)
                 let isSelected = selected == entry.id
                 let isChanging = (changing != nil && entry.item.move == changing) || dragged == entry.id
@@ -1235,7 +1235,7 @@ private struct DayEvents: View {
             // Reminders over the events, at their time (build 5E).
             // Side by side when they share a time (build 6D.1).
             let placed = ReminderLook.layout(box.reminders, dayStart: box.day, dayIndex: index,
-                                             dayWidth: dayWidth, metrics: metrics)
+                                             dayWidth: dayWidth, metrics: metrics, events: box.entries)
             ForEach(placed.more) { more in
                 ReminderMoreChip(text: more.text, compact: ReminderLook.isCompact(dayWidth: more.rect.width))
                     .frame(width: more.rect.width, height: more.rect.height)

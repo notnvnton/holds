@@ -252,16 +252,41 @@ public struct WidgetSnapshot: Codable, Equatable, Sendable {
         return SmallRows(shown: Array(rows.prefix(keep)), hidden: Array(rows.dropFirst(keep)))
     }
 
-    /// Large's top half: what is on now and what still starts today, as in Small.
-    public func largeTodayRows(at now: Date, calendar: Calendar = .current) -> SmallRows {
-        let coming = todayRows(at: now, calendar: calendar)
-        return Self.fit(coming, lines: Self.largeLineLimit)
+    /// Build 6O (mockup S6nLargeTomorrow v2, Anton 2026-11-30 10:18 and
+    /// 10:30): Large has six row lines; tomorrow's heading takes the room of
+    /// a seventh. Today comes first and takes the lines it needs, never fewer
+    /// than three, so tomorrow never starts above the middle. Tomorrow gets
+    /// the lines left over; with none left it isn't shown. With one line left
+    /// it shows its first row alone, without the "+N more" line.
+    public static let largeTotalLines = 6
+
+    public struct LargeSplit: Equatable, Sendable {
+        public let today: SmallRows
+        /// Lines today keeps, 3 to 6.
+        public let todayLines: Int
+        /// nil: no room for tomorrow. Empty: tomorrow is free.
+        public let tomorrow: SmallRows?
     }
 
-    /// Large's bottom half: tomorrow, as in Medium's right column.
-    public func largeTomorrowRows(at now: Date, calendar: Calendar = .current) -> SmallRows {
+    public func largeSplit(at now: Date, calendar: Calendar = .current) -> LargeSplit {
+        let coming = todayRows(at: now, calendar: calendar)
+        let lines = min(max(coming.count, Self.largeLineLimit), Self.largeTotalLines)
+        let today = Self.fit(coming, lines: lines)
+        let left = Self.largeTotalLines - lines
+        guard left > 0 else { return LargeSplit(today: today, todayLines: lines, tomorrow: nil) }
         let all = tomorrowRows(at: now, limit: .max, calendar: calendar).shown
-        return Self.fit(all, lines: Self.largeLineLimit)
+        let tomorrow = left == 1 ? SmallRows(shown: Array(all.prefix(1)), hidden: []) : Self.fit(all, lines: left)
+        return LargeSplit(today: today, todayLines: lines, tomorrow: tomorrow)
+    }
+
+    /// Large's top part: what is on now and what still starts today.
+    public func largeTodayRows(at now: Date, calendar: Calendar = .current) -> SmallRows {
+        largeSplit(at: now, calendar: calendar).today
+    }
+
+    /// Large's bottom part: tomorrow in the room today leaves; empty when none.
+    public func largeTomorrowRows(at now: Date, calendar: Calendar = .current) -> SmallRows {
+        largeSplit(at: now, calendar: calendar).tomorrow ?? SmallRows(shown: [], hidden: [])
     }
 
     /// "+2 more, until 22:00" (build 6E); `until` is the time as the widget
