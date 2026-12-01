@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import SyncCore
 
 /// Where the Google sign-in on this device stands.
 public enum GoogleStatus: Equatable, Sendable {
@@ -86,6 +87,16 @@ public final class GoogleAccount {
     /// Goes up with every sign-in, sign-out and ended sign-in. A check that
     /// started before one of them writes nothing when it comes back (review, 3).
     @ObservationIgnored private var generation = 0
+    /// Build 10A.3a: when the last work calendar check started, so passes that
+    /// come close together read Google once a minute at most.
+    @ObservationIgnored private var lastWindowCheck: Date?
+    @ObservationIgnored private var checkingWindow = false
+    /// Build 10A.3a (Fable 2026-12-01, 2): since when the device key has failed
+    /// to load. A locked or busy device must not end the sign-in; a key that
+    /// stays unusable for a day does.
+    @ObservationIgnored private var keyFailingSince: Date?
+    static let keyFailureLimit: TimeInterval = 24 * 3600
+    static let windowCheckEvery: TimeInterval = 60
 
     enum Keys {
         static let cardDismissed = "holds.google.cardDismissed"
@@ -250,7 +261,7 @@ public final class GoogleAccount {
     /// No connection: nothing changes, the next check tries again.
     public func checkIfDue() async {
         guard client != nil, !checking else { return }
-        if readFailed { reload() }
+        reloadIfNeeded()
         guard case .signedIn = status, let stored = try? vault.read(), stored.refreshToken != nil else { return }
         if let last = stored.lastCheck, now().timeIntervalSince(last) < Self.checkEvery { return }
         checking = true
@@ -275,6 +286,7 @@ public final class GoogleAccount {
     /// signed in, not found there, organized by this account, or no answer
     /// from Google. Nothing about the meeting goes to the log.
     public func invitation(iCalUID: String, start: Date) async -> Invitation? {
+        reloadIfNeeded()
         guard let client, case .signedIn = status, !iCalUID.isEmpty else { return nil }
         do {
             let found = try await withToken { token in
@@ -489,10 +501,20 @@ public final class GoogleAccount {
         var key: DPoPKey?
         if let handle = stored.deviceKey {
             guard let loaded = deviceKeys.load(handle) else {
-                note("device key is gone, the sign-in can't be used")
-                expire(stored, account: account)
-                throw GoogleError.signedOut
+                // 10A.3a (Fable, 2): often the device is locked or busy. Try
+                // again later; end the sign-in only after a day of failures.
+                let since = keyFailingSince ?? now()
+                keyFailingSince = since
+                if now().timeIntervalSince(since) >= Self.keyFailureLimit {
+                    note("device key unusable for a day, the sign-in can't be used")
+                    keyFailingSince = nil
+                    expire(stored, account: account)
+                    throw GoogleError.signedOut
+                }
+                note("device key not available right now")
+                throw GoogleError.deviceKey
             }
+            keyFailingSince = nil
             key = loaded
         }
         let started = generation
@@ -506,7 +528,9 @@ public final class GoogleAccount {
                     grant = try await client.refresh(refreshToken: refreshToken, key: key)
                     updated.dpopBound = true
                     note("DPoP check: a refresh with the key works, the token is bound")
-                } catch let error as GoogleError where error != .network && error != .signedOut {
+                } catch let error as GoogleError where error != .network && error != .signedOut && error != .deviceKey {
+                    // Only Google's refusal says the key is not wanted; a
+                    // signing failure on this device keeps it (10A.3a, Fable 3).
                     grant = try await client.refresh(refreshToken: refreshToken, key: nil)
                     updated.dpopBound = false
                     updated.deviceKey = nil
@@ -563,7 +587,55 @@ public final class GoogleAccount {
         setCardDismissed(true)
     }
 
+    // MARK: Work calendar (10A.3a)
+
+    /// Reads the work calendar from Google, plans against it with the same
+    /// personal plans and settings the device's pass used, and writes one
+    /// line to the log: how big the read was, whether it is the same calendar
+    /// as on the device, how many blocks each side sees, and both plans.
+    /// Writes nothing anywhere else: build 10A.3a only compares.
+    public func checkWorkWindow(sources: [SourceEvent], settings: SyncSettings, devicePlan: SyncPlan,
+                                deviceTarget: [TargetEvent], deviceExternalIDs: Set<String>) async {
+        reloadIfNeeded()
+        guard let client, case .signedIn = status, !checkingWindow else { return }
+        if let last = lastWindowCheck, now().timeIntervalSince(last) < Self.windowCheckEvery { return }
+        lastWindowCheck = now()
+        checkingWindow = true
+        defer { checkingWindow = false }
+        let started = generation
+        do {
+            let read = try await withToken { token in
+                try await client.windowEvents(accessToken: token, from: settings.windowStart, to: settings.windowEnd)
+            }
+            guard generation == started else { return }
+            let googleTarget = WorkWindow.targets(read.events)
+            let googlePlan = SyncPlanner.plan(sources: sources, target: googleTarget, settings: settings)
+            let googleShape = PlanShape(plan: googlePlan, target: googleTarget)
+            let deviceShape = PlanShape(plan: devicePlan, target: deviceTarget)
+            let same = WorkWindow.sameCalendar(device: deviceExternalIDs,
+                                               google: Set(read.events.compactMap(\.iCalUID)))
+            let kilobytes = max(1, (read.bytes + 512) / 1024)
+            let compare = googleShape == deviceShape ? "same as device" : "device: \(deviceShape.summary)"
+            note("check: \(read.events.count) events, \(kilobytes) KB, \(same.rawValue), "
+                 + "blocks \(PlanShape.blockCount(googleTarget)) (device \(PlanShape.blockCount(deviceTarget))), "
+                 + "plan \(googleShape.summary), \(compare)")
+        } catch GoogleError.signedOut {
+            // Already in the log, and the card is up.
+        } catch GoogleError.cancelled {
+            // Signed out or in again while waiting.
+        } catch {
+            let failure = error as? GoogleError ?? .network
+            note("check skipped (\(failure.logText))")
+        }
+    }
+
     // MARK: Private
+
+    /// The Keychain could not be read earlier (for example before the first
+    /// unlock): read it again before trusting "signed out" (10A.3a, Fable 1).
+    private func reloadIfNeeded() {
+        if readFailed { reload() }
+    }
 
     private func reload() {
         do {

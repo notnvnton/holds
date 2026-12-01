@@ -26,6 +26,11 @@ public struct Snapshot {
     public var sources: [SourceEvent]
     public var target: [TargetEvent]
     public var targetTitle: String
+    /// Build 10A.3a: the iCalendar UID of every event in the work calendar
+    /// (calendarItemExternalIdentifier without "/RID=…"). Google's iCalUID is
+    /// the same value (probe 2026-11-29), so Holds can tell whether the device
+    /// and the Google sign-in show the same calendar.
+    public var targetExternalIDs: Set<String> = []
     /// Live EventKit objects for target events, keyed by `TargetEvent.id`.
     var handles: [String: EKEvent]
 }
@@ -177,6 +182,7 @@ public final class CalendarBridge {
 
         var target: [TargetEvent] = []
         var handles: [String: EKEvent] = [:]
+        var externalIDs = Set<String>()
         let predicate = store.predicateForEvents(withStart: from, end: to, calendars: [targetCalendar])
         for event in store.events(matching: predicate) {
             // eventIdentifier is shared by all occurrences of a series, so the
@@ -184,6 +190,9 @@ public final class CalendarBridge {
             let base = event.eventIdentifier ?? UUID().uuidString
             let id = "\(base)|\(Int(event.startDate.timeIntervalSinceReferenceDate))"
             handles[id] = event
+            if let external = event.calendarItemExternalIdentifier, !external.isEmpty {
+                externalIDs.insert(Self.baseUID(external))
+            }
             target.append(TargetEvent(
                 id: id,
                 interval: Interval(start: event.startDate, end: event.endDate),
@@ -199,7 +208,8 @@ public final class CalendarBridge {
             ))
         }
 
-        return Snapshot(sources: sources, target: target, targetTitle: targetCalendar.title, handles: handles)
+        return Snapshot(sources: sources, target: target, targetTitle: targetCalendar.title,
+                        targetExternalIDs: externalIDs, handles: handles)
     }
 
     /// Carries out a plan. Before deleting or renaming anything it checks again
@@ -366,6 +376,13 @@ public final class CalendarBridge {
         case .declined: return .notGoing
         default: return nil
         }
+    }
+
+    /// A changed occurrence of a series carries "/RID=…" after the UID on the
+    /// Mac (probe 2026-11-29); the series UID is the part before it.
+    static func baseUID(_ external: String) -> String {
+        guard let range = external.range(of: "/RID=") else { return external }
+        return String(external[..<range.lowerBound])
     }
 
     static func isDeclinedByMe(_ event: EKEvent) -> Bool {

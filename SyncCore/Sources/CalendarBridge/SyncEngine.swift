@@ -97,6 +97,18 @@ public struct PassChanges: Sendable, Equatable {
     }
 }
 
+/// Build 10A.3a: what the first read of a pass saw, handed to the app so it
+/// can read the same work calendar from Google and compare. The engine itself
+/// knows nothing about Google; its writes and brakes do not change.
+public struct PassRead: Sendable {
+    public let reason: PassReason
+    public let sources: [SourceEvent]
+    public let settings: SyncSettings
+    public let plan: SyncPlan
+    public let target: [TargetEvent]
+    public let targetExternalIDs: Set<String>
+}
+
 public struct EngineLogEntry: Identifiable, Sendable {
     public let id = UUID()
     public let date: Date
@@ -128,6 +140,9 @@ public final class SyncEngine {
     public var waitingDeleteNonces: Set<String> = []
 
     @ObservationIgnored public var onLog: ((EngineLogEntry) -> Void)?
+    /// Build 10A.3a: called once per pass, right after the first read, before
+    /// anything is written. Must not block: the app starts its own task.
+    @ObservationIgnored public var onFirstRead: ((PassRead) -> Void)?
     @ObservationIgnored public let config: EngineConfig
     @ObservationIgnored private let bridge: CalendarBridge
     @ObservationIgnored private var storeObserver: NSObjectProtocol?
@@ -294,6 +309,9 @@ public final class SyncEngine {
 
         do {
             let first = try read()
+            onFirstRead?(PassRead(reason: reason, sources: first.snapshot.sources, settings: first.settings,
+                                  plan: first.plan, target: first.snapshot.target,
+                                  targetExternalIDs: first.snapshot.targetExternalIDs))
             var plan = first.plan
             var snapshot = first.snapshot
             var unconfirmed = 0
@@ -372,7 +390,7 @@ public final class SyncEngine {
         for line in result.skipped { note("  skipped: \(line)") }
     }
 
-    private func read() throws -> (snapshot: Snapshot, plan: SyncPlan) {
+    private func read() throws -> (snapshot: Snapshot, plan: SyncPlan, settings: SyncSettings) {
         let now = Date()
         let end = now.addingTimeInterval(Double(config.days) * 86_400)
         let settings = SyncSettings(
@@ -387,7 +405,7 @@ public final class SyncEngine {
         )
         let snapshot = try bridge.snapshot(sourceIDs: config.sourceIDs, keys: config.sourceKeys, targetID: config.targetID, from: now, to: end)
         let plan = SyncPlanner.plan(sources: snapshot.sources, target: snapshot.target, settings: settings)
-        return (snapshot, plan)
+        return (snapshot, plan, settings)
     }
 
     private func label(_ reason: PassReason) -> String {

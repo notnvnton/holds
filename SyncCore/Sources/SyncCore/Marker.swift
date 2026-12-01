@@ -14,6 +14,8 @@ import Foundation
 public struct Marker: Equatable, Sendable {
     public static let prefix = "holds:v1:"
     public static let humanLine = "Placed by Holds"
+    /// Characters that end the marker code besides white space (build 10A.3a).
+    static let stops: Set<Character> = ["<", "&", "\"", "'"]
 
     public let sourceID: String
     public let nonce: String
@@ -38,10 +40,11 @@ public struct Marker: Equatable, Sendable {
     }
 
     /// Finds the marker anywhere in the notes. Servers may add their own text
-    /// before or after it.
+    /// before or after it. Build 10A.3a: Google may return the notes as HTML
+    /// ("…:3fa9c1<br>" or "&nbsp;"), so the code also ends at "<", "&" or a quote.
     public init?(notes: String?) {
         guard let notes, let range = notes.range(of: Marker.prefix) else { return nil }
-        let token = notes[range.upperBound...].prefix(while: { !$0.isWhitespace })
+        let token = notes[range.upperBound...].prefix(while: { !$0.isWhitespace && !Marker.stops.contains($0) })
         let parts = token.split(separator: ":", omittingEmptySubsequences: false)
         guard parts.count == 2, !parts[0].isEmpty, !parts[1].isEmpty else { return nil }
         self.sourceID = String(parts[0])

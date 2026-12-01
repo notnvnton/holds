@@ -19,7 +19,9 @@ let package = Package(
         .target(name: "SyncCore"),
         .target(name: "CalendarBridge", dependencies: ["SyncCore"]),
         .target(name: "HoldsUI", dependencies: ["SyncCore"]),
-        .target(name: "GoogleCalendar"),
+        // 10A.3a: reads the work calendar into SyncCore's values. Still the
+        // only module with network; SyncCore stays plain logic.
+        .target(name: "GoogleCalendar", dependencies: ["SyncCore"]),
         .executableTarget(
             name: "holds-cli",
             dependencies: ["SyncCore", "CalendarBridge"],
@@ -36,6 +38,6 @@ let package = Package(
         ),
         .testTarget(name: "SyncCoreTests", dependencies: ["SyncCore"]),
         .testTarget(name: "HoldsUITests", dependencies: ["HoldsUI", "SyncCore"]),
-        .testTarget(name: "GoogleCalendarTests", dependencies: ["GoogleCalendar"]),
+        .testTarget(name: "GoogleCalendarTests", dependencies: ["GoogleCalendar", "SyncCore"]),
     ]
 )

@@ -1519,6 +1519,16 @@ final class AppModel {
             writes: writesBlocks
         )
         let newEngine = SyncEngine(bridge: bridge, config: config)
+        // Build 10A.3a: read the same work calendar from Google and compare the
+        // plans in the log. Read only, nothing is written; GoogleAccount reads
+        // once a minute at most and only when signed in.
+        newEngine.onFirstRead = { [weak self] read in
+            guard let google = self?.google else { return }
+            Task {
+                await google.checkWorkWindow(sources: read.sources, settings: read.settings, devicePlan: read.plan,
+                                             deviceTarget: read.target, deviceExternalIDs: read.targetExternalIDs)
+            }
+        }
         newEngine.start()
         if isPaused { newEngine.setPaused(true) }
         engine = newEngine

@@ -213,6 +213,42 @@ public actor GoogleClient {
         return Invitation.answer(from: data) ?? answer
     }
 
+    // MARK: Work calendar (10A.3a)
+
+    /// Every event of the main calendar that overlaps the window, one per
+    /// occurrence (singleEvents), with only the fields the block logic needs.
+    /// Google: timeMin bounds the end, timeMax the start, both exclusive, as
+    /// the device's own query. Up to four pages of 2500; more is refused, and
+    /// a page that fails makes the whole read fail: half a calendar is never
+    /// planned against.
+    public func windowEvents(accessToken: String, from: Date, to: Date) async throws -> WindowRead {
+        var events: [WindowEvent] = []
+        var bytes = 0
+        var pageToken: String?
+        for _ in 0..<WorkWindow.pageLimit {
+            var query: [(String, String)] = [
+                ("timeMin", Invitation.rfc3339(from)),
+                ("timeMax", Invitation.rfc3339(to)),
+                ("singleEvents", "true"),
+                ("maxResults", "2500"),
+                ("maxAttendees", "1"),
+                ("fields", WorkWindow.fields),
+            ]
+            if let pageToken { query.append(("pageToken", pageToken)) }
+            let url = try GoogleURL.make("https://www.googleapis.com/calendar/v3/calendars/primary/events", query: query)
+            var request = URLRequest(url: url)
+            request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
+            let (data, response) = try await send(request)
+            guard response.statusCode == 200 else { throw GoogleError.badResponse(status: response.statusCode) }
+            let page = try WorkWindow.page(from: data)
+            events += page.events
+            bytes += data.count
+            guard let next = page.nextPageToken else { return WindowRead(events: events, bytes: bytes) }
+            pageToken = next
+        }
+        throw GoogleError.tooManyEvents
+    }
+
     // MARK: Sending
 
     private func token(_ base: URLRequest, key: DPoPKey?, jti: () throws -> String) async throws -> Data {

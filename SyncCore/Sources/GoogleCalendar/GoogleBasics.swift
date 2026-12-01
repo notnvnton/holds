@@ -36,6 +36,9 @@ public enum GoogleError: Error, Equatable, Sendable {
     case badAddress
     /// The system's sign-in window did not open.
     case windowFailed
+    /// Build 10A.3a: the work calendar has more events in the window than
+    /// Holds reads at once (four pages). Treated as "no pass".
+    case tooManyEvents
 
     /// One short line for the log.
     public var logText: String {
@@ -58,6 +61,7 @@ public enum GoogleError: Error, Equatable, Sendable {
         case .deviceKey: return "device key unavailable"
         case .badAddress: return "bad address"
         case .windowFailed: return "sign-in window did not open"
+        case .tooManyEvents: return "too many events in the window"
         }
     }
 
