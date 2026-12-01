@@ -38,7 +38,7 @@ use. Read the [privacy policy](https://ahodge.de/holds-privacy).
 
 ## Download
 
-- iPhone and iPad: App Store, link added at release
+- iPhone and iPad: [App Store](https://apps.apple.com/app/holds-work-life-calendar/id6840369186)
 - Mac: [Holds.dmg](https://github.com/notnvnton/holds/releases/latest/download/Holds.dmg),
   notarized, with automatic updates
 
