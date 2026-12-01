@@ -1,3 +1,4 @@
+import GoogleCalendar
 import HoldsUI
 import SwiftUI
 import SyncCore
@@ -10,6 +11,11 @@ struct SettingsView: View {
 
     var body: some View {
         Form {
+            // Build 10A.1, mockup S10Login4 (10): accounts first, as on iPhone.
+            // A build without a Google client has no such section.
+            if model.google.isAvailable {
+                AccountsSection(google: model.google) { model.signInToGoogle() }
+            }
             if model.access != .granted {
                 Section {
                     Text("Holds needs full access to your calendars to read your plans and add blocks.")

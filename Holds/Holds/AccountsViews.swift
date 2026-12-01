@@ -1,0 +1,147 @@
+import AppKit
+import AuthenticationServices
+import GoogleCalendar
+import HoldsUI
+import SwiftUI
+
+// Build 10A.1, mockups S10Login4 (screen 10) and S10Login3 (screens 9, 10 and
+// 12, "ok" Anton 2026-11-29): the Google account on the Mac. The same states
+// and words as on iPhone (GoogleViews.swift there).
+
+extension AppModel {
+    /// Google's page in the system's sign-in window. Holds is a menu bar app,
+    /// so it comes to the front first.
+    func signInToGoogle() {
+        NSApp.activate()
+        let web = WebSignIn {
+            NSApp.keyWindow ?? NSApp.windows.first(where: \.isVisible) ?? ASPresentationAnchor()
+        }
+        Task { await google.signIn(window: web.run(url:callbackScheme:)) }
+    }
+}
+
+/// The first section of Settings. Hidden in a build without a Google client.
+struct AccountsSection: View {
+    let google: GoogleAccount
+    let signIn: () -> Void
+
+    var body: some View {
+        Section("Accounts") {
+            switch google.status {
+            case .signedIn(let account):
+                HStack(spacing: 10) {
+                    AccountBadge()
+                    AccountLines(title: "Google", detail: account, isAddress: true)
+                    Spacer()
+                    Button("Sign Out…") { google.signOut() }
+                }
+            case .expired:
+                HStack(spacing: 10) {
+                    AccountBadge()
+                    AccountLines(title: "Google", detail: "Signed out by Google", detailColor: HoldsPalette.amber)
+                    Spacer()
+                    Button("Sign In Again…", action: signIn)
+                }
+            case .signedOut, .signingIn, .unavailable:
+                HStack {
+                    AccountLines(title: "Calendars on this Mac", detail: "The easy way. Nothing to sign in to.")
+                    Spacer()
+                    Image(systemName: "checkmark")
+                        .foregroundStyle(HoldsPalette.rgb(111, 168, 153))
+                }
+                HStack {
+                    AccountLines(title: "Sign in for more", detail: "Move meetings and answer invitations.")
+                    Spacer()
+                    if google.status == .signingIn {
+                        ProgressView().controlSize(.small)
+                    }
+                    Button(action: signIn) {
+                        HStack(spacing: 6) {
+                            AccountBadge(size: 16)
+                            Text("Google")
+                        }
+                    }
+                    .disabled(google.status == .signingIn)
+                }
+            }
+            if let message = google.message {
+                Text(message)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Text(note)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private var note: String {
+        switch google.status {
+        case .signedIn:
+            return "Calendars on this Mac always work. Accounts let you move meetings and answer invitations."
+        case .expired:
+            return "Blocks keep working through this Mac. Until you sign in again, meetings open in Calendar."
+        default:
+            return "Each account needs its own sign-in."
+        }
+    }
+}
+
+/// Mockup S10Login3, screen 12: above the bottom row of the menu bar window.
+struct GoogleSignedOutCard: View {
+    let signIn: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Google signed you out")
+                .font(.system(size: 12, weight: .semibold))
+            Text("Blocks still work through this Mac. Sign in again to move meetings and answer invitations here.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Button("Sign In Again…", action: signIn)
+                .buttonStyle(HoldsButtonStyle(fill: false, compact: true))
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.06)))
+    }
+}
+
+/// A plain round "G". Google's own sign-in mark only with its brand rules,
+/// which are not checked yet (mockup S10Login, 2026-11-29).
+private struct AccountBadge: View {
+    var size: CGFloat = 22
+
+    var body: some View {
+        Text("G")
+            .font(.system(size: size * 0.5, weight: .semibold))
+            .frame(width: size, height: size)
+            .background(Circle().fill(Color.primary.opacity(0.12)))
+            .accessibilityHidden(true)
+    }
+}
+
+private struct AccountLines: View {
+    let title: String
+    let detail: String
+    var detailColor: Color? = nil
+    /// An address stays on one line and loses its middle if it must.
+    /// Any other line wraps, so no sentence is cut (10A.1, iPhone 15:41:
+    /// "Move meetings a…answer invitations.").
+    var isAddress = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 1) {
+            Text(title)
+            Text(detail)
+                .font(.caption)
+                .foregroundStyle(detailColor.map { AnyShapeStyle($0) } ?? AnyShapeStyle(.secondary))
+                .lineLimit(isAddress ? 1 : nil)
+                .truncationMode(.middle)
+                .fixedSize(horizontal: false, vertical: !isAddress)
+        }
+    }
+}

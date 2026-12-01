@@ -1,0 +1,358 @@
+import Foundation
+import Observation
+
+/// Where the Google sign-in on this device stands.
+public enum GoogleStatus: Equatable, Sendable {
+    /// No GoogleClient.plist in this build: no sign-in at all.
+    case unavailable
+    case signedOut
+    case signingIn
+    case signedIn(account: String)
+    /// Google ended the sign-in (a dead refresh token). The name stays for
+    /// "Sign In Again"; blocks keep going through the device's calendars.
+    case expired(account: String)
+}
+
+/// One line of the Google part of the log. Fixed words only, run through
+/// LogSafe once more on the way in.
+public struct GoogleLogEntry: Equatable, Sendable {
+    public let date: Date
+    public let text: String
+}
+
+/// Keys in the Secure Enclave for DPoP, or none. The tests put in software keys.
+public struct DeviceKeys: Sendable {
+    let make: @Sendable () -> (key: DPoPKey, handle: Data)?
+    let load: @Sendable (Data) -> DPoPKey?
+
+    public init(make: @escaping @Sendable () -> (key: DPoPKey, handle: Data)?, load: @escaping @Sendable (Data) -> DPoPKey?) {
+        self.make = make
+        self.load = load
+    }
+
+    public static let secureEnclave = DeviceKeys(
+        make: {
+            guard SecureEnclaveDPoPKey.isAvailable, let key = try? SecureEnclaveDPoPKey() else { return nil }
+            return (key, key.handle)
+        },
+        load: { try? SecureEnclaveDPoPKey(handle: $0) }
+    )
+
+    public static let none = DeviceKeys(make: { nil }, load: { _ in nil })
+}
+
+/// The Google account on this device, shared by the Mac and the iPhone
+/// (build 10A.1, mockups S10Login4 and S10Login3). Signs in, keeps the sign-in
+/// alive, notices when Google ends it, and signs out of this device only.
+@MainActor
+@Observable
+public final class GoogleAccount {
+    /// How often the sign-in is checked with a refresh. Keeps Google's token
+    /// in use (it dies after six months unused) and finds a dead one.
+    public static let checkEvery: TimeInterval = 6 * 3600
+    static let logLimit = 30
+
+    public private(set) var status: GoogleStatus
+    /// A short sentence for the person, under the account row.
+    public private(set) var message: String?
+    /// "Later" on the "Google signed you out" card.
+    public private(set) var cardDismissed: Bool
+    public private(set) var log: [GoogleLogEntry] = []
+
+    private let config: GoogleClientConfig?
+    private let client: GoogleClient?
+    private let vault: GoogleVault
+    private let defaults: UserDefaults
+    private let deviceKeys: DeviceKeys
+    private let now: () -> Date
+    /// The current access token, in memory only, never written anywhere.
+    @ObservationIgnored private var access: (token: String, until: Date)?
+    @ObservationIgnored private var checking = false
+    /// The Keychain could not be read (for example before the first unlock):
+    /// read again before the next check instead of trusting "signed out".
+    @ObservationIgnored private var readFailed = false
+    /// Google refused the device key at a sign-in: the next sign-ins until
+    /// Holds quits go without it. Memory only (Fable review 2026-12-01, 1):
+    /// one bad moment, such as a wrong clock, must not turn the key off for good.
+    @ObservationIgnored private var dpopRefused = false
+    /// Goes up with every sign-in, sign-out and ended sign-in. A check that
+    /// started before one of them writes nothing when it comes back (review, 3).
+    @ObservationIgnored private var generation = 0
+
+    enum Keys {
+        static let cardDismissed = "holds.google.cardDismissed"
+        /// Kept by the first 10A.1 builds; now in memory only (review, 1).
+        static let oldDPoPRefused = "holds.google.dpopRefused"
+    }
+
+    public init(config: GoogleClientConfig?,
+                vault: GoogleVault = KeychainVault(),
+                transport: GoogleTransport = URLSessionTransport(),
+                defaults: UserDefaults = .standard,
+                deviceKeys: DeviceKeys = .secureEnclave,
+                now: @escaping @Sendable () -> Date = { Date() }) {
+        self.config = config
+        self.vault = vault
+        self.defaults = defaults
+        self.deviceKeys = deviceKeys
+        self.now = now
+        client = config.map { GoogleClient(config: $0, transport: transport, now: now) }
+        cardDismissed = defaults.bool(forKey: Keys.cardDismissed)
+        defaults.removeObject(forKey: Keys.oldDPoPRefused)
+        status = config == nil ? .unavailable : .signedOut
+        if config != nil { reload() }
+    }
+
+    public var isAvailable: Bool { status != .unavailable }
+
+    /// The "Google signed you out" card in My day and the menu bar.
+    public var showsSignedOutCard: Bool {
+        if case .expired = status { return !cardDismissed }
+        return false
+    }
+
+    // MARK: Sign in
+
+    /// Opens Google's page through `window` (the system's sign-in window),
+    /// exchanges the code, checks the token on the Calendar API and keeps the
+    /// sign-in in the Keychain. Holds asks for one access: calendar.events.
+    public func signIn(window: (URL, String) async throws -> URL) async {
+        guard let config, let client else { return }
+        if status == .signingIn { return }
+        let before = status
+        var hint: String?
+        if case .expired(let account) = before, account.contains("@") { hint = account }
+        status = .signingIn
+        message = nil
+        note("sign-in started")
+        do {
+            let request = try AuthRequest(config: config, loginHint: hint)
+            let callback = try await window(try request.makeURL(), config.redirectScheme)
+            let code = try request.code(from: callback)
+            let made = dpopRefused ? nil : deviceKeys.make()
+            note(made == nil ? "no device key for this sign-in" : "device key made for this sign-in")
+
+            let grant: TokenGrant
+            do {
+                grant = try await client.exchange(code: code, verifier: request.pkce.verifier, key: made?.key)
+            } catch GoogleError.googleRefused(let refusal) where made != nil && refusal.contains("dpop") {
+                dpopRefused = true
+                note("Google refused the device key at sign-in, the next sign-in goes without it")
+                throw GoogleError.googleRefused(code: refusal)
+            }
+            guard let firstRefresh = grant.refreshToken else { throw GoogleError.googleRefused(code: "no_refresh_token") }
+            note("code exchanged")
+
+            var latest = grant
+            var refreshToken = firstRefresh
+            var bound: Bool?
+            if let made {
+                let probe = try await probeBinding(client: client, refreshToken: firstRefresh, key: made.key)
+                bound = probe.bound
+                if let fresh = probe.grant {
+                    latest = fresh
+                    if let rotated = fresh.refreshToken { refreshToken = rotated }
+                }
+            }
+
+            let account: String
+            do {
+                account = try await client.primaryCalendarName(accessToken: latest.accessToken)
+                note("Calendar API answered")
+            } catch let error as GoogleError {
+                note("Calendar API check failed (\(error.logText))")
+                throw error
+            }
+
+            // Not bound: the key is of no use, so it is not kept.
+            let keep = bound == false ? nil : made?.handle
+            try vault.write(StoredGoogle(account: account, refreshToken: refreshToken, deviceKey: keep,
+                                         dpopBound: bound, lastCheck: now()))
+            readFailed = false
+            generation += 1
+            access = (latest.accessToken, latest.expiresAt)
+            status = .signedIn(account: account)
+            setCardDismissed(false)
+            note("signed in and saved on this device")
+        } catch {
+            let failure = error as? GoogleError ?? .network
+            status = before
+            message = Self.text(for: failure)
+            note("sign-in stopped (\(failure.logText))")
+        }
+    }
+
+    /// Probe of build 10A.1 (Fable 2026-12-01): is the refresh token bound to
+    /// the device key? A refresh without the proof must fail if it is; then a
+    /// refresh with the proof must work. The result goes to the log.
+    private func probeBinding(client: GoogleClient, refreshToken: String, key: DPoPKey) async throws -> (bound: Bool?, grant: TokenGrant?) {
+        do {
+            let plain = try await client.refresh(refreshToken: refreshToken, key: nil)
+            note("DPoP check: a refresh without the key worked, the token is not bound")
+            return (false, plain)
+        } catch GoogleError.network {
+            note("DPoP check skipped, no connection")
+            return (nil, nil)
+        } catch let error as GoogleError {
+            note("DPoP check: a refresh without the key was refused (\(error.logText))")
+        }
+        do {
+            let proved = try await client.refresh(refreshToken: refreshToken, key: key)
+            note("DPoP check: a refresh with the key works, the token is bound")
+            return (true, proved)
+        } catch {
+            let failure = error as? GoogleError ?? .network
+            dpopRefused = true
+            note("DPoP check: a refresh with the key failed too (\(failure.logText)), the next sign-in goes without it")
+            throw failure
+        }
+    }
+
+    // MARK: Sign out
+
+    /// Removes the sign-in from this device only. The token is not revoked at
+    /// Google: that would end the sign-in on every device (stage 10, 2026-11-30).
+    public func signOut() {
+        guard config != nil, status != .signingIn else { return }
+        do {
+            try vault.delete()
+        } catch {
+            let failure = error as? GoogleError ?? .keychain(status: 0)
+            message = "Holds couldn’t remove the sign-in from this device. Try again."
+            note("sign-out failed (\(failure.logText))")
+            return
+        }
+        access = nil
+        readFailed = false
+        generation += 1
+        status = .signedOut
+        message = nil
+        setCardDismissed(false)
+        note("signed out on this device, other devices stay signed in")
+    }
+
+    // MARK: Check
+
+    /// Refreshes the token when the last check is older than `checkEvery`.
+    /// "invalid_grant" means Google ended the sign-in: the card appears.
+    /// No connection: nothing changes, the next check tries again.
+    public func checkIfDue() async {
+        guard let client, !checking else { return }
+        if readFailed { reload() }
+        guard case .signedIn(let account) = status else { return }
+        guard let stored = try? vault.read(), let refreshToken = stored.refreshToken else { return }
+        if let last = stored.lastCheck, now().timeIntervalSince(last) < Self.checkEvery { return }
+        // A kept key is always used (review, 2): a sign-in whose binding
+        // check was cut off keeps its key with "unknown", and a refresh
+        // without the key would then fail every time.
+        var key: DPoPKey?
+        if let handle = stored.deviceKey {
+            guard let loaded = deviceKeys.load(handle) else {
+                note("device key is gone, the sign-in can't be used")
+                expire(stored, account: account)
+                return
+            }
+            key = loaded
+        }
+        checking = true
+        defer { checking = false }
+        let started = generation
+        var updated = stored
+        do {
+            let grant: TokenGrant
+            if key != nil, stored.dpopBound == nil {
+                // Unknown binding: with the key first, then without it. What
+                // works is kept, so the next check knows.
+                do {
+                    grant = try await client.refresh(refreshToken: refreshToken, key: key)
+                    updated.dpopBound = true
+                    note("DPoP check: a refresh with the key works, the token is bound")
+                } catch let error as GoogleError where error != .network && error != .signedOut {
+                    grant = try await client.refresh(refreshToken: refreshToken, key: nil)
+                    updated.dpopBound = false
+                    updated.deviceKey = nil
+                    note("DPoP check: only a refresh without the key works, the key is dropped")
+                }
+            } else {
+                grant = try await client.refresh(refreshToken: refreshToken, key: key)
+            }
+            // Signed out, in again or ended while waiting: leave the new state alone.
+            guard generation == started, status == .signedIn(account: account) else { return }
+            access = (grant.accessToken, grant.expiresAt)
+            updated.lastCheck = now()
+            if let rotated = grant.refreshToken { updated.refreshToken = rotated }
+            do { try vault.write(updated) } catch { note("check: couldn't save the time of the check") }
+            note("sign-in checked")
+        } catch GoogleError.signedOut {
+            guard generation == started, status == .signedIn(account: account) else { return }
+            expire(stored, account: account)
+        } catch {
+            let failure = error as? GoogleError ?? .network
+            note("check skipped (\(failure.logText))")
+        }
+    }
+
+    /// "Later" on the card.
+    public func dismissCard() {
+        setCardDismissed(true)
+    }
+
+    // MARK: Private
+
+    private func reload() {
+        do {
+            let stored = try vault.read()
+            readFailed = false
+            if let stored {
+                status = stored.refreshToken == nil ? .expired(account: stored.account) : .signedIn(account: stored.account)
+            } else {
+                status = .signedOut
+            }
+        } catch {
+            readFailed = true
+            status = .signedOut
+            let failure = error as? GoogleError ?? .keychain(status: 0)
+            note("couldn't read the Keychain (\(failure.logText))")
+        }
+    }
+
+    private func expire(_ stored: StoredGoogle, account: String) {
+        var ended = stored
+        ended.refreshToken = nil
+        ended.deviceKey = nil
+        ended.dpopBound = nil
+        do { try vault.write(ended) } catch { note("couldn't save the ended sign-in") }
+        access = nil
+        generation += 1
+        status = .expired(account: account)
+        setCardDismissed(false)
+        note("Google ended the sign-in")
+    }
+
+    private func setCardDismissed(_ dismissed: Bool) {
+        cardDismissed = dismissed
+        defaults.set(dismissed, forKey: Keys.cardDismissed)
+    }
+
+    private func note(_ text: String) {
+        log.append(GoogleLogEntry(date: now(), text: LogSafe.scrub("Google: " + text)))
+        if log.count > Self.logLimit { log.removeFirst(log.count - Self.logLimit) }
+    }
+
+    /// What the person reads under the account row. Closing the window or
+    /// saying no on Google's page needs no sentence.
+    static func text(for error: GoogleError) -> String? {
+        switch error {
+        case .cancelled, .denied:
+            return nil
+        case .network:
+            return "No connection to Google. Try again when you’re online."
+        case .scopeNotGranted:
+            return "Holds needs access to your calendar events. Sign in again and leave that box ticked."
+        case .keychain:
+            return "Holds couldn’t keep the sign-in on this device. Try again."
+        default:
+            return "Google didn’t finish the sign-in. Try again."
+        }
+    }
+}

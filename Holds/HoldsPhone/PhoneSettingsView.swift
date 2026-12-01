@@ -1,4 +1,5 @@
 import CalendarBridge
+import GoogleCalendar
 import HoldsUI
 import SwiftUI
 import SyncCore
@@ -28,6 +29,12 @@ struct PhoneSettingsView: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.section) {
+                    // Build 10A.1, mockup S10Login3 (5): accounts first. A
+                    // build without a Google client has no such card.
+                    if model.google.isAvailable {
+                        AccountsCard(google: model.google) { model.signInToGoogle() }
+                    }
+
                     // Build 5D: first, so the steps skimmed in onboarding are
                     // easy to find again (Anton, 2026-11-27 22:13).
                     GroupCard(label: "Quick access", note: "Set up once. Each opens the steps again.") {

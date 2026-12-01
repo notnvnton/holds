@@ -1,5 +1,6 @@
 import AppKit
 import CalendarBridge
+import GoogleCalendar
 import HoldsUI
 import SwiftUI
 import SyncCore
@@ -66,6 +67,10 @@ struct MenuContent: View {
                 }
                 .clipped()
                 legend
+            }
+            // Build 10A.1, mockup S10Login3 (12): above the bottom row.
+            if model.google.showsSignedOutCard {
+                GoogleSignedOutCard { model.signInToGoogle() }
             }
             Divider()
             footer

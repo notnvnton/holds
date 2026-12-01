@@ -2,6 +2,7 @@ import AppKit
 import CalendarBridge
 import EventKit
 import Foundation
+import GoogleCalendar
 import HoldsUI
 import Observation
 import ServiceManagement
@@ -121,6 +122,10 @@ final class AppModel {
     private(set) var launchAtLogin = false
     private(set) var setupMessage: String?
     private(set) var engine: SyncEngine?
+    /// Build 10A.1: the Google account on this Mac. Sign-in only for now:
+    /// blocks keep going through the calendars on this Mac.
+    let google: GoogleAccount
+    @ObservationIgnored private var googleTimer: Timer?
 
     /// The day shown in the menu bar window, at midnight.
     private(set) var selectedDay = Calendar.current.startOfDay(for: Date())
@@ -245,6 +250,7 @@ final class AppModel {
     }
 
     init() {
+        google = GoogleAccount(config: GoogleClientConfig.bundled())
         let savedBook = defaults.data(forKey: Keys.book).flatMap { try? JSONDecoder().decode(SourceBook.self, from: $0) }
         book = savedBook ?? SourceBook()
         bookReady = savedBook != nil
@@ -1237,8 +1243,28 @@ final class AppModel {
             lines.append("\(stamp) · \(entry.text)")
         }
         if engine?.log.isEmpty ?? true { lines.append("No sync steps yet.") }
+        // Build 10A.1: the Google steps, then the whole text once more
+        // through LogSafe, so no token, code or header reaches the clipboard.
+        for entry in google.log {
+            let stamp = entry.date.formatted(.dateTime.day().month(.abbreviated).hour().minute().second())
+            lines.append("\(stamp) · \(entry.text)")
+        }
         NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(lines.joined(separator: "\n"), forType: .string)
+        NSPasteboard.general.setString(LogSafe.scrub(lines.joined(separator: "\n")), forType: .string)
+    }
+
+    /// Build 10A.1: checks the Google sign-in now and then every hour. The
+    /// account itself refreshes at most every six hours, and only when
+    /// signed in, so most ticks do nothing and send nothing.
+    func startGoogleChecks() {
+        guard google.isAvailable, googleTimer == nil else { return }
+        Task { await google.checkIfDue() }
+        let timer = Timer(timeInterval: 3600, repeats: true) { [weak self] _ in
+            Task { @MainActor in await self?.google.checkIfDue() }
+        }
+        timer.tolerance = 600
+        RunLoop.main.add(timer, forMode: .common)
+        googleTimer = timer
     }
 
     func setLaunchAtLogin(_ on: Bool) {

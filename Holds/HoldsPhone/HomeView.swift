@@ -1,4 +1,5 @@
 import CalendarBridge
+import GoogleCalendar
 import HoldsUI
 import SwiftUI
 import SyncCore
@@ -59,6 +60,10 @@ struct HomeView: View {
                     .font(.system(size: 13))
                     .foregroundStyle(Ink.secondary)
                     .fixedSize(horizontal: false, vertical: true)
+            }
+            // Build 10A.1, mockup S10Login3 (8): until Sign In Again or Later.
+            if model.google.showsSignedOutCard {
+                GoogleSignedOutCard(signIn: { model.signInToGoogle() }, later: { model.google.dismissCard() })
             }
 
             if state.span == .month {

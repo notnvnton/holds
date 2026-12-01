@@ -1,4 +1,5 @@
 import CalendarBridge
+import GoogleCalendar
 import HoldsUI
 import SwiftUI
 
@@ -25,12 +26,17 @@ struct RootView: View {
         }
         .animation(.easeOut(duration: 0.18), value: model.pendingChange)
         // Build 6D: the dark and the light look follow the iPhone's appearance.
-        .task { model.becameActive() }
+        .task {
+            model.becameActive()
+            // Build 10A.1: is the Google sign-in still alive (every 6 hours at most).
+            await model.google.checkIfDue()
+        }
         // A tap in the My day widget (build 5B).
         .onOpenURL { model.open($0) }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
                 model.becameActive()
+                Task { await model.google.checkIfDue() }
                 // Build 6K: free while Holds is in the foreground.
                 if model.isOnboarded { model.refreshWidgetNow() }
                 // Build G1: every time Holds comes onto the screen, in the background log.

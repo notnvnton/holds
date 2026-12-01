@@ -10,12 +10,16 @@ let package = Package(
         // Shared SwiftUI pieces: day grid geometry, colors, event views. No AppKit,
         // so the same code can serve the Mac window and later iPhone and iPad.
         .library(name: "HoldsUI", targets: ["HoldsUI"]),
+        // Build 10A.1: Google sign-in from the device, no server, no library.
+        // Apart from SyncCore, which stays plain logic with no network.
+        .library(name: "GoogleCalendar", targets: ["GoogleCalendar"]),
         .executable(name: "holds-cli", targets: ["holds-cli"]),
     ],
     targets: [
         .target(name: "SyncCore"),
         .target(name: "CalendarBridge", dependencies: ["SyncCore"]),
         .target(name: "HoldsUI", dependencies: ["SyncCore"]),
+        .target(name: "GoogleCalendar"),
         .executableTarget(
             name: "holds-cli",
             dependencies: ["SyncCore", "CalendarBridge"],
@@ -32,5 +36,6 @@ let package = Package(
         ),
         .testTarget(name: "SyncCoreTests", dependencies: ["SyncCore"]),
         .testTarget(name: "HoldsUITests", dependencies: ["HoldsUI", "SyncCore"]),
+        .testTarget(name: "GoogleCalendarTests", dependencies: ["GoogleCalendar"]),
     ]
 )

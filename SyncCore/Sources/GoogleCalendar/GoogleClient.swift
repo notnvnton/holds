@@ -1,0 +1,122 @@
+import Foundation
+
+/// Sends one request and gives back the answer. The real one is
+/// URLSessionTransport; the tests put in their own.
+public protocol GoogleTransport: Sendable {
+    func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse)
+}
+
+/// URLSession without cookies, cache or redirects. A redirect is never
+/// followed, so a request with a token can't be sent on to another address.
+public final class URLSessionTransport: NSObject, GoogleTransport, URLSessionTaskDelegate, @unchecked Sendable {
+    private let session: URLSession
+
+    public override init() {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.urlCache = nil
+        configuration.httpCookieStorage = nil
+        configuration.httpShouldSetCookies = false
+        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+        configuration.timeoutIntervalForRequest = 20
+        configuration.timeoutIntervalForResource = 40
+        session = URLSession(configuration: configuration)
+        super.init()
+    }
+
+    public func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        guard GoogleHosts.isAllowed(request.url) else { throw GoogleError.blockedHost }
+        do {
+            let (data, response) = try await session.data(for: request, delegate: self)
+            guard let http = response as? HTTPURLResponse else { throw GoogleError.badResponse(status: 0) }
+            return (data, http)
+        } catch let error as GoogleError {
+            throw error
+        } catch let error as URLError where error.code == .cancelled {
+            throw GoogleError.cancelled
+        } catch {
+            throw GoogleError.network
+        }
+    }
+
+    public func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                           newRequest request: URLRequest) async -> URLRequest? {
+        nil
+    }
+}
+
+/// Talks to Google's token address and the Calendar API. Every request goes
+/// through `send`, which refuses any address that is not Google's.
+public actor GoogleClient {
+    private let config: GoogleClientConfig
+    private let transport: GoogleTransport
+    private let now: @Sendable () -> Date
+    /// The last nonce Google gave for DPoP proofs. Memory only.
+    private var nonce: String?
+
+    public init(config: GoogleClientConfig, transport: GoogleTransport, now: @escaping @Sendable () -> Date = { Date() }) {
+        self.config = config
+        self.transport = transport
+        self.now = now
+    }
+
+    /// The code from the sign-in for the first tokens. With a key, the
+    /// request carries a DPoP proof and Google may bind the refresh token.
+    public func exchange(code: String, verifier: String, key: DPoPKey?) async throws -> TokenGrant {
+        let request = try TokenRequest.exchange(config: config, code: code, verifier: verifier)
+        let data = try await token(request, key: key, jti: { DPoPProof.jti(forCode: code) })
+        return try TokenGrant.parse(data, now: now(), requireScope: true)
+    }
+
+    /// A new access token. "invalid_grant" means Google ended the sign-in.
+    public func refresh(refreshToken: String, key: DPoPKey?) async throws -> TokenGrant {
+        let request = try TokenRequest.refresh(config: config, refreshToken: refreshToken)
+        do {
+            let data = try await token(request, key: key, jti: { try DPoPProof.randomJTI() })
+            return try TokenGrant.parse(data, now: now(), requireScope: false)
+        } catch GoogleError.googleRefused(code: "invalid_grant") {
+            throw GoogleError.signedOut
+        }
+    }
+
+    /// The name of the main calendar, which Google sets to the account's
+    /// address. One event at most, and only the field "summary": the cheapest
+    /// call that "calendar.events" allows and that proves the token works.
+    public func primaryCalendarName(accessToken: String) async throws -> String {
+        let url = try GoogleURL.make("https://www.googleapis.com/calendar/v3/calendars/primary/events",
+                                     query: [("maxResults", "1"), ("fields", "summary")])
+        var request = URLRequest(url: url)
+        request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
+        let (data, response) = try await send(request)
+        guard response.statusCode == 200 else { throw GoogleError.badResponse(status: response.statusCode) }
+        struct Answer: Decodable { let summary: String? }
+        let name = (try? JSONDecoder().decode(Answer.self, from: data))?.summary?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let name, !name.isEmpty { return name }
+        return "Google account"
+    }
+
+    // MARK: Sending
+
+    private func token(_ base: URLRequest, key: DPoPKey?, jti: () throws -> String) async throws -> Data {
+        // Google may ask for its nonce first ("use_dpop_nonce"): one retry.
+        for attempt in 0..<2 {
+            var request = base
+            if let key, let url = request.url {
+                let proof = try DPoPProof.make(key: key, method: "POST", url: url, jti: try jti(), nonce: nonce, now: now())
+                request.setValue(proof, forHTTPHeaderField: "DPoP")
+            }
+            let (data, response) = try await send(request)
+            if let fresh = response.value(forHTTPHeaderField: "DPoP-Nonce"), !fresh.isEmpty { nonce = fresh }
+            if response.statusCode == 200 { return data }
+            let code = TokenGrant.errorCode(in: data)
+            if code == "use_dpop_nonce", key != nil, attempt == 0 { continue }
+            if let code { throw GoogleError.googleRefused(code: code) }
+            throw GoogleError.badResponse(status: response.statusCode)
+        }
+        throw GoogleError.googleRefused(code: "use_dpop_nonce")
+    }
+
+    private func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        guard GoogleHosts.isAllowed(request.url) else { throw GoogleError.blockedHost }
+        return try await transport.send(request)
+    }
+}

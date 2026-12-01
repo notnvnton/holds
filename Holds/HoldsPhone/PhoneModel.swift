@@ -1,6 +1,7 @@
 import CalendarBridge
 import EventKit
 import Foundation
+import GoogleCalendar
 import HoldsUI
 import Observation
 import SyncCore
@@ -96,6 +97,9 @@ final class PhoneModel {
     static let titleChoices = ["Busy 🔒", "Busy", "Занят", "Personal"]
 
     private(set) var access: CalendarAccess = CalendarBridge.access
+    /// Build 10A.1: the Google account on this iPhone. Sign-in only for now:
+    /// blocks keep going through the calendars on this iPhone.
+    let google: GoogleAccount
     private(set) var calendars: [PhoneCalendar] = []
     private(set) var targetID: String?
     /// Build 6V: the personal calendars as sources with their own keys, and
@@ -211,6 +215,7 @@ final class PhoneModel {
     }
 
     init() {
+        google = GoogleAccount(config: GoogleClientConfig.bundled())
         let defaults = UserDefaults.standard
         let title = defaults.string(forKey: Keys.title) ?? "Busy 🔒"
         let onboarded = defaults.bool(forKey: Keys.onboarded)

@@ -23,6 +23,9 @@ xcuserdata/
 # Google sign-in client (stage 10). Kept out of the public repo, AGPL forks
 # must register their own client.
 private/
+# The same client file copied into each app's folder, so the build puts it in
+# the app (build 10A.1). Without it the app builds without Google sign-in.
+GoogleClient.plist
 
 # App Store screenshots: the originals hold personal calendar data
 holds-appstore/

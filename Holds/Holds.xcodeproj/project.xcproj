@@ -110,6 +110,10 @@
           "package": "SyncCore",
           "product-name": "HoldsUI",
           "build-phase": { "build-phase": "frameworks" },
+        }, {
+          "package": "SyncCore",
+          "product-name": "GoogleCalendar",
+          "build-phase": { "build-phase": "frameworks" },
         },
       ],
       "build-settings": {
@@ -194,6 +198,10 @@
         }, {
           "package": "SyncCore",
           "product-name": "SyncCore",
+          "build-phase": { "build-phase": "frameworks" },
+        }, {
+          "package": "SyncCore",
+          "product-name": "GoogleCalendar",
           "build-phase": { "build-phase": "frameworks" },
         },
       ],
