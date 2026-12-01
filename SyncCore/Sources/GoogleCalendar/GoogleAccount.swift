@@ -65,6 +65,14 @@ public final class GoogleAccount {
     private let defaults: UserDefaults
     private let deviceKeys: DeviceKeys
     private let now: () -> Date
+    /// Build 10A.2b: waits between two answers about the same date. The
+    /// tests pass one that returns at once.
+    private let pause: @Sendable (TimeInterval) async -> Void
+    /// Review 2026-12-01 20:35, 1: dates of a series that had their own
+    /// answer when "accept the others" started and are not yet put back.
+    /// A try that stopped half way leaves Google's "accepted" on them, so
+    /// the next try puts these back instead. Memory only, by series id.
+    @ObservationIgnored private var notPutBack: [String: [SeriesException]] = [:]
     /// The current access token, in memory only, never written anywhere.
     @ObservationIgnored private var access: (token: String, until: Date)?
     @ObservationIgnored private var checking = false
@@ -90,8 +98,12 @@ public final class GoogleAccount {
                 transport: GoogleTransport = URLSessionTransport(),
                 defaults: UserDefaults = .standard,
                 deviceKeys: DeviceKeys = .secureEnclave,
-                now: @escaping @Sendable () -> Date = { Date() }) {
+                now: @escaping @Sendable () -> Date = { Date() },
+                pause: @escaping @Sendable (TimeInterval) async -> Void = { seconds in
+                    try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+                }) {
         self.config = config
+        self.pause = pause
         self.vault = vault
         self.defaults = defaults
         self.deviceKeys = deviceKeys
@@ -283,20 +295,167 @@ public final class GoogleAccount {
 
     /// Sends this account's answer, for one occurrence or the whole series.
     /// Returns the answer Google keeps.
-    public func answer(_ invitation: Invitation, with answer: InvitationAnswer, wholeSeries: Bool) async throws -> InvitationAnswer {
+    ///
+    /// Build 10A.2b: a date answered on its own keeps that answer when the
+    /// series answer stays the same, and takes the new one when it changes
+    /// (probes 2026-12-01 18:19 and 18:38). "All" therefore also answers each
+    /// such date still to come, at most `seriesDatesLimit`; `iCalUID` finds
+    /// them. The organizer gets one mail per such date.
+    public func answer(_ invitation: Invitation, with answer: InvitationAnswer, wholeSeries: Bool,
+                       iCalUID: String? = nil) async throws -> InvitationAnswer {
         guard let client, case .signedIn = status else { throw GoogleError.signedOut }
-        let eventID = wholeSeries ? (invitation.seriesID ?? invitation.eventID) : invitation.eventID
-        do {
-            let kept = try await withToken { token in
-                try await client.respond(accessToken: token, eventID: eventID, email: invitation.selfEmail, answer: answer)
-            }
+        let seriesID = wholeSeries ? invitation.seriesID : nil
+        let kept = try await respond(client, eventID: seriesID ?? invitation.eventID, invitation, answer)
+        // A newer answer replaces what a stopped "accept the others" kept.
+        if let seriesID {
+            notPutBack[seriesID] = nil
+        } else if let series = invitation.seriesID {
+            notPutBack[series]?.removeAll { $0.eventID == invitation.eventID }
+        }
+        guard let seriesID, let iCalUID, !iCalUID.isEmpty else {
             note("answer sent (\(kept.rawValue)\(wholeSeries ? ", whole series" : ""))")
             return kept
+        }
+        // Review 20:35, 4: the series has the answer even when its dates
+        // could not follow; the card says so instead of "not sent".
+        let changed: String
+        do {
+            changed = try await matchDates(client, invitation, seriesID: seriesID, iCalUID: iCalUID, to: kept, skipping: nil)
+        } catch {
+            throw PartlyAnswered(kept: kept, missing: .otherDates)
+        }
+        note("answer sent (\(kept.rawValue), whole series, \(changed))")
+        return kept
+    }
+
+    /// Build 10A.2b (mockup S10gSeriesAnswer): "Decline this one, accept the
+    /// others". Only dates not answered yet are accepted: a date answered on
+    /// its own keeps that answer, before this one or after it (Anton
+    /// 2026-12-01 19:25). Google overwrites such dates when the series answer
+    /// changes (probe 18:38), so they are read first, the series is accepted,
+    /// each one Google changed gets its own answer back, and this date is
+    /// declined last. Throws `PartlyAnswered` when the series is accepted and
+    /// this date is not declined.
+    public func declineThisAcceptOthers(_ invitation: Invitation, iCalUID: String?) async throws -> InvitationAnswer {
+        guard let client, case .signedIn = status else { throw GoogleError.signedOut }
+        guard let seriesID = invitation.seriesID, let iCalUID, !iCalUID.isEmpty else {
+            return try await answer(invitation, with: .declined, wholeSeries: false, iCalUID: iCalUID)
+        }
+        // Nothing is sent before this read: a failure here changes nothing.
+        let read: [SeriesException]
+        do {
+            read = try await withToken { token in
+                try await client.ownAnswers(accessToken: token, iCalUID: iCalUID, seriesID: seriesID, after: .distantPast)
+            }
+        } catch let tooMany as TooManyDates {
+            note("answer not sent, too many dates answered on their own")
+            throw tooMany
+        } catch {
+            let failure = error as? GoogleError ?? .network
+            note("answer not sent, dates answered on their own not read (\(failure.logText))")
+            throw failure
+        }
+        // A try that stopped half way: its list wins over what Google shows
+        // now (review 20:35, 1). Only dates Google will turn to "accepted"
+        // need putting back, and only they count (review, 3).
+        let saved = notPutBack[seriesID] ?? []
+        let savedIDs = Set(saved.map(\.eventID))
+        let own = (saved + read.filter { !savedIDs.contains($0.eventID) })
+            .filter { $0.eventID != invitation.eventID && $0.answer != .accepted }
+        guard own.count <= Self.seriesDatesLimit else {
+            note("answer not sent, too many dates answered on their own (\(own.count))")
+            throw TooManyDates()
+        }
+        notPutBack[seriesID] = own
+        _ = try await respond(client, eventID: seriesID, invitation, .accepted)
+        // Google may mail the organizer "accepted" for a date that had its
+        // own answer; ours follows. Mail stamps go by the second, and two in
+        // the same second may be applied the wrong way round (Fastmail,
+        // 2026-12-01 19:34). A pause puts ours clearly after it.
+        await pause(Self.answerGap)
+
+        var restored = 0
+        do {
+            if !own.isEmpty {
+                let now = try await withToken { token in
+                    try await client.ownAnswers(accessToken: token, iCalUID: iCalUID, seriesID: seriesID, after: .distantPast)
+                }
+                let current = Dictionary(now.map { ($0.eventID, $0.answer) }, uniquingKeysWith: { first, _ in first })
+                for one in own where current[one.eventID] != one.answer {
+                    _ = try await withToken { token in
+                        try await client.respond(accessToken: token, eventID: one.eventID, email: invitation.selfEmail, answer: one.answer)
+                    }
+                    restored += 1
+                }
+            }
+            notPutBack[seriesID] = nil
+        } catch {
+            let failure = error as? GoogleError ?? .network
+            note("other dates accepted, dates answered on their own not put back (\(failure.logText))")
+            throw PartlyAnswered(kept: .accepted, missing: .thisDate)
+        }
+
+        let kept: InvitationAnswer
+        do {
+            kept = try await withToken { token in
+                try await client.respond(accessToken: token, eventID: invitation.eventID, email: invitation.selfEmail, answer: .declined)
+            }
+        } catch {
+            let failure = error as? GoogleError ?? .network
+            note("other dates accepted, this date not declined (\(failure.logText))")
+            throw PartlyAnswered(kept: .accepted, missing: .thisDate)
+        }
+        note("answer sent (declined this date, accepted the others, \(Self.dates(own.count)) kept their own answer, \(restored) put back)")
+        return kept
+    }
+
+    static let seriesDatesLimit = 20
+    /// More than one second, the precision of the stamp in an answer mail.
+    static let answerGap: TimeInterval = 3
+
+    private func respond(_ client: GoogleClient, eventID: String, _ invitation: Invitation,
+                         _ answer: InvitationAnswer) async throws -> InvitationAnswer {
+        do {
+            return try await withToken { token in
+                try await client.respond(accessToken: token, eventID: eventID, email: invitation.selfEmail, answer: answer)
+            }
         } catch {
             let failure = error as? GoogleError ?? .network
             note("answer not sent (\(failure.logText))")
             throw failure
         }
+    }
+
+    /// Dates of the series still to come that carry another answer get
+    /// `answer` too, except `skipping`. Returns the words for the log.
+    private func matchDates(_ client: GoogleClient, _ invitation: Invitation, seriesID: String, iCalUID: String,
+                            to answer: InvitationAnswer, skipping: String?) async throws -> String {
+        do {
+            let own = try await withToken { token in
+                try await client.ownAnswers(accessToken: token, iCalUID: iCalUID, seriesID: seriesID, after: now())
+            }
+            let differing = own.filter { $0.answer != answer && $0.eventID != skipping }
+            let sent = Array(differing.prefix(Self.seriesDatesLimit))
+            for one in sent {
+                _ = try await withToken { token in
+                    try await client.respond(accessToken: token, eventID: one.eventID, email: invitation.selfEmail, answer: answer)
+                }
+            }
+            var text = "\(Self.dates(sent.count)) changed separately"
+            if differing.count > sent.count { text += ", \(Self.dates(differing.count - sent.count)) left as they were" }
+            return text
+        } catch let tooMany as TooManyDates {
+            note("answer sent for the series, too many dates answered on their own to change")
+            throw tooMany
+        } catch {
+            let failure = error as? GoogleError ?? .network
+            note("answer sent for the series, dates answered on their own not changed (\(failure.logText))")
+            throw failure
+        }
+    }
+
+    private static func dates(_ count: Int) -> String {
+        "\(count) \(count == 1 ? "date" : "dates")"
     }
 
     // MARK: Tokens

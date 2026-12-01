@@ -30,6 +30,8 @@ public struct EventDetails: Equatable {
     public let guestSummary: String?
     /// Guests and someone else organizes it: an invitation, if Google agrees.
     public let mayBeInvitation: Bool
+    /// A repeating event: how often, in words (mockup S10hRepeatTitle).
+    public let repeats: RepeatPattern?
 
     public struct Person: Equatable {
         public let name: String
@@ -61,6 +63,7 @@ public struct EventDetails: Equatable {
             guestSummary = nil
         }
         mayBeInvitation = event.hasAttendees && !(event.organizer?.isCurrentUser ?? false)
+        repeats = RepeatPattern(event: event)
         calendarTitle = event.calendar?.title ?? ""
         accountTitle = event.calendar.map { $0.source.title } ?? ""
 

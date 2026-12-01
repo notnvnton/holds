@@ -343,6 +343,11 @@ private struct MonthPill: View {
         (item.kind == .personal(.pending) && !isPastPending) || openInvite != nil
     }
 
+    /// Build 10A.2b (mockup S10fDeclined): faint, title struck through.
+    private var isDeclined: Bool {
+        item.kind == .work && item.myAnswer == .notGoing
+    }
+
     private var symbol: (name: String, color: Color?)? {
         if isPastPending { return nil }
         switch item.kind {
@@ -404,6 +409,7 @@ private struct MonthPill: View {
             }
             Text(title)
                 .font(.system(size: 10.5, weight: .semibold))
+                .strikethrough(isDeclined)
                 .lineLimit(1)
                 .frame(maxWidth: .infinity, alignment: .leading)
             Text(ClockText.time(item.interval.start))
@@ -411,12 +417,13 @@ private struct MonthPill: View {
                 .opacity(0.62)
                 .fixedSize()
         }
-        .foregroundStyle(tint.title)
+        .foregroundStyle(isDeclined ? tint.title.opacity(scheme == .dark ? 0.62 : 0.72) : tint.title)
         .padding(.horizontal, 5)
         .frame(height: 16)
         .background {
             if !isOutline {
-                shape.fill(LinearGradient(colors: [tint.top, tint.bottom], startPoint: .top, endPoint: .bottom))
+                shape.fill(LinearGradient(colors: isDeclined ? [tint.top.opacity(0.25), tint.bottom.opacity(0.25)] : [tint.top, tint.bottom],
+                                          startPoint: .top, endPoint: .bottom))
             } else if openInvite == .maybe {
                 shape.fill(LinearGradient(colors: [tint.top.opacity(0.4), tint.bottom.opacity(0.4)],
                                           startPoint: .top, endPoint: .bottom))

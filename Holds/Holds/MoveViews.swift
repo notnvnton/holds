@@ -113,22 +113,15 @@ struct SeriesCard: View {
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
-        let day = question.info.occurrenceStart.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated))
-        let message: String = {
-            if question.edit != nil {
-                return "Change only on \(day), or this one and every later one?"
-            }
-            guard let newStart = question.newStart else {
-                return "Delete only on \(day), or this one and every later one?"
-            }
-            let time = ClockText.time(newStart)
-            return "Move to \(time) only on \(day), or on this day and every later one?"
-        }()
+        // The same words as on iPhone (mockup S10hRepeatTitle).
+        let message = RepeatText.change(on: question.info.occurrenceStart, newStart: question.newStart,
+                                        isEdit: question.edit != nil)
         VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: 4) {
-                Text("\(question.title) repeats")
+                Text(RepeatText.title(question.title, question.repeats))
                     .font(.system(size: 13, weight: .semibold))
-                    .lineLimit(1)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
                 Text(message)
                     .font(.system(size: 11.5))
                     .foregroundStyle(.secondary)

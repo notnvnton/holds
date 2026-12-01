@@ -83,7 +83,7 @@ struct HomeView: View {
         }
         .padding(.horizontal, 20)
         .confirmationDialog(
-            "\(model.seriesQuestion?.title ?? "") repeats",
+            model.seriesQuestion.map { RepeatText.title($0.title, $0.repeats) } ?? "",
             // Closing the dialog may come before the tapped button's action;
             // the cancel waits a turn so a real answer always wins.
             isPresented: Binding(get: { model.seriesQuestion != nil },
@@ -99,6 +99,12 @@ struct HomeView: View {
                 model.answerSeries(futureEvents: true)
             }
             Button("Cancel", role: .cancel) { model.answerSeries(futureEvents: nil) }
+        } message: {
+            // The same line as on Mac (mockup S10hRepeatTitle).
+            if let question = model.seriesQuestion {
+                Text(RepeatText.change(on: question.info.occurrenceStart, newStart: question.newStart,
+                                       isEdit: question.edit != nil))
+            }
         }
         .sheet(isPresented: $showsSettings) {
             PhoneSettingsView(model: model)

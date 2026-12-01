@@ -255,7 +255,10 @@ struct DetailsCard: View {
         }
         let card = InvitationCard(account: model.google, externalID: uid, start: details.start)
         let item = details.item
-        card.onAnswered = { [model] answer in model.noteAnswer(answer.rawValue, on: item) }
+        card.onAnswered = { [model] answer, choice in
+            model.noteAnswer(answer.rawValue, on: item, others: choice.others(after: answer)?.rawValue,
+                             onlyNotAnswered: choice == .declineThisAcceptOthers)
+        }
         await card.load()
         // Another meeting opened while waiting: this answer is not for it (review, 1).
         guard !Task.isCancelled else { return }
@@ -270,34 +273,14 @@ struct DetailsCard: View {
 
     @ViewBuilder
     private func answerFooter(_ invite: InvitationCard, _ invitation: Invitation) -> some View {
-        if invite.pendingSeriesAnswer != nil {
-            // The same question as for a repeating plan, inside the card.
-            VStack(alignment: .leading, spacing: 8) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("\(details.title) repeats")
-                        .font(.system(size: 13, weight: .semibold))
-                        .lineLimit(1)
-                    Text("Answer only for \(DayText.short(details.start)), or for all of them?")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                HStack(spacing: 6) {
-                    Button("Only this one") { invite.answerSeries(wholeSeries: false) }
-                        .buttonStyle(HoldsButtonStyle(prominent: true, compact: true))
-                    Button("All of them") { invite.answerSeries(wholeSeries: true) }
-                        .buttonStyle(HoldsButtonStyle(compact: true))
-                    Button("Cancel") { invite.answerSeries(wholeSeries: nil) }
-                        .buttonStyle(.plain)
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
-                }
-            }
-        } else {
-            VStack(alignment: .leading, spacing: 7) {
+        // Mockup S10gSeriesAnswer: the three answers stay where they are; a
+        // repeating meeting adds its choices below them, fading in, so the
+        // card grows smoothly and no button moves.
+        let pending = invite.pendingSeriesAnswer
+        VStack(alignment: .leading, spacing: 7) {
                 HStack(spacing: 6) {
                     ForEach(InvitationAnswer.choices, id: \.self) { choice in
-                        let chosen = answerShown(invitation) == choice
+                        let chosen = (pending ?? answerShown(invitation)) == choice
                         // Mockup S10dAnswers: Accept green, Maybe pressed in, Decline red.
                         // Not disabled while sending: the card ignores a second tap,
                         // and the buttons do not dim.
@@ -306,12 +289,62 @@ struct DetailsCard: View {
                             .accessibilityAddTraits(chosen ? .isSelected : [])
                     }
                 }
-                note(Invitation.answerNote(organizer: details.invitedBy ?? invitation.organizer))
+                if let pending {
+                    seriesChoices(invite, pending)
+                        .transition(.opacity)
+                } else {
+                    note(Invitation.answerNote(organizer: details.invitedBy ?? invitation.organizer))
+                        .transition(.opacity)
+                }
                 if let error = invite.error {
                     Text(error)
                         .font(.system(size: 11))
                         .foregroundStyle(.red)
                         .fixedSize(horizontal: false, vertical: true)
+                }
+        }
+        .animation(AnswerLook.change, value: pending)
+    }
+
+    /// Decline: three choices in a column; Accept and Maybe: two in a row.
+    /// The same matte buttons as the answers, all of one width.
+    private func seriesChoices(_ invite: InvitationCard, _ pending: InvitationAnswer) -> some View {
+        VStack(alignment: .leading, spacing: 7) {
+            separator
+                .padding(.top, 4)
+            // Mockup S10hRepeatTitle: how often, and which date "this one" is.
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(alignment: .firstTextBaseline) {
+                    Text(RepeatText.title(details.title, details.repeats))
+                        .font(.system(size: 13, weight: .semibold))
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 8)
+                    Button("Cancel") { invite.answerSeries(nil) }
+                        .buttonStyle(.plain)
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                }
+                Text(RepeatText.thisOne(details.start))
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary)
+            }
+            let choices = pending.seriesChoices
+            if choices.count > 2 {
+                VStack(spacing: 6) {
+                    ForEach(choices, id: \.self) { choice in
+                        Button(pending.label(choice)) { invite.answerSeries(choice) }
+                            // Red words for the two that decline, as on iPhone.
+                            .buttonStyle(AnswerButtonStyle(look: .open,
+                                                           redLabel: choice != .declineThisAcceptOthers))
+                    }
+                }
+            } else {
+                HStack(spacing: 6) {
+                    ForEach(choices, id: \.self) { choice in
+                        Button(pending.label(choice)) { invite.answerSeries(choice) }
+                            .buttonStyle(AnswerButtonStyle(look: choice == .thisOne && pending == .accepted ? .going : .open))
+                    }
                 }
             }
         }
@@ -488,19 +521,24 @@ struct MenuBarDetails: View {
 /// little, and the label keeps one weight so the text never shifts.
 private struct AnswerButtonStyle: ButtonStyle {
     let look: AnswerLook
+    var redLabel = false
 
     func makeBody(configuration: Configuration) -> some View {
-        AnswerButtonBody(configuration: configuration, look: look)
+        AnswerButtonBody(configuration: configuration, look: look, redLabel: redLabel)
     }
 }
 
 private struct AnswerButtonBody: View {
     let configuration: ButtonStyle.Configuration
     let look: AnswerLook
+    var redLabel = false
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         let dark = scheme == .dark
+        let label = redLabel
+            ? (dark ? HoldsPalette.rgb(236, 122, 114) : HoldsPalette.rgb(194, 72, 64))
+            : Color.primary
         let shape = RoundedRectangle(cornerRadius: 5.5, style: .continuous)
         let coloured = look.isColoured
         let sunk = look == .maybe
@@ -520,7 +558,7 @@ private struct AnswerButtonBody: View {
         // Two labels, faded into each other, so the text colour changes as
         // smoothly as the fill.
         ZStack {
-            configuration.label.foregroundStyle(Color.primary).opacity(coloured ? 0 : 1)
+            configuration.label.foregroundStyle(label).opacity(coloured ? 0 : 1)
             configuration.label.foregroundStyle(Color.white.opacity(0.96)).opacity(coloured ? 1 : 0)
         }
         .font(.system(size: 12, weight: .medium))

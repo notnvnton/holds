@@ -44,6 +44,8 @@ struct SeriesQuestion: Equatable {
     /// nil means the plan is being deleted (unless `edit` is set).
     let newStart: Date?
     var edit: EditChange? = nil
+    /// How often it repeats, in words (mockup S10hRepeatTitle).
+    var repeats: RepeatPattern? = nil
 }
 
 /// A plan being created or edited in the day view, not yet written anywhere.
@@ -677,8 +679,13 @@ final class AppModel {
     /// Build 10A.2: an answer Google has kept shows in the grid at once,
     /// before the calendar on this Mac catches up. `google` is Google's word
     /// for it ("accepted", "tentative", ...).
-    func noteAnswer(_ google: String, on item: DayItem) {
+    func noteAnswer(_ google: String, on item: DayItem, others: String? = nil, onlyNotAnswered: Bool = false) {
         guard let answer = MyAnswer(google: google), let id = item.eventID else { return }
+        // Build 10A.2b: the other dates still to come first, then this one,
+        // which wins. "Accept the others" leaves dates already answered alone.
+        if let others, let rest = MyAnswer(google: others) {
+            answerOverrides.setSeries(rest, for: id, from: Date(), onlyNotAnswered: onlyNotAnswered)
+        }
         answerOverrides.set(answer, for: id)
         reloadDay()
     }
@@ -709,7 +716,7 @@ final class AppModel {
             answerOverrides.prune(target: snapshot.target)
             dayItems = DayModel.items(
                 sources: snapshot.sources, target: snapshot.target, settings: settings, from: start, to: end,
-                answers: answerOverrides.answers())
+                answers: answerOverrides.answers(for: snapshot.target))
             dayError = nil
         } catch {
             dayItems = []
@@ -879,7 +886,7 @@ final class AppModel {
                 skipDeclined: skipDeclined
             )
             answerOverrides.prune(target: snapshot.target)
-            let answers = answerOverrides.answers()
+            let answers = answerOverrides.answers(for: snapshot.target)
             var result: [Date: [DayItem]] = [:]
             for day in days {
                 let next = calendar.date(byAdding: .day, value: 1, to: day) ?? day.addingTimeInterval(86_400)
@@ -946,13 +953,21 @@ final class AppModel {
         startCountdown(title: reminder.title, info: info, newStart: newDue, futureEvents: false, reminder: reminder)
     }
 
+    /// How often a repeating plan repeats, read fresh for the question;
+    /// nil when the calendar can't say it simply or the plan is gone.
+    private func repeatPattern(_ info: MoveInfo) -> RepeatPattern? {
+        let ref = EventRef(calendarID: info.calendarID, eventID: info.eventID, occurrenceStart: info.occurrenceStart)
+        return bridge.event(for: ref).flatMap { RepeatPattern(event: $0) }
+    }
+
     func requestMove(_ item: DayItem, to newStart: Date) {
         guard let info = item.move else { return }
         guard abs(newStart.timeIntervalSince(info.occurrenceStart)) >= 60 else { return }
         closeDetails()
         moveMessage = nil
         if info.isRecurring {
-            seriesQuestion = SeriesQuestion(title: item.title, info: info, newStart: newStart)
+            seriesQuestion = SeriesQuestion(title: item.title, info: info, newStart: newStart,
+                                            repeats: repeatPattern(info))
         } else {
             startCountdown(title: item.title, info: info, newStart: newStart, futureEvents: false)
         }
@@ -963,7 +978,8 @@ final class AppModel {
         closeDetails()
         moveMessage = nil
         if info.isRecurring {
-            seriesQuestion = SeriesQuestion(title: item.title, info: info, newStart: nil)
+            seriesQuestion = SeriesQuestion(title: item.title, info: info, newStart: nil,
+                                            repeats: repeatPattern(info))
         } else {
             startCountdown(title: item.title, info: info, newStart: nil, futureEvents: false)
         }
@@ -1106,7 +1122,8 @@ final class AppModel {
         if let info = draft.editing {
             let change = EditChange(title: name, start: draft.start, end: draft.end)
             if info.isRecurring {
-                seriesQuestion = SeriesQuestion(title: name, info: info, newStart: nil, edit: change)
+                seriesQuestion = SeriesQuestion(title: name, info: info, newStart: nil, edit: change,
+                                                repeats: repeatPattern(info))
             } else {
                 applyEdit(info, change, futureEvents: false)
             }

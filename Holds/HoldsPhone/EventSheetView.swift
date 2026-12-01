@@ -111,7 +111,10 @@ private struct DetailsScreen: View {
                   let uid = details.externalID else { return }
             let card = InvitationCard(account: model.google, externalID: uid, start: details.start)
             let item = details.item
-            card.onAnswered = { [model] answer in model.noteAnswer(answer.rawValue, on: item) }
+            card.onAnswered = { [model] answer, choice in
+            model.noteAnswer(answer.rawValue, on: item, others: choice.others(after: answer)?.rawValue,
+                             onlyNotAnswered: choice == .declineThisAcceptOthers)
+        }
             await card.load()
             // Another meeting opened while waiting: this answer is not for it (review, 1).
             guard !Task.isCancelled else { return }
@@ -119,19 +122,27 @@ private struct DetailsScreen: View {
         }
         // A repeating meeting: the same question as for a repeating plan.
         .confirmationDialog(
-            "\(details.title) repeats",
+            RepeatText.title(details.title, details.repeats),
             isPresented: Binding(get: { invite?.pendingSeriesAnswer != nil },
                                  set: { shown in
                                      guard !shown else { return }
-                                     DispatchQueue.main.async { invite?.answerSeries(wholeSeries: nil) }
+                                     DispatchQueue.main.async { invite?.answerSeries(nil) }
                                  }),
             titleVisibility: .visible
         ) {
-            Button("Only this one") { invite?.answerSeries(wholeSeries: false) }
-            Button("All of them") { invite?.answerSeries(wholeSeries: true) }
-            Button("Cancel", role: .cancel) { invite?.answerSeries(wholeSeries: nil) }
+            // Mockup S10gSeriesAnswer: the verb is on each choice.
+            if let pending = invite?.pendingSeriesAnswer {
+                ForEach(pending.seriesChoices, id: \.self) { choice in
+                    Button(pending.label(choice),
+                           role: pending == .declined && choice != .declineThisAcceptOthers ? .destructive : nil) {
+                        invite?.answerSeries(choice)
+                    }
+                }
+            }
+            Button("Cancel", role: .cancel) { invite?.answerSeries(nil) }
         } message: {
-            Text("Answer only for \(DayText.short(details.start)), or for all of them?")
+            // Mockup S10hRepeatTitle: which date "this one" is.
+            Text(RepeatText.thisOne(details.start))
         }
         .navigationTitle("Details")
         .navigationBarTitleDisplayMode(.inline)

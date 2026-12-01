@@ -161,6 +161,15 @@ public struct EventBox: View {
         return answer
     }
 
+    /// Build 10A.2b (mockup S10fDeclined): an invitation the person said no
+    /// to stays in the grid, faint, with the title struck through.
+    private var isDeclined: Bool {
+        appearance == .normal && item.kind == .work && item.myAnswer == .notGoing
+    }
+
+    /// Text of a declined invitation: fainter, still readable (about 5:1).
+    private var declinedText: Double { scheme == .dark ? 0.62 : 0.72 }
+
     /// Drawn as a dashed outline instead of a filled card.
     private var isOutline: Bool {
         switch appearance {
@@ -206,6 +215,7 @@ public struct EventBox: View {
             case .moving: return "Moving here"
             case .normal:
                 if item.kind == .personal(.pending) && !isPastPending { return status }
+                if isDeclined { return "Not going · \(timeRange)" }
                 switch openInvite {
                 case .notAnswered: return "Not answered · \(timeRange)"
                 case .maybe: return "Maybe · \(timeRange)"
@@ -220,16 +230,18 @@ public struct EventBox: View {
                         .font(.system(size: tiny ? style.tinySymbolSize : style.symbolSize, weight: .semibold))
                         .foregroundStyle(symbol.color ?? tint.title.opacity(0.85))
                 }
+                let titleColor = isDeclined ? tint.title.opacity(declinedText) : tint.title
                 Text(title)
                     .font(.system(size: tiny ? style.tinyTitleSize : style.titleSize, weight: style.titleWeight))
                     .kerning(style.titleKerning)
-                    .foregroundStyle(tint.title)
+                    .strikethrough(isDeclined, color: titleColor)
+                    .foregroundStyle(titleColor)
                     .lineLimit(1)
             }
             if !small, let detail {
                 Text(detail)
                     .font(.system(size: style.detailSize))
-                    .foregroundStyle(tint.detail)
+                    .foregroundStyle(isDeclined ? tint.title.opacity(declinedText) : tint.detail)
                     .lineLimit(1)
             }
         }
@@ -245,7 +257,8 @@ public struct EventBox: View {
                                startPoint: .top, endPoint: .bottom)
             }
             if !isOutline {
-                LinearGradient(colors: [tint.top, tint.bottom], startPoint: .top, endPoint: .bottom)
+                LinearGradient(colors: isDeclined ? [tint.top.opacity(0.25), tint.bottom.opacity(0.25)] : [tint.top, tint.bottom],
+                               startPoint: .top, endPoint: .bottom)
                 if appearance == .lifted {
                     tint.top.opacity(0.6)
                 }
@@ -258,7 +271,7 @@ public struct EventBox: View {
         .overlay(alignment: .leading) {
             if !isOutline {
                 RoundedRectangle(cornerRadius: style.barWidth / 2)
-                    .fill(tint.bar)
+                    .fill(tint.bar.opacity(isDeclined ? 0.35 : 1))
                     .frame(width: style.barWidth)
                     .padding(.vertical, style.barInset)
                     .padding(.leading, style.barInset)

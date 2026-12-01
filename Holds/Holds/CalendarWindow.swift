@@ -269,6 +269,7 @@ struct CalendarWindow: View {
             legendItem(HoldsPalette.hold(scheme), dashed: true, "Not blocked yet")
             // Build 10A.2: only while an invitation on screen waits for an answer.
             if hasOpenInvite { legendItem(HoldsPalette.work(scheme), dashed: true, "Not answered") }
+            if hasDeclinedInvite { legendItem(HoldsPalette.work(scheme), dashed: false, faint: true, "Not going") }
             if model.showReminders { ReminderLegendItem() }
             if let message = model.moveMessage ?? model.windowError {
                 Text(message)
@@ -290,6 +291,13 @@ struct CalendarWindow: View {
         }
     }
 
+    /// Build 10A.2b: only while a declined invitation is on screen.
+    private var hasDeclinedInvite: Bool {
+        model.windowDays.contains { day in
+            (model.windowItems[day] ?? []).contains { $0.kind == .work && $0.myAnswer == .notGoing }
+        }
+    }
+
     private var summary: String {
         let items = model.windowDays.flatMap { model.windowItems[$0] ?? [] }
         let blocked = items.filter { $0.kind == .personal(.blocked) }.count
@@ -302,15 +310,17 @@ struct CalendarWindow: View {
         return parts.isEmpty ? "Nothing planned" : parts.joined(separator: " · ")
     }
 
-    private func legendItem(_ tint: HoldsPalette.Tint, dashed: Bool, _ text: String) -> some View {
+    /// `faint`: a declined invitation (10A.2b, mockup S10fDeclined).
+    private func legendItem(_ tint: HoldsPalette.Tint, dashed: Bool, faint: Bool = false, _ text: String) -> some View {
         HStack(spacing: 5) {
             RoundedRectangle(cornerRadius: 2.5)
                 .fill(dashed
                     ? AnyShapeStyle(Color.clear)
-                    : AnyShapeStyle(LinearGradient(colors: [tint.top, tint.bottom], startPoint: .top, endPoint: .bottom)))
+                    : AnyShapeStyle(LinearGradient(colors: faint ? [tint.top.opacity(0.25), tint.bottom.opacity(0.25)] : [tint.top, tint.bottom],
+                                                   startPoint: .top, endPoint: .bottom)))
                 .overlay(
                     RoundedRectangle(cornerRadius: 2.5)
-                        .stroke(tint.bar.opacity(dashed ? 0.75 : 0.6),
+                        .stroke(tint.bar.opacity(dashed ? 0.75 : (faint ? 0.35 : 0.6)),
                                 style: StrokeStyle(lineWidth: dashed ? 1 : 0.5, dash: dashed ? [2, 2] : []))
                 )
                 .frame(width: 9, height: 9)

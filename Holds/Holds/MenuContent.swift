@@ -270,13 +270,15 @@ struct MenuContent: View {
             HStack(spacing: 10) {
                 legendItems
                 if hasOpenInvite { inviteLegendItem }
+                if hasDeclinedInvite { declinedLegendItem }
                 if model.showReminders { ReminderLegendItem() }
             }
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 10) { legendItems }
-                if hasOpenInvite || model.showReminders {
+                if hasOpenInvite || hasDeclinedInvite || model.showReminders {
                     HStack(spacing: 10) {
                         if hasOpenInvite { inviteLegendItem }
+                        if hasDeclinedInvite { declinedLegendItem }
                         if model.showReminders { ReminderLegendItem() }
                     }
                 }
@@ -295,21 +297,32 @@ struct MenuContent: View {
         legendItem(HoldsPalette.work(scheme), dashed: true, "Not answered")
     }
 
+    /// Build 10A.2b: only while a declined invitation is on screen.
+    private var hasDeclinedInvite: Bool {
+        model.dayItems.contains { $0.kind == .work && $0.myAnswer == .notGoing }
+    }
+
+    private var declinedLegendItem: some View {
+        legendItem(HoldsPalette.work(scheme), dashed: false, faint: true, "Not going")
+    }
+
     @ViewBuilder private var legendItems: some View {
         legendItem(HoldsPalette.hold(scheme), dashed: false, "Blocked at work")
         legendItem(HoldsPalette.work(scheme), dashed: false, "Work")
         legendItem(HoldsPalette.hold(scheme), dashed: true, "Not blocked yet")
     }
 
-    private func legendItem(_ tint: HoldsPalette.Tint, dashed: Bool, _ text: String) -> some View {
+    /// `faint`: a declined invitation (10A.2b, mockup S10fDeclined).
+    private func legendItem(_ tint: HoldsPalette.Tint, dashed: Bool, faint: Bool = false, _ text: String) -> some View {
         HStack(spacing: 5) {
             RoundedRectangle(cornerRadius: 2.5)
                 .fill(dashed
                     ? AnyShapeStyle(Color.clear)
-                    : AnyShapeStyle(LinearGradient(colors: [tint.top, tint.bottom], startPoint: .top, endPoint: .bottom)))
+                    : AnyShapeStyle(LinearGradient(colors: faint ? [tint.top.opacity(0.25), tint.bottom.opacity(0.25)] : [tint.top, tint.bottom],
+                                                   startPoint: .top, endPoint: .bottom)))
                 .overlay(
                     RoundedRectangle(cornerRadius: 2.5)
-                        .stroke(tint.bar.opacity(dashed ? 0.75 : 0.6),
+                        .stroke(tint.bar.opacity(dashed ? 0.75 : (faint ? 0.35 : 0.6)),
                                 style: StrokeStyle(lineWidth: dashed ? 1 : 0.5, dash: dashed ? [2, 2] : []))
                 )
                 .frame(width: 9, height: 9)

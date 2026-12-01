@@ -167,6 +167,27 @@ public actor GoogleClient {
         return Invitation.pick(from: data, start: start)
     }
 
+    /// Build 10A.2b: the occurrences of a series that carry their own answer.
+    /// Without singleEvents Google lists a series and its exceptions, not the
+    /// plain occurrences (Calendar API guide "Recurring events"). An answer
+    /// to the whole series leaves these as they were (probe 2026-12-01 18:19).
+    public func ownAnswers(accessToken: String, iCalUID: String, seriesID: String, after: Date) async throws -> [SeriesException] {
+        let url = try GoogleURL.make("https://www.googleapis.com/calendar/v3/calendars/primary/events", query: [
+            ("iCalUID", iCalUID),
+            ("maxResults", "250"),
+            ("maxAttendees", "1"),
+            ("fields", "nextPageToken,items(id,status,recurringEventId,originalStartTime,attendees(self,responseStatus))"),
+        ])
+        var request = URLRequest(url: url)
+        request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
+        let (data, response) = try await send(request)
+        guard response.statusCode == 200 else { throw GoogleError.badResponse(status: response.statusCode) }
+        // Review 2026-12-01 20:35, 5: more than one page means far more dates
+        // than Holds answers at once; nothing is sent on half a list.
+        if Invitation.hasMorePages(data) { throw TooManyDates() }
+        return Invitation.ownAnswers(from: data, seriesID: seriesID, after: after)
+    }
+
     /// Sends this account's answer only. "attendeesOmitted" tells Google the
     /// list holds just the participant, so nobody else in it changes.
     /// sendUpdates=all, as Calendar does (Anton 2026-12-01 16:34: who gets

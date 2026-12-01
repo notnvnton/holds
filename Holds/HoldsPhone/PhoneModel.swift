@@ -73,6 +73,8 @@ struct PhoneSeriesQuestion: Equatable {
     /// nil means the plan is being deleted. For an edit, the new start.
     let newStart: Date?
     var edit: PlanEdit? = nil
+    /// How often it repeats, in words (mockup S10hRepeatTitle).
+    var repeats: RepeatPattern? = nil
 
     var isDeleting: Bool { newStart == nil && edit == nil }
 }
@@ -829,8 +831,13 @@ final class PhoneModel {
     /// Build 10A.2: an answer Google has kept shows in the grid at once,
     /// before the calendar on this iPhone catches up. `google` is Google's
     /// word for it ("accepted", "tentative", ...).
-    func noteAnswer(_ google: String, on item: DayItem) {
+    func noteAnswer(_ google: String, on item: DayItem, others: String? = nil, onlyNotAnswered: Bool = false) {
         guard let answer = MyAnswer(google: google), let id = item.eventID else { return }
+        // Build 10A.2b: the other dates still to come first, then this one,
+        // which wins. "Accept the others" leaves dates already answered alone.
+        if let others, let rest = MyAnswer(google: others) {
+            answerOverrides.setSeries(rest, for: id, from: Date(), onlyNotAnswered: onlyNotAnswered)
+        }
         answerOverrides.set(answer, for: id)
         dayStore.reloadAll()
     }
@@ -844,7 +851,7 @@ final class PhoneModel {
             answerOverrides.prune(target: snapshot.target)
             return DayModel.items(sources: snapshot.sources, target: snapshot.target,
                                   settings: settings(from: start, to: end), from: start, to: end,
-                                  answers: answerOverrides.answers())
+                                  answers: answerOverrides.answers(for: snapshot.target))
         } catch {
             return nil
         }
@@ -1020,11 +1027,19 @@ final class PhoneModel {
     private func requestEdit(_ item: DayItem, info: MoveInfo, edit: PlanEdit) {
         message = nil
         if info.isRecurring {
-            seriesQuestion = PhoneSeriesQuestion(title: edit.title, info: info, newStart: edit.start, edit: edit)
+            seriesQuestion = PhoneSeriesQuestion(title: edit.title, info: info, newStart: edit.start, edit: edit,
+                                                 repeats: repeatPattern(info))
             updateMark()
         } else {
             startCountdown(title: edit.title, info: info, newStart: edit.start, futureEvents: false, edit: edit)
         }
+    }
+
+    /// How often a repeating plan repeats, read fresh for the question;
+    /// nil when the calendar can't say it simply or the plan is gone.
+    private func repeatPattern(_ info: MoveInfo) -> RepeatPattern? {
+        let ref = EventRef(calendarID: info.calendarID, eventID: info.eventID, occurrenceStart: info.occurrenceStart)
+        return bridge.event(for: ref).flatMap { RepeatPattern(event: $0) }
     }
 
     private func ekEvent(for item: DayItem) -> EKEvent? {
@@ -1040,7 +1055,8 @@ final class PhoneModel {
     private func request(_ item: DayItem, info: MoveInfo, newStart: Date?) {
         message = nil
         if info.isRecurring {
-            seriesQuestion = PhoneSeriesQuestion(title: item.title, info: info, newStart: newStart)
+            seriesQuestion = PhoneSeriesQuestion(title: item.title, info: info, newStart: newStart,
+                                                 repeats: repeatPattern(info))
             updateMark()
         } else {
             startCountdown(title: item.title, info: info, newStart: newStart, futureEvents: false)
