@@ -157,7 +157,7 @@ public final class GoogleAccount {
 
             let account: String
             do {
-                account = try await client.primaryCalendarName(accessToken: latest.accessToken)
+                account = try await client.accountAddress(accessToken: latest.accessToken)
                 note("Calendar API answered")
             } catch let error as GoogleError {
                 note("Calendar API check failed (\(error.logText))")
@@ -244,8 +244,9 @@ public final class GoogleAccount {
         checking = true
         defer { checking = false }
         do {
-            _ = try await refreshNow()
+            let token = try await refreshNow()
             note("sign-in checked")
+            if let client { await learnAddress(client: client, accessToken: token) }
         } catch GoogleError.signedOut {
             // Already in the log, and the card is up.
         } catch GoogleError.cancelled {
@@ -366,6 +367,36 @@ public final class GoogleAccount {
             if generation == started, status == .signedIn(account: account) { expire(stored, account: account) }
             throw GoogleError.signedOut
         }
+    }
+
+    /// The check also reads the account's address, so a device signed in
+    /// before 10A.2 shows the address instead of the calendar's name without
+    /// a new sign-in. An address never gives way to a calendar name: a
+    /// calendar with no own events in the first ten keeps what it had.
+    /// The address itself never goes to the log.
+    private func learnAddress(client: GoogleClient, accessToken: String) async {
+        guard case .signedIn(let old) = status else { return }
+        let started = generation
+        let found: String
+        do {
+            found = try await client.accountAddress(accessToken: accessToken)
+        } catch {
+            let failure = error as? GoogleError ?? .network
+            note("account address not read (\(failure.logText))")
+            return
+        }
+        guard generation == started, status == .signedIn(account: old) else { return }
+        guard found != old, AccountAddress.isAddress(found) || !AccountAddress.isAddress(old) else { return }
+        do {
+            guard var stored = try vault.read(), stored.refreshToken != nil else { return }
+            stored.account = found
+            try vault.write(stored)
+        } catch {
+            note("couldn't save the account address")
+            return
+        }
+        status = .signedIn(account: found)
+        note("account address updated")
     }
 
     /// "Later" on the card.

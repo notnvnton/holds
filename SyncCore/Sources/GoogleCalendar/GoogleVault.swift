@@ -5,7 +5,7 @@ import Security
 /// after the first unlock, never synced and never in a backup to another
 /// device (stage 10, 2026-11-29: each device signs in on its own).
 public struct StoredGoogle: Codable, Equatable, Sendable {
-    /// What Google calls the main calendar: usually the account's address.
+    /// The account's address; the main calendar's name when none was found.
     public var account: String
     /// nil after Google ended the sign-in: the name stays for "Sign In Again".
     public var refreshToken: String?

@@ -44,6 +44,55 @@ public final class URLSessionTransport: NSObject, GoogleTransport, URLSessionTas
     }
 }
 
+/// Reads the account's address out of an events.list answer (10A.2).
+enum AccountAddress {
+    static let fallback = "Google account"
+
+    private struct Person: Decodable {
+        let email: String?
+        let isSelf: Bool?
+        enum CodingKeys: String, CodingKey {
+            case email
+            case isSelf = "self"
+        }
+    }
+    private struct Item: Decodable {
+        let creator: Person?
+        let organizer: Person?
+        let attendees: [Person]?
+    }
+    private struct Answer: Decodable {
+        let summary: String?
+        let items: [Item]?
+    }
+
+    /// Creator first, then organizer, then guest; the first one marked
+    /// "self" with a real address wins. Then the calendar's name.
+    static func pick(from data: Data) -> String {
+        guard let answer = try? JSONDecoder().decode(Answer.self, from: data) else { return fallback }
+        let items = answer.items ?? []
+        let candidates = items.compactMap(\.creator) + items.compactMap(\.organizer) + items.flatMap { $0.attendees ?? [] }
+        for person in candidates where person.isSelf == true {
+            if let email = person.email, let address = clean(email) { return address }
+        }
+        let name = answer.summary?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return name.isEmpty ? fallback : name
+    }
+
+    /// One "@" with something on both sides, no spaces or controls, and the
+    /// RFC 5321 length limit. Anything else is not shown.
+    static func clean(_ text: String) -> String? {
+        let address = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard address.count <= 254 else { return nil }
+        let parts = address.split(separator: "@", omittingEmptySubsequences: false)
+        guard parts.count == 2, !parts[0].isEmpty, parts[1].contains(".") else { return nil }
+        guard !address.unicodeScalars.contains(where: { CharacterSet.whitespacesAndNewlines.contains($0) || CharacterSet.controlCharacters.contains($0) }) else { return nil }
+        return address
+    }
+
+    static func isAddress(_ text: String) -> Bool { clean(text) != nil }
+}
+
 /// Talks to Google's token address and the Calendar API. Every request goes
 /// through `send`, which refuses any address that is not Google's.
 public actor GoogleClient {
@@ -78,20 +127,23 @@ public actor GoogleClient {
         }
     }
 
-    /// The name of the main calendar, which Google sets to the account's
-    /// address. One event at most, and only the field "summary": the cheapest
-    /// call that "calendar.events" allows and that proves the token works.
-    public func primaryCalendarName(accessToken: String) async throws -> String {
-        let url = try GoogleURL.make("https://www.googleapis.com/calendar/v3/calendars/primary/events",
-                                     query: [("maxResults", "1"), ("fields", "summary")])
+    /// The address of the signed-in account, for the row in Settings.
+    /// "calendar.events" can't ask Google for it directly, so it comes from a
+    /// few events of the main calendar: the person who made, organizes or is
+    /// a guest of an event is marked "self" when that is this calendar
+    /// (Google Events reference). Only those fields are asked for: no titles.
+    /// No such event: the name of the main calendar, as before 10A.2.
+    public func accountAddress(accessToken: String) async throws -> String {
+        let url = try GoogleURL.make("https://www.googleapis.com/calendar/v3/calendars/primary/events", query: [
+            ("maxResults", "10"),
+            ("maxAttendees", "1"),
+            ("fields", "summary,items(creator(email,self),organizer(email,self),attendees(email,self))"),
+        ])
         var request = URLRequest(url: url)
         request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
         let (data, response) = try await send(request)
         guard response.statusCode == 200 else { throw GoogleError.badResponse(status: response.statusCode) }
-        struct Answer: Decodable { let summary: String? }
-        let name = (try? JSONDecoder().decode(Answer.self, from: data))?.summary?.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let name, !name.isEmpty { return name }
-        return "Google account"
+        return AccountAddress.pick(from: data)
     }
 
     // MARK: Invitations (10A.2)

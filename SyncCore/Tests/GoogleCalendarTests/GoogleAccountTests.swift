@@ -286,8 +286,10 @@ final class GoogleAccountTests: XCTestCase {
         let google = account(vault: vault, transport: transport, keys: softwareKeys)
         await google.checkIfDue()
         XCTAssertEqual(google.status, .signedIn(account: "a@example.com"))
-        XCTAssertEqual(transport.sent.count, 1)
-        XCTAssertTrue(transport.sent[0].hasProof)
+        // One token refresh; the check then reads the address with a plain Bearer call.
+        let refreshes = transport.sent.filter { $0.url.hasSuffix("/token") }
+        XCTAssertEqual(refreshes.count, 1)
+        XCTAssertTrue(refreshes[0].hasProof)
         XCTAssertEqual(try vault.read()?.dpopBound, true)
     }
 
@@ -313,8 +315,10 @@ final class GoogleAccountTests: XCTestCase {
         transport.answer { $0.hasProof ? (200, tokenBody(refresh: false), [:]) : nil }
         let google = account(vault: vault, transport: transport, keys: softwareKeys)
         await google.checkIfDue()
-        XCTAssertEqual(transport.sent.count, 1)
-        XCTAssertTrue(transport.sent[0].hasProof)
+        // One token refresh; the check then reads the address with a plain Bearer call.
+        let refreshes = transport.sent.filter { $0.url.hasSuffix("/token") }
+        XCTAssertEqual(refreshes.count, 1)
+        XCTAssertTrue(refreshes[0].hasProof)
         XCTAssertNotNil(try vault.read()?.lastCheck)
     }
 
