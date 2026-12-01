@@ -269,15 +269,30 @@ struct MenuContent: View {
         ViewThatFits(in: .horizontal) {
             HStack(spacing: 10) {
                 legendItems
+                if hasOpenInvite { inviteLegendItem }
                 if model.showReminders { ReminderLegendItem() }
             }
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 10) { legendItems }
-                if model.showReminders { ReminderLegendItem() }
+                if hasOpenInvite || model.showReminders {
+                    HStack(spacing: 10) {
+                        if hasOpenInvite { inviteLegendItem }
+                        if model.showReminders { ReminderLegendItem() }
+                    }
+                }
             }
         }
         .font(.caption2)
         .foregroundStyle(.secondary)
+    }
+
+    /// Build 10A.2: only while an invitation that day waits for an answer.
+    private var hasOpenInvite: Bool {
+        model.dayItems.contains { $0.kind == .work && $0.myAnswer?.isOpen == true }
+    }
+
+    private var inviteLegendItem: some View {
+        legendItem(HoldsPalette.work(scheme), dashed: true, "Not answered")
     }
 
     @ViewBuilder private var legendItems: some View {

@@ -333,8 +333,14 @@ private struct MonthPill: View {
         }
     }
 
+    /// Build 10A.2: an invitation not answered yet, or answered Maybe.
+    private var openInvite: MyAnswer? {
+        guard item.kind == .work, let answer = item.myAnswer, answer.isOpen else { return nil }
+        return answer
+    }
+
     private var isOutline: Bool {
-        item.kind == .personal(.pending) && !isPastPending
+        (item.kind == .personal(.pending) && !isPastPending) || openInvite != nil
     }
 
     private var symbol: (name: String, color: Color?)? {
@@ -411,6 +417,9 @@ private struct MonthPill: View {
         .background {
             if !isOutline {
                 shape.fill(LinearGradient(colors: [tint.top, tint.bottom], startPoint: .top, endPoint: .bottom))
+            } else if openInvite == .maybe {
+                shape.fill(LinearGradient(colors: [tint.top.opacity(0.4), tint.bottom.opacity(0.4)],
+                                          startPoint: .top, endPoint: .bottom))
             }
         }
         .overlay {

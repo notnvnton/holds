@@ -26,15 +26,21 @@ struct AccountsSection: View {
     let signIn: () -> Void
 
     var body: some View {
-        Section("Accounts") {
+        Section {
             switch google.status {
             case .signedIn(let account):
+                // Mockup S10eAccounts: a matte sage card inside the row.
                 HStack(spacing: 10) {
-                    AccountBadge()
-                    AccountLines(title: "Google", detail: account, isAddress: true)
+                    AccountBadge(ringed: true)
+                    AccountLines(title: "Google", detail: account, isAddress: true, checked: true)
                     Spacer()
                     Button("Sign Out…") { google.signOut() }
+                        .buttonStyle(HoldsButtonStyle(fill: false, compact: true))
                 }
+                .padding(.vertical, 6)
+                .padding(.horizontal, 10)
+                .background(ConnectedCard(radius: 7))
+                .transition(.opacity)
             case .expired:
                 HStack(spacing: 10) {
                     AccountBadge()
@@ -64,17 +70,22 @@ struct AccountsSection: View {
                     .disabled(google.status == .signingIn)
                 }
             }
-            if let message = google.message {
-                Text(message)
-                    .font(.caption)
-                    .foregroundStyle(.red)
-                    .fixedSize(horizontal: false, vertical: true)
+        } header: {
+            Text("Accounts")
+        } footer: {
+            // Mockup S10eAccounts: the words under the group, not a row in it.
+            VStack(alignment: .leading, spacing: 4) {
+                if let message = google.message {
+                    Text(message)
+                        .foregroundStyle(.red)
+                }
+                Text(note)
+                    .foregroundStyle(.secondary)
             }
-            Text(note)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            .font(.caption)
+            .fixedSize(horizontal: false, vertical: true)
         }
+        .animation(.easeInOut(duration: 0.28), value: google.status)
     }
 
     private var note: String {
@@ -114,12 +125,18 @@ struct GoogleSignedOutCard: View {
 /// which are not checked yet (mockup S10Login, 2026-11-29).
 private struct AccountBadge: View {
     var size: CGFloat = 22
+    /// A sage ring: this account is signed in (mockup S10eAccounts).
+    var ringed = false
+    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         Text("G")
             .font(.system(size: size * 0.5, weight: .semibold))
             .frame(width: size, height: size)
             .background(Circle().fill(Color.primary.opacity(0.12)))
+            .overlay {
+                if ringed { Circle().strokeBorder(HoldsPalette.connected(scheme), lineWidth: 1) }
+            }
             .accessibilityHidden(true)
     }
 }
@@ -132,10 +149,15 @@ private struct AccountLines: View {
     /// Any other line wraps, so no sentence is cut (10A.1, iPhone 15:41:
     /// "Move meetings a…answer invitations.").
     var isAddress = false
+    /// A sage check after the title: signed in (mockup S10eAccounts).
+    var checked = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 1) {
-            Text(title)
+            HStack(spacing: 5) {
+                Text(title)
+                if checked { ConnectedCheck(size: 11) }
+            }
             Text(detail)
                 .font(.caption)
                 .foregroundStyle(detailColor.map { AnyShapeStyle($0) } ?? AnyShapeStyle(.secondary))

@@ -194,7 +194,8 @@ public final class CalendarBridge {
                 isAllDay: event.isAllDay,
                 ref: event.eventIdentifier.map {
                     EventRef(calendarID: targetID, eventID: $0, occurrenceStart: event.startDate)
-                }
+                },
+                myAnswer: Self.myAnswer(event)
             ))
         }
 
@@ -350,6 +351,21 @@ public final class CalendarBridge {
         event.startDate = start
         event.endDate = end
         try store.save(event, span: .thisEvent, commit: true)
+    }
+
+    /// Build 10A.2: the person's own answer to a meeting someone else
+    /// organizes. nil when they organize it, when it has no guests, or when
+    /// the calendar does not say which guest they are.
+    static func myAnswer(_ event: EKEvent) -> MyAnswer? {
+        guard event.hasAttendees, !(event.organizer?.isCurrentUser ?? false),
+              let me = event.attendees?.first(where: { $0.isCurrentUser }) else { return nil }
+        switch me.participantStatus {
+        case .pending: return .notAnswered
+        case .tentative: return .maybe
+        case .accepted: return .going
+        case .declined: return .notGoing
+        default: return nil
+        }
     }
 
     static func isDeclinedByMe(_ event: EKEvent) -> Bool {

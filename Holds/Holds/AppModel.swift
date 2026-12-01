@@ -131,6 +131,9 @@ final class AppModel {
     private(set) var selectedDay = Calendar.current.startOfDay(for: Date())
     /// Personal plans once each, with their block status, plus work meetings.
     private(set) var dayItems: [DayItem] = []
+    /// Build 10A.2: answers sent from Holds, shown until the calendar on this
+    /// Mac catches up.
+    @ObservationIgnored private var answerOverrides = AnswerOverrides()
     private(set) var dayError: String?
 
     static let undoSeconds: TimeInterval = 10
@@ -671,6 +674,15 @@ final class AppModel {
         }
     }
 
+    /// Build 10A.2: an answer Google has kept shows in the grid at once,
+    /// before the calendar on this Mac catches up. `google` is Google's word
+    /// for it ("accepted", "tentative", ...).
+    func noteAnswer(_ google: String, on item: DayItem) {
+        guard let answer = MyAnswer(google: google), let id = item.eventID else { return }
+        answerOverrides.set(answer, for: id)
+        reloadDay()
+    }
+
     /// Reads the selected day from the calendars. Cheap enough to run on every
     /// calendar change: it covers one day only.
     func reloadDay() {
@@ -694,8 +706,10 @@ final class AppModel {
                 skipFree: skipFree,
                 skipDeclined: skipDeclined
             )
+            answerOverrides.prune(target: snapshot.target)
             dayItems = DayModel.items(
-                sources: snapshot.sources, target: snapshot.target, settings: settings, from: start, to: end)
+                sources: snapshot.sources, target: snapshot.target, settings: settings, from: start, to: end,
+                answers: answerOverrides.answers())
             dayError = nil
         } catch {
             dayItems = []
@@ -864,11 +878,14 @@ final class AppModel {
                 skipFree: skipFree,
                 skipDeclined: skipDeclined
             )
+            answerOverrides.prune(target: snapshot.target)
+            let answers = answerOverrides.answers()
             var result: [Date: [DayItem]] = [:]
             for day in days {
                 let next = calendar.date(byAdding: .day, value: 1, to: day) ?? day.addingTimeInterval(86_400)
                 result[day] = DayModel.items(
-                    sources: snapshot.sources, target: snapshot.target, settings: settings, from: day, to: next)
+                    sources: snapshot.sources, target: snapshot.target, settings: settings, from: day, to: next,
+                    answers: answers)
             }
             windowItems = result
             windowError = nil

@@ -1,4 +1,5 @@
 import AppKit
+import GoogleCalendar
 import HoldsUI
 import SwiftUI
 import SyncCore
@@ -21,8 +22,12 @@ struct DetailsCard: View {
     let onEdit: () -> Void
     @Environment(\.colorScheme) private var scheme
     @State private var showsAllNotes = false
+    /// Build 10A.2: the meeting at Google, when this account is a guest.
+    @State private var invite: InvitationCard?
 
     static let width: CGFloat = 312
+
+    private var invitation: Invitation? { invite?.invitation }
 
     private var item: DayItem { details.item }
 
@@ -42,8 +47,15 @@ struct DetailsCard: View {
                 notesBlock(notes)
             }
             separator
-            footer
+            if let invite, let invitation {
+                answerFooter(invite, invitation)
+            } else {
+                footer
+            }
         }
+        // Build 10A.2: ask Google once per card, only for a meeting with
+        // guests that someone else organizes, and only when signed in.
+        .task(id: inviteKey) { await lookUpInvitation() }
         .padding(.horizontal, 14)
         .padding(.top, 14)
         .padding(.bottom, 12)
@@ -81,6 +93,13 @@ struct DetailsCard: View {
                 Text(details.dateLine)
                     .font(.system(size: 12.5))
                     .foregroundStyle(.secondary)
+                if let invitation {
+                    Text(answerShown(invitation).statusLine)
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(tint.title)
+                        .contentTransition(.opacity)
+                        .animation(AnswerLook.change, value: answerShown(invitation))
+                }
             }
             Spacer(minLength: 0)
         }
@@ -148,7 +167,10 @@ struct DetailsCard: View {
             if let invitedBy = details.invitedBy {
                 row("Invited by") { Text(invitedBy) }
             }
-            if let myStatus = details.myStatus {
+            if let summary = details.guestSummary {
+                row("Guests") { Text(summary) }
+            }
+            if invitation == nil, let myStatus = details.myStatus {
                 row("My status") { answer(myStatus, accepted: myStatus == "Accepted") }
             }
             ForEach(Array(details.guests.enumerated()), id: \.offset) { index, guest in
@@ -212,6 +234,85 @@ struct DetailsCard: View {
                 note(details.lockedNote ?? "Holds can't change this plan.")
                 Button("Open in Calendar") { open(item) }
                     .buttonStyle(HoldsButtonStyle(fill: false, compact: true))
+            }
+        }
+    }
+
+    // MARK: Invitation (10A.2, mockup S10Login3, screen 11)
+
+    private var inviteKey: String {
+        "\(details.externalID ?? "")|\(details.start.timeIntervalSinceReferenceDate)"
+    }
+
+    private func lookUpInvitation() async {
+        invite = nil
+        // Only a meeting in the work calendar: a personal invitation is never
+        // looked up at the work account (Fable review 10A.2, 4).
+        guard case .signedIn = model.google.status, details.isWork, details.mayBeInvitation,
+              let uid = details.externalID else {
+            invite = nil
+            return
+        }
+        let card = InvitationCard(account: model.google, externalID: uid, start: details.start)
+        let item = details.item
+        card.onAnswered = { [model] answer in model.noteAnswer(answer.rawValue, on: item) }
+        await card.load()
+        // Another meeting opened while waiting: this answer is not for it (review, 1).
+        guard !Task.isCancelled else { return }
+        invite = card
+    }
+
+    /// While an answer is on its way, the button pressed already looks chosen.
+    private func answerShown(_ invitation: Invitation) -> InvitationAnswer {
+        if case .sending(_, let answer) = invite?.phase { return answer }
+        return invitation.answer
+    }
+
+    @ViewBuilder
+    private func answerFooter(_ invite: InvitationCard, _ invitation: Invitation) -> some View {
+        if invite.pendingSeriesAnswer != nil {
+            // The same question as for a repeating plan, inside the card.
+            VStack(alignment: .leading, spacing: 8) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("\(details.title) repeats")
+                        .font(.system(size: 13, weight: .semibold))
+                        .lineLimit(1)
+                    Text("Answer only for \(DayText.short(details.start)), or for all of them?")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                HStack(spacing: 6) {
+                    Button("Only this one") { invite.answerSeries(wholeSeries: false) }
+                        .buttonStyle(HoldsButtonStyle(prominent: true, compact: true))
+                    Button("All of them") { invite.answerSeries(wholeSeries: true) }
+                        .buttonStyle(HoldsButtonStyle(compact: true))
+                    Button("Cancel") { invite.answerSeries(wholeSeries: nil) }
+                        .buttonStyle(.plain)
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                }
+            }
+        } else {
+            VStack(alignment: .leading, spacing: 7) {
+                HStack(spacing: 6) {
+                    ForEach(InvitationAnswer.choices, id: \.self) { choice in
+                        let chosen = answerShown(invitation) == choice
+                        // Mockup S10dAnswers: Accept green, Maybe pressed in, Decline red.
+                        // Not disabled while sending: the card ignores a second tap,
+                        // and the buttons do not dim.
+                        Button(choice.button) { invite.choose(choice) }
+                            .buttonStyle(AnswerButtonStyle(look: AnswerLook(google: chosen ? choice.rawValue : nil)))
+                            .accessibilityAddTraits(chosen ? .isSelected : [])
+                    }
+                }
+                note(Invitation.answerNote(organizer: details.invitedBy ?? invitation.organizer))
+                if let error = invite.error {
+                    Text(error)
+                        .font(.system(size: 11))
+                        .foregroundStyle(.red)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
         }
     }
@@ -379,5 +480,81 @@ struct MenuBarDetails: View {
                 .padding(.top, 84)
         }
         .transition(.opacity)
+    }
+}
+
+/// Build 10A.2 (mockup S10dAnswers): Accept, Maybe, Decline in the Mac card.
+/// The colours cross-fade instead of jumping, a click sinks the button a
+/// little, and the label keeps one weight so the text never shifts.
+private struct AnswerButtonStyle: ButtonStyle {
+    let look: AnswerLook
+
+    func makeBody(configuration: Configuration) -> some View {
+        AnswerButtonBody(configuration: configuration, look: look)
+    }
+}
+
+private struct AnswerButtonBody: View {
+    let configuration: ButtonStyle.Configuration
+    let look: AnswerLook
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        let dark = scheme == .dark
+        let shape = RoundedRectangle(cornerRadius: 5.5, style: .continuous)
+        let coloured = look.isColoured
+        let sunk = look == .maybe
+        let plain: [Color] = dark
+            ? [Color.white.opacity(0.15), Color.white.opacity(0.09)]
+            : [Color.white, HoldsPalette.rgb(243, 243, 245)]
+        let pressed: [Color] = dark
+            ? [Color.black.opacity(0.30), Color.black.opacity(0.20)]
+            : [HoldsPalette.rgb(220, 220, 225), HoldsPalette.rgb(232, 232, 236)]
+        let green: [Color] = dark
+            ? [HoldsPalette.rgb(104, 148, 138), HoldsPalette.rgb(80, 122, 113)]
+            : [HoldsPalette.rgb(116, 164, 152), HoldsPalette.rgb(92, 140, 129)]
+        let red: [Color] = dark
+            ? [HoldsPalette.rgb(196, 98, 90), HoldsPalette.rgb(164, 74, 68)]
+            : [HoldsPalette.rgb(216, 112, 102), HoldsPalette.rgb(192, 88, 80)]
+
+        // Two labels, faded into each other, so the text colour changes as
+        // smoothly as the fill.
+        ZStack {
+            configuration.label.foregroundStyle(Color.primary).opacity(coloured ? 0 : 1)
+            configuration.label.foregroundStyle(Color.white.opacity(0.96)).opacity(coloured ? 1 : 0)
+        }
+        .font(.system(size: 12, weight: .medium))
+        .lineLimit(1)
+        .frame(maxWidth: .infinity, minHeight: 22)
+        .background {
+            ZStack {
+                LinearGradient(colors: plain, startPoint: .top, endPoint: .bottom)
+                LinearGradient(colors: pressed, startPoint: .top, endPoint: .bottom).opacity(sunk ? 1 : 0)
+                LinearGradient(colors: green, startPoint: .top, endPoint: .bottom).opacity(look == .going ? 1 : 0)
+                LinearGradient(colors: red, startPoint: .top, endPoint: .bottom).opacity(look == .notGoing ? 1 : 0)
+                // The click: a soft shade that comes and goes, never a flash.
+                Color.black.opacity(configuration.isPressed ? (dark ? 0.16 : 0.07) : 0)
+            }
+            .clipShape(shape)
+        }
+        // Light on the top edge while raised, a shade there while sunk.
+        .overlay(
+            shape
+                .stroke(Color.white.opacity(sunk ? 0 : (coloured ? 0.24 : (dark ? 0.18 : 0.9))), lineWidth: 0.5)
+                .mask(LinearGradient(colors: [.white, .clear], startPoint: .top, endPoint: .center))
+        )
+        .overlay(
+            shape
+                .stroke(Color.black.opacity(sunk ? (dark ? 0.45 : 0.2) : 0), lineWidth: 2)
+                .mask(LinearGradient(colors: [.white, .clear], startPoint: .top, endPoint: .center))
+                .clipShape(shape)
+        )
+        .overlay(shape.stroke(Color.black.opacity(dark ? 0.45 : 0.14), lineWidth: 0.5))
+        .shadow(color: .black.opacity(sunk || configuration.isPressed ? 0 : (dark ? 0.26 : 0.1)),
+                radius: dark ? 1.5 : 1.2, y: dark ? 1 : 0.8)
+        .scaleEffect(configuration.isPressed ? 0.97 : 1)
+        .animation(AnswerLook.press, value: configuration.isPressed)
+        .animation(AnswerLook.change, value: look)
+        .contentShape(shape)
     }
 }

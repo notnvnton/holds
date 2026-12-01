@@ -94,6 +94,52 @@ public actor GoogleClient {
         return "Google account"
     }
 
+    // MARK: Invitations (10A.2)
+
+    /// The occurrence of a meeting in the main calendar that starts at
+    /// `start`, if this account is a guest there. Only this account's own
+    /// line of the guest list comes back (maxAttendees=1).
+    public func invitation(accessToken: String, iCalUID: String, start: Date) async throws -> Invitation? {
+        let url = try GoogleURL.make("https://www.googleapis.com/calendar/v3/calendars/primary/events", query: [
+            ("iCalUID", iCalUID),
+            ("singleEvents", "true"),
+            ("timeMin", Invitation.rfc3339(start.addingTimeInterval(-60))),
+            ("timeMax", Invitation.rfc3339(start.addingTimeInterval(60))),
+            ("maxAttendees", "1"),
+            ("fields", "items(id,status,recurringEventId,start,organizer(email,displayName,self),attendees(email,self,organizer,responseStatus))"),
+        ])
+        var request = URLRequest(url: url)
+        request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
+        let (data, response) = try await send(request)
+        guard response.statusCode == 200 else { throw GoogleError.badResponse(status: response.statusCode) }
+        return Invitation.pick(from: data, start: start)
+    }
+
+    /// Sends this account's answer only. "attendeesOmitted" tells Google the
+    /// list holds just the participant, so nobody else in it changes.
+    /// sendUpdates=all, as Calendar does (Anton 2026-12-01 16:34: who gets
+    /// mail is checked on a personal meeting before Xsolla).
+    public func respond(accessToken: String, eventID: String, email: String, answer: InvitationAnswer) async throws -> InvitationAnswer {
+        guard Invitation.isSafeEventID(eventID), answer != .needsAction else { throw GoogleError.badAddress }
+        let url = try GoogleURL.make("https://www.googleapis.com/calendar/v3/calendars/primary/events/\(eventID)", query: [
+            ("sendUpdates", "all"),
+            ("maxAttendees", "1"),
+            ("fields", "attendees(self,responseStatus)"),
+        ])
+        var request = URLRequest(url: url)
+        request.httpMethod = "PATCH"
+        request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        let body: [String: Any] = [
+            "attendeesOmitted": true,
+            "attendees": [["email": email, "responseStatus": answer.rawValue]],
+        ]
+        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        let (data, response) = try await send(request)
+        guard response.statusCode == 200 else { throw GoogleError.badResponse(status: response.statusCode) }
+        return Invitation.answer(from: data) ?? answer
+    }
+
     // MARK: Sending
 
     private func token(_ base: URLRequest, key: DPoPKey?, jti: () throws -> String) async throws -> Data {

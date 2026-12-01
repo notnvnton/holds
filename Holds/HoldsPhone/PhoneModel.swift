@@ -171,6 +171,9 @@ final class PhoneModel {
     @ObservationIgnored private let bridge = CalendarBridge()
     /// The days My day has read. Watched day by day, not through the model.
     let dayStore = DayStore()
+    /// Build 10A.2: answers sent from Holds, shown until the calendar on this
+    /// iPhone catches up.
+    @ObservationIgnored private var answerOverrides = AnswerOverrides()
     /// Today and tomorrow for the My day widget (build 5B).
     @ObservationIgnored private let widgetFeed = WidgetFeed()
     /// Set at the end of init: the app's own launch reads calendars before
@@ -823,14 +826,25 @@ final class PhoneModel {
 
     // MARK: My day
 
+    /// Build 10A.2: an answer Google has kept shows in the grid at once,
+    /// before the calendar on this iPhone catches up. `google` is Google's
+    /// word for it ("accepted", "tentative", ...).
+    func noteAnswer(_ google: String, on item: DayItem) {
+        guard let answer = MyAnswer(google: google), let id = item.eventID else { return }
+        answerOverrides.set(answer, for: id)
+        dayStore.reloadAll()
+    }
+
     /// One stretch of My day, merged as on the Mac: each personal plan once,
     /// with its block as a status. nil when the calendars could not be read.
     func dayItems(from start: Date, to end: Date) -> [DayItem]? {
         guard access == .full, let targetID, targetCalendar != nil else { return [] }
         do {
             let snapshot = try bridge.snapshot(sourceIDs: activeSourceIDs, keys: sourceKeys, targetID: targetID, from: start, to: end)
+            answerOverrides.prune(target: snapshot.target)
             return DayModel.items(sources: snapshot.sources, target: snapshot.target,
-                                  settings: settings(from: start, to: end), from: start, to: end)
+                                  settings: settings(from: start, to: end), from: start, to: end,
+                                  answers: answerOverrides.answers())
         } catch {
             return nil
         }

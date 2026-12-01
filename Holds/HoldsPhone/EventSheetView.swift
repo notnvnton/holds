@@ -1,4 +1,5 @@
 import EventKit
+import GoogleCalendar
 import HoldsUI
 import SwiftUI
 import SyncCore
@@ -76,16 +77,24 @@ struct EventSheetView: View {
 private struct DetailsScreen: View {
     let model: PhoneModel
     let details: EventDetails
+    /// Build 10A.2: the meeting at Google, when this account is a guest.
+    @State private var invite: InvitationCard?
+
+    private var invitation: Invitation? { invite?.invitation }
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: blockGap) {
-                TitleBlock(details: details)
+                TitleBlock(details: details, statusLine: invitation.map { answerShown($0).statusLine })
                 if let call = details.call {
                     CallCard(call: call)
                 }
-                InfoCard(details: details)
-                actions
+                InfoCard(details: details, hidesMyStatus: invitation != nil)
+                if let invite, let invitation {
+                    answerCard(invite, invitation)
+                } else {
+                    actions
+                }
             }
             .padding(.horizontal, Space.screen)
             .padding(.top, blockGap)
@@ -93,12 +102,71 @@ private struct DetailsScreen: View {
         }
         .scrollIndicators(.hidden)
         .background(HoldsBackground())
+        // Build 10A.2: ask Google once per screen, only for a meeting with
+        // guests that someone else organizes, and only when signed in.
+        .task(id: "\(details.externalID ?? "")|\(details.start.timeIntervalSinceReferenceDate)") {
+            invite = nil
+            // Only a meeting in the work calendar (Fable review 10A.2, 4).
+            guard case .signedIn = model.google.status, details.isWork, details.mayBeInvitation,
+                  let uid = details.externalID else { return }
+            let card = InvitationCard(account: model.google, externalID: uid, start: details.start)
+            let item = details.item
+            card.onAnswered = { [model] answer in model.noteAnswer(answer.rawValue, on: item) }
+            await card.load()
+            // Another meeting opened while waiting: this answer is not for it (review, 1).
+            guard !Task.isCancelled else { return }
+            invite = card
+        }
+        // A repeating meeting: the same question as for a repeating plan.
+        .confirmationDialog(
+            "\(details.title) repeats",
+            isPresented: Binding(get: { invite?.pendingSeriesAnswer != nil },
+                                 set: { shown in
+                                     guard !shown else { return }
+                                     DispatchQueue.main.async { invite?.answerSeries(wholeSeries: nil) }
+                                 }),
+            titleVisibility: .visible
+        ) {
+            Button("Only this one") { invite?.answerSeries(wholeSeries: false) }
+            Button("All of them") { invite?.answerSeries(wholeSeries: true) }
+            Button("Cancel", role: .cancel) { invite?.answerSeries(wholeSeries: nil) }
+        } message: {
+            Text("Answer only for \(DayText.short(details.start)), or for all of them?")
+        }
         .navigationTitle("Details")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 SheetCloseButton { model.closeSheet() }
             }
+        }
+    }
+
+    /// While an answer is on its way, the button pressed already looks chosen.
+    private func answerShown(_ invitation: Invitation) -> InvitationAnswer {
+        if case .sending(_, let answer) = invite?.phase { return answer }
+        return invitation.answer
+    }
+
+    /// Mockup S10Login3, screen 6: Accept, Maybe, Decline, as in Calendar.
+    private func answerCard(_ invite: InvitationCard, _ invitation: Invitation) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                ForEach(InvitationAnswer.choices, id: \.self) { choice in
+                    let chosen = answerShown(invitation) == choice
+                    // Mockup S10dAnswers: Accept green, Maybe pressed in, Decline red.
+                    // Not disabled while sending: the card ignores a second tap,
+                    // and the buttons do not dim.
+                    Button(choice.button) { invite.choose(choice) }
+                        .buttonStyle(AnswerButtonStyle(look: AnswerLook(google: chosen ? choice.rawValue : nil)))
+                        .accessibilityAddTraits(chosen ? .isSelected : [])
+                }
+            }
+            Text(invite.error ?? Invitation.answerNote(organizer: details.invitedBy ?? invitation.organizer))
+                .font(.system(size: 13))
+                .foregroundStyle(invite.error == nil ? AnyShapeStyle(DetailsInk.secondary) : AnyShapeStyle(DetailsInk.delete))
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 4)
         }
     }
 
@@ -130,6 +198,8 @@ private struct DetailsScreen: View {
 /// The colour bar, title, date and the block status.
 private struct TitleBlock: View {
     let details: EventDetails
+    /// Build 10A.2: "Invitation · not answered yet" when Google knows the meeting.
+    var statusLine: String? = nil
 
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
@@ -145,6 +215,11 @@ private struct TitleBlock: View {
                     .font(.system(size: 15))
                     .foregroundStyle(DetailsInk.secondary)
                 status
+                if let statusLine, !details.isWork {
+                    Text(statusLine)
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(DetailsInk.work)
+                }
             }
             Spacer(minLength: 0)
         }
@@ -155,9 +230,11 @@ private struct TitleBlock: View {
     private var status: some View {
         switch details.item.kind {
         case .work:
-            Text("Work meeting")
+            Text(statusLine ?? "Work meeting")
                 .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(DetailsInk.work)
+                .contentTransition(.opacity)
+                .animation(AnswerLook.change, value: statusLine)
         case .personal(.blocked):
             HStack(spacing: 5) {
                 Image(systemName: "lock.fill").font(.system(size: 11))
@@ -249,9 +326,67 @@ private struct CallButtonStyle: ButtonStyle {
     }
 }
 
+/// Build 10A.2 (mockup S10dAnswers): Accept, Maybe, Decline on iPhone.
+/// The colours cross-fade instead of jumping, a tap sinks the button a
+/// little, and the label keeps one weight so the text never shifts.
+private struct AnswerButtonStyle: ButtonStyle {
+    let look: AnswerLook
+
+    func makeBody(configuration: Configuration) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+        let coloured = look.isColoured
+        let sunk = look == .maybe
+        let edge = { (alpha: Double) in
+            LinearGradient(colors: [Color.white.opacity(alpha), .clear], startPoint: .top, endPoint: .center)
+        }
+        ZStack {
+            configuration.label.foregroundStyle(Ink.primary).opacity(coloured ? 0 : 1)
+            configuration.label.foregroundStyle(look == .going ? Tone.onSage : Color.white).opacity(coloured ? 1 : 0)
+        }
+        .font(.system(size: 16, weight: .medium))
+        .frame(maxWidth: .infinity, minHeight: 44)
+        .background {
+            ZStack {
+                shape.fill(LinearGradient(colors: [Ink.glass(0.13), Ink.glass(0.07)], startPoint: .top, endPoint: .bottom))
+                    .overlay(shape.strokeBorder(LinearGradient(colors: [Ink.veil(0.16), .clear],
+                                                               startPoint: .top, endPoint: .center), lineWidth: 0.5))
+                    .opacity(sunk || coloured ? 0 : 1)
+                // Maybe: the same button, pressed in, with a shade on the top edge.
+                shape.fill(LinearGradient(
+                    colors: [HoldsPalette.adaptive(dark: Color.black.opacity(0.34), light: Color.black.opacity(0.10)),
+                             HoldsPalette.adaptive(dark: Color.black.opacity(0.22), light: Color.black.opacity(0.05))],
+                    startPoint: .top, endPoint: .bottom))
+                    .overlay(shape.strokeBorder(LinearGradient(
+                        colors: [HoldsPalette.adaptive(dark: Color.black.opacity(0.5), light: Color.black.opacity(0.18)), .clear],
+                        startPoint: .top, endPoint: .center), lineWidth: 2.5))
+                    .opacity(sunk ? 1 : 0)
+                shape.fill(LinearGradient(colors: [HoldsPalette.rgb(69, 97, 93), HoldsPalette.rgb(48, 68, 66)],
+                                          startPoint: .top, endPoint: .bottom))
+                    .overlay(shape.strokeBorder(LinearGradient(colors: [HoldsPalette.rgb(170, 220, 208, 0.38), .clear],
+                                                               startPoint: .top, endPoint: .center), lineWidth: 0.5))
+                    .opacity(look == .going ? 1 : 0)
+                shape.fill(LinearGradient(
+                    colors: [HoldsPalette.adaptive(dark: HoldsPalette.rgb(196, 98, 90), light: HoldsPalette.rgb(216, 112, 102)),
+                             HoldsPalette.adaptive(dark: HoldsPalette.rgb(164, 74, 68), light: HoldsPalette.rgb(192, 88, 80))],
+                    startPoint: .top, endPoint: .bottom))
+                    .overlay(shape.strokeBorder(edge(0.28), lineWidth: 0.5))
+                    .opacity(look == .notGoing ? 1 : 0)
+                // The tap: a soft shade that comes and goes, never a flash.
+                shape.fill(Color.black.opacity(configuration.isPressed ? 0.14 : 0))
+            }
+        }
+        .scaleEffect(configuration.isPressed ? 0.97 : 1)
+        .animation(AnswerLook.press, value: configuration.isPressed)
+        .animation(AnswerLook.change, value: look)
+        .contentShape(shape)
+    }
+}
+
 /// Calendar, guests or invitation, place, notes.
 private struct InfoCard: View {
     let details: EventDetails
+    /// Build 10A.2: the answer is on top and under the buttons instead.
+    var hidesMyStatus = false
 
     var body: some View {
         GroupCard {
@@ -266,7 +401,11 @@ private struct InfoCard: View {
                 RowDivider()
                 InfoRow(label: "Invited by", value: invitedBy)
             }
-            if let myStatus = details.myStatus {
+            if let summary = details.guestSummary {
+                RowDivider()
+                InfoRow(label: "Guests", value: summary)
+            }
+            if !hidesMyStatus, let myStatus = details.myStatus {
                 RowDivider()
                 InfoRow(label: "My status", value: myStatus)
             }

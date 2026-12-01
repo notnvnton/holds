@@ -30,17 +30,21 @@ struct AccountsCard: View {
         GroupCard(label: "Accounts", note: google.message ?? note, noteColor: google.message == nil ? nil : .red) {
             switch google.status {
             case .signedIn(let account):
+                // Mockup S10eAccounts: a matte sage card inside the group.
                 HStack(spacing: 12) {
-                    AccountBadge()
-                    AccountLines(title: "Google", detail: account, isAddress: true)
+                    AccountBadge(size: 32, ringed: true)
+                    AccountLines(title: "Google", detail: account, isAddress: true, checked: true)
                     Spacer(minLength: 8)
                     Button("Sign Out") { google.signOut() }
                         .font(.system(size: 17))
                         .foregroundStyle(Tone.link)
                         .buttonStyle(.plain)
                 }
-                .padding(.horizontal, Space.card)
+                .padding(.horizontal, Space.card - 6)
                 .padding(.vertical, Space.rowBand)
+                .background(ConnectedCard(radius: 16))
+                .padding(6)
+                .transition(.opacity)
             case .expired:
                 HStack(spacing: 12) {
                     AccountBadge()
@@ -84,6 +88,7 @@ struct AccountsCard: View {
                 .padding(.vertical, Space.rowBand)
             }
         }
+        .animation(.easeInOut(duration: 0.28), value: google.status)
     }
 
     private var note: String {
@@ -132,6 +137,9 @@ struct GoogleSignedOutCard: View {
 /// which are not checked yet (mockup S10Login, 2026-11-29).
 private struct AccountBadge: View {
     var size: CGFloat = 28
+    /// A sage ring: this account is signed in (mockup S10eAccounts).
+    var ringed = false
+    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         Text("G")
@@ -139,6 +147,9 @@ private struct AccountBadge: View {
             .foregroundStyle(Ink.primary)
             .frame(width: size, height: size)
             .background(Circle().fill(Ink.primary.opacity(0.12)))
+            .overlay {
+                if ringed { Circle().strokeBorder(HoldsPalette.connected(scheme), lineWidth: 1.5) }
+            }
             .accessibilityHidden(true)
     }
 }
@@ -151,12 +162,17 @@ private struct AccountLines: View {
     /// Any other line wraps, so no sentence is cut (10A.1, iPhone 15:41:
     /// "Move meetings a…answer invitations.").
     var isAddress = false
+    /// A sage check after the title: signed in (mockup S10eAccounts).
+    var checked = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(title)
-                .font(.system(size: 17))
-                .foregroundStyle(.primary)
+            HStack(spacing: 6) {
+                Text(title)
+                    .font(.system(size: 17))
+                    .foregroundStyle(.primary)
+                if checked { ConnectedCheck(size: 14) }
+            }
             Text(detail)
                 .font(.system(size: 13))
                 .foregroundStyle(detailColor.map { AnyShapeStyle($0) } ?? AnyShapeStyle(.secondary))

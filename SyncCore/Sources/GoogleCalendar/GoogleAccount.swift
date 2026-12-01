@@ -237,11 +237,92 @@ public final class GoogleAccount {
     /// "invalid_grant" means Google ended the sign-in: the card appears.
     /// No connection: nothing changes, the next check tries again.
     public func checkIfDue() async {
-        guard let client, !checking else { return }
+        guard client != nil, !checking else { return }
         if readFailed { reload() }
-        guard case .signedIn(let account) = status else { return }
-        guard let stored = try? vault.read(), let refreshToken = stored.refreshToken else { return }
+        guard case .signedIn = status, let stored = try? vault.read(), stored.refreshToken != nil else { return }
         if let last = stored.lastCheck, now().timeIntervalSince(last) < Self.checkEvery { return }
+        checking = true
+        defer { checking = false }
+        do {
+            _ = try await refreshNow()
+            note("sign-in checked")
+        } catch GoogleError.signedOut {
+            // Already in the log, and the card is up.
+        } catch GoogleError.cancelled {
+            // Signed out or in again while waiting: nothing to report.
+        } catch {
+            let failure = error as? GoogleError ?? .network
+            note("check skipped (\(failure.logText))")
+        }
+    }
+
+    // MARK: Invitations (10A.2)
+
+    /// The meeting at Google where this account is a guest, or nil: not
+    /// signed in, not found there, organized by this account, or no answer
+    /// from Google. Nothing about the meeting goes to the log.
+    public func invitation(iCalUID: String, start: Date) async -> Invitation? {
+        guard let client, case .signedIn = status, !iCalUID.isEmpty else { return nil }
+        do {
+            let found = try await withToken { token in
+                try await client.invitation(accessToken: token, iCalUID: iCalUID, start: start)
+            }
+            note(found == nil ? "no invitation at Google for this meeting" : "invitation found")
+            return found
+        } catch GoogleError.signedOut {
+            return nil
+        } catch GoogleError.cancelled {
+            return nil
+        } catch {
+            let failure = error as? GoogleError ?? .network
+            note("invitation lookup failed (\(failure.logText))")
+            return nil
+        }
+    }
+
+    /// Sends this account's answer, for one occurrence or the whole series.
+    /// Returns the answer Google keeps.
+    public func answer(_ invitation: Invitation, with answer: InvitationAnswer, wholeSeries: Bool) async throws -> InvitationAnswer {
+        guard let client, case .signedIn = status else { throw GoogleError.signedOut }
+        let eventID = wholeSeries ? (invitation.seriesID ?? invitation.eventID) : invitation.eventID
+        do {
+            let kept = try await withToken { token in
+                try await client.respond(accessToken: token, eventID: eventID, email: invitation.selfEmail, answer: answer)
+            }
+            note("answer sent (\(kept.rawValue)\(wholeSeries ? ", whole series" : ""))")
+            return kept
+        } catch {
+            let failure = error as? GoogleError ?? .network
+            note("answer not sent (\(failure.logText))")
+            throw failure
+        }
+    }
+
+    // MARK: Tokens
+
+    /// Runs `work` with a valid access token. A token Google no longer takes
+    /// (401) is dropped and the work runs once more with a fresh one.
+    private func withToken<T>(_ work: (String) async throws -> T) async throws -> T {
+        let token = try await currentAccessToken()
+        do {
+            return try await work(token)
+        } catch GoogleError.badResponse(status: 401) {
+            access = nil
+            return try await work(try await refreshNow())
+        }
+    }
+
+    private func currentAccessToken() async throws -> String {
+        if let access, access.until > now() { return access.token }
+        return try await refreshNow()
+    }
+
+    /// A new access token from Google, signed with the kept device key.
+    /// "invalid_grant" ends the sign-in and throws `signedOut`; a sign-in or
+    /// sign-out while waiting throws `cancelled` and writes nothing.
+    private func refreshNow() async throws -> String {
+        guard let client, case .signedIn(let account) = status else { throw GoogleError.signedOut }
+        guard let stored = try vault.read(), let refreshToken = stored.refreshToken else { throw GoogleError.signedOut }
         // A kept key is always used (review, 2): a sign-in whose binding
         // check was cut off keeps its key with "unknown", and a refresh
         // without the key would then fail every time.
@@ -250,19 +331,17 @@ public final class GoogleAccount {
             guard let loaded = deviceKeys.load(handle) else {
                 note("device key is gone, the sign-in can't be used")
                 expire(stored, account: account)
-                return
+                throw GoogleError.signedOut
             }
             key = loaded
         }
-        checking = true
-        defer { checking = false }
         let started = generation
         var updated = stored
         do {
             let grant: TokenGrant
             if key != nil, stored.dpopBound == nil {
                 // Unknown binding: with the key first, then without it. What
-                // works is kept, so the next check knows.
+                // works is kept, so the next refresh knows.
                 do {
                     grant = try await client.refresh(refreshToken: refreshToken, key: key)
                     updated.dpopBound = true
@@ -277,18 +356,15 @@ public final class GoogleAccount {
                 grant = try await client.refresh(refreshToken: refreshToken, key: key)
             }
             // Signed out, in again or ended while waiting: leave the new state alone.
-            guard generation == started, status == .signedIn(account: account) else { return }
+            guard generation == started, status == .signedIn(account: account) else { throw GoogleError.cancelled }
             access = (grant.accessToken, grant.expiresAt)
             updated.lastCheck = now()
             if let rotated = grant.refreshToken { updated.refreshToken = rotated }
-            do { try vault.write(updated) } catch { note("check: couldn't save the time of the check") }
-            note("sign-in checked")
+            do { try vault.write(updated) } catch { note("couldn't save the time of the check") }
+            return grant.accessToken
         } catch GoogleError.signedOut {
-            guard generation == started, status == .signedIn(account: account) else { return }
-            expire(stored, account: account)
-        } catch {
-            let failure = error as? GoogleError ?? .network
-            note("check skipped (\(failure.logText))")
+            if generation == started, status == .signedIn(account: account) { expire(stored, account: account) }
+            throw GoogleError.signedOut
         }
     }
 

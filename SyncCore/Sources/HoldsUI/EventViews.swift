@@ -153,12 +153,20 @@ public struct EventBox: View {
         }
     }
 
+    /// Build 10A.2 (mockup S10cInvites, variant B): an invitation not
+    /// answered yet, or answered Maybe, is drawn dashed like a plan that is
+    /// not settled; Maybe keeps a faint fill inside the dashes.
+    private var openInvite: MyAnswer? {
+        guard appearance == .normal, item.kind == .work, let answer = item.myAnswer, answer.isOpen else { return nil }
+        return answer
+    }
+
     /// Drawn as a dashed outline instead of a filled card.
     private var isOutline: Bool {
         switch appearance {
         case .ghost, .moving: return true
         case .lifted: return false
-        case .normal: return item.kind == .personal(.pending) && !isPastPending
+        case .normal: return (item.kind == .personal(.pending) && !isPastPending) || openInvite != nil
         }
     }
 
@@ -196,7 +204,13 @@ public struct EventBox: View {
             switch appearance {
             case .ghost, .lifted: return nil
             case .moving: return "Moving here"
-            case .normal: return item.kind == .personal(.pending) && !isPastPending ? status : timeRange
+            case .normal:
+                if item.kind == .personal(.pending) && !isPastPending { return status }
+                switch openInvite {
+                case .notAnswered: return "Not answered · \(timeRange)"
+                case .maybe: return "Maybe · \(timeRange)"
+                default: return timeRange
+                }
             }
         }()
         VStack(alignment: .leading, spacing: 0) {
@@ -226,6 +240,10 @@ public struct EventBox: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .opacity(appearance == .ghost ? 0.45 : (isPastPending ? 0.7 : 1))
         .background {
+            if isOutline, openInvite == .maybe {
+                LinearGradient(colors: [tint.top.opacity(0.4), tint.bottom.opacity(0.4)],
+                               startPoint: .top, endPoint: .bottom)
+            }
             if !isOutline {
                 LinearGradient(colors: [tint.top, tint.bottom], startPoint: .top, endPoint: .bottom)
                 if appearance == .lifted {
@@ -249,7 +267,7 @@ public struct EventBox: View {
         .overlay {
             if isOutline {
                 RoundedRectangle(cornerRadius: style.cornerRadius)
-                    .stroke(tint.bar.opacity(appearance == .ghost ? style.ghostStroke : 0.75),
+                    .stroke(tint.bar.opacity(appearance == .ghost ? style.ghostStroke : (openInvite != nil ? 0.8 : 0.75)),
                             style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
             }
         }

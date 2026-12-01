@@ -22,6 +22,14 @@ public struct EventDetails: Equatable {
     public let myStatus: String?
     /// A personal plan Holds can't change: why, next to "Open in Calendar".
     public let lockedNote: String?
+    /// Build 10A.2: the event's iCalendar UID on this device, and where this
+    /// occurrence starts, to find the meeting at Google.
+    public let externalID: String?
+    public let start: Date
+    /// Work meetings: "6 people · 4 going" (mockup S10Login3, screens 6 and 11).
+    public let guestSummary: String?
+    /// Guests and someone else organizes it: an invitation, if Google agrees.
+    public let mayBeInvitation: Bool
 
     public struct Person: Equatable {
         public let name: String
@@ -43,6 +51,16 @@ public struct EventDetails: Equatable {
         let end: Date = event.endDate ?? item.interval.end
         let when = event.isAllDay ? "All day" : ClockText.range(start, end)
         dateLine = "\(DayText.short(start)) · \(when)"
+        self.start = start
+        externalID = event.calendarItemExternalIdentifier
+        let everyone = event.attendees ?? []
+        if item.kind == .work, !everyone.isEmpty {
+            let going = everyone.filter { $0.participantStatus == .accepted }.count
+            guestSummary = "\(everyone.count) \(everyone.count == 1 ? "person" : "people") · \(going) going"
+        } else {
+            guestSummary = nil
+        }
+        mayBeInvitation = event.hasAttendees && !(event.organizer?.isCurrentUser ?? false)
         calendarTitle = event.calendar?.title ?? ""
         accountTitle = event.calendar.map { $0.source.title } ?? ""
 

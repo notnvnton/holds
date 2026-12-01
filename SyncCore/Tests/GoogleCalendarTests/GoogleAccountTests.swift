@@ -9,6 +9,7 @@ final class StubTransport: GoogleTransport, @unchecked Sendable {
         let url: String
         let body: String
         let headers: [String: String]
+        var method: String = "GET"
         var hasProof: Bool { headers["DPoP"] != nil }
         var form: [String: String] {
             Dictionary(uniqueKeysWithValues: body.split(separator: "&").compactMap { pair -> (String, String)? in
@@ -31,7 +32,8 @@ final class StubTransport: GoogleTransport, @unchecked Sendable {
     func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         let sent = Sent(url: request.url?.absoluteString ?? "",
                         body: String(data: request.httpBody ?? Data(), encoding: .utf8) ?? "",
-                        headers: request.allHTTPHeaderFields ?? [:])
+                        headers: request.allHTTPHeaderFields ?? [:],
+                        method: request.httpMethod ?? "GET")
         let reply: (Int, String, [String: String])? = lock.withLock {
             self.sent.append(sent)
             for rule in answers { if let reply = rule(sent) { return reply } }
@@ -43,11 +45,11 @@ final class StubTransport: GoogleTransport, @unchecked Sendable {
     }
 }
 
-private let accessToken = "ya29.test-access-token-123"
-private let refreshToken = "1//test-refresh-token-456"
-private let authCode = "4/test-authorization-code-789"
+let accessToken = "ya29.test-access-token-123"
+let refreshToken = "1//test-refresh-token-456"
+let authCode = "4/test-authorization-code-789"
 
-private func tokenBody(refresh: Bool = true, scope: String = AuthRequest.scope) -> String {
+func tokenBody(refresh: Bool = true, scope: String = AuthRequest.scope) -> String {
     let refreshPart = refresh ? #", "refresh_token": "\#(refreshToken)""# : ""
     return #"{"access_token": "\#(accessToken)", "expires_in": 3599, "scope": "\#(scope)", "token_type": "Bearer"\#(refreshPart)}"#
 }
@@ -58,7 +60,7 @@ private func googleSaysYes(_ url: URL, _ scheme: String) async throws -> URL {
     return URL(string: "\(scheme):/oauthredirect?state=\(state)&code=\(authCode)&scope=x")!
 }
 
-private let softwareKeys = DeviceKeys(
+let softwareKeys = DeviceKeys(
     make: {
         let key = SoftwareDPoPKey()
         return (key, key.privateKey.rawRepresentation)

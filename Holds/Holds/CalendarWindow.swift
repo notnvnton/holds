@@ -267,6 +267,8 @@ struct CalendarWindow: View {
             legendItem(HoldsPalette.hold(scheme), dashed: false, "Personal, blocked at work")
             legendItem(HoldsPalette.work(scheme), dashed: false, "Work")
             legendItem(HoldsPalette.hold(scheme), dashed: true, "Not blocked yet")
+            // Build 10A.2: only while an invitation on screen waits for an answer.
+            if hasOpenInvite { legendItem(HoldsPalette.work(scheme), dashed: true, "Not answered") }
             if model.showReminders { ReminderLegendItem() }
             if let message = model.moveMessage ?? model.windowError {
                 Text(message)
@@ -280,6 +282,12 @@ struct CalendarWindow: View {
         .foregroundStyle(.secondary)
         .padding(.horizontal, 16)
         .frame(height: 30)
+    }
+
+    private var hasOpenInvite: Bool {
+        model.windowDays.contains { day in
+            (model.windowItems[day] ?? []).contains { $0.kind == .work && $0.myAnswer?.isOpen == true }
+        }
     }
 
     private var summary: String {

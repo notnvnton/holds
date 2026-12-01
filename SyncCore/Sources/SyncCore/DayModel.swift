@@ -28,9 +28,12 @@ public struct DayItem: Equatable, Sendable {
     /// Where to find this occurrence to show it: set for every event read from
     /// the calendars, also the ones Holds may not move.
     public let ref: EventRef?
+    /// Build 10A.2: set for a work meeting someone else invited the person to.
+    public let myAnswer: MyAnswer?
 
     public init(kind: Kind, title: String, interval: Interval, isAllDay: Bool, move: MoveInfo? = nil,
-                eventID: String? = nil, ref: EventRef? = nil) {
+                eventID: String? = nil, ref: EventRef? = nil, myAnswer: MyAnswer? = nil) {
+        self.myAnswer = myAnswer
         self.kind = kind
         self.title = title
         self.interval = interval
@@ -53,7 +56,8 @@ public enum DayModel {
         target: [TargetEvent],
         settings: SyncSettings,
         from: Date,
-        to: Date
+        to: Date,
+        answers: [String: MyAnswer] = [:]
     ) -> [DayItem] {
 
         let personal = sources.filter {
@@ -82,8 +86,10 @@ public enum DayModel {
             if !event.isAllDay {
                 meetingIntervals.insert(event.interval)
             }
+            // An answer just sent from Holds wins until the calendar catches up.
+            let answer = event.myAnswer.map { answers[event.id] ?? $0 }
             rows.append(DayItem(kind: .work, title: event.title, interval: event.interval, isAllDay: event.isAllDay,
-                                eventID: event.id, ref: event.ref))
+                                eventID: event.id, ref: event.ref, myAnswer: answer))
         }
 
         for event in personal {

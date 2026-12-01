@@ -120,15 +120,19 @@ public struct TargetEvent: Sendable {
     public var isAllDay: Bool
     /// Present when the event can be opened on this device.
     public var ref: EventRef?
+    /// Build 10A.2: the person's answer when someone else invited them.
+    /// nil for a meeting they organize or one without guests.
+    public var myAnswer: MyAnswer?
 
     public init(id: String, interval: Interval, title: String, notes: String? = nil, isAllDay: Bool = false,
-                ref: EventRef? = nil) {
+                ref: EventRef? = nil, myAnswer: MyAnswer? = nil) {
         self.id = id
         self.interval = interval
         self.title = title
         self.notes = notes
         self.isAllDay = isAllDay
         self.ref = ref
+        self.myAnswer = myAnswer
     }
 }
 
