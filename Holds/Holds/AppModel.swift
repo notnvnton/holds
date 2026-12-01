@@ -204,8 +204,13 @@ final class AppModel {
     /// Set by the menu bar window while it is on screen.
     var isMenuOpen = false {
         // A question asked in the menu goes with it when the menu closes.
-        didSet { if !isMenuOpen, quitPlace == .menu { quitPlace = nil } }
+        didSet {
+            if !isMenuOpen, quitPlace == .menu { quitPlace = nil }
+            if isMenuOpen, !oldValue { refreshOnOpen() }
+        }
     }
+    /// Build 10A.2c: when an open last asked the calendars to fetch.
+    @ObservationIgnored private var lastOpenRefresh = Date.distantPast
 
     /// Quitting stops the sync, so it is confirmed first.
     /// Where "Quit Holds?" shows: only where Quit was asked for (build D1.1,
@@ -817,12 +822,27 @@ final class AppModel {
             panelMonth = Calendar.current.dateInterval(of: .month, for: day)?.start ?? panelMonth
         }
         CalendarWindowController.shared.show(model: self)
+        refreshOnOpen()
         // Already open: show the new day.
         reloadWindow()
     }
 
+    /// Build 10A.2c (Anton 2026-12-01 20:43: new meetings reach the iPhone
+    /// at once, the Mac only minutes later): opening the window or the menu
+    /// asks the calendars to fetch from their servers, as opening Holds on
+    /// iPhone does. The system decides when it really fetches; what arrives
+    /// comes in through the store-changed notice. At most once a minute, so
+    /// opening and closing often costs nothing (energy rule).
+    private func refreshOnOpen() {
+        let now = Date()
+        guard now.timeIntervalSince(lastOpenRefresh) >= 60 else { return }
+        lastOpenRefresh = now
+        bridge.refresh()
+    }
+
     func windowDidOpen() {
         isWindowOpen = true
+        refreshOnOpen()
         reloadWindow()
     }
 
