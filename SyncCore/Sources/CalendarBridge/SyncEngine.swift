@@ -143,6 +143,17 @@ public final class SyncEngine {
     /// Build 10A.3a: called once per pass, right after the first read, before
     /// anything is written. Must not block: the app starts its own task.
     @ObservationIgnored public var onFirstRead: ((PassRead) -> Void)?
+    /// Build 1.0.1 (6S): marker codes of blocks already given the silent
+    /// alarm. Kept between launches (review 2026-12-02, 2): a block that comes
+    /// back loud is never written again, so two devices can't rewrite each
+    /// other's blocks in a loop. Only codes still in the calendar are kept.
+    @ObservationIgnored private var silencedNonces: Set<String> = []
+    /// True once a block in this work calendar was seen ringing: from then on
+    /// new and renamed blocks are written silent. Kept between launches.
+    @ObservationIgnored private var silentTarget = false
+    @ObservationIgnored private let defaults: UserDefaults
+    /// How many such blocks the log last mentioned, so the line is not repeated every pass.
+    @ObservationIgnored private var lastStubborn = 0
     @ObservationIgnored public let config: EngineConfig
     @ObservationIgnored private let bridge: CalendarBridge
     @ObservationIgnored private var storeObserver: NSObjectProtocol?
@@ -154,10 +165,16 @@ public final class SyncEngine {
     @ObservationIgnored private var scheduler: NSBackgroundActivityScheduler?
     #endif
 
-    public init(bridge: CalendarBridge, config: EngineConfig) {
+    public init(bridge: CalendarBridge, config: EngineConfig, defaults: UserDefaults = .standard) {
         self.bridge = bridge
         self.config = config
+        self.defaults = defaults
+        silentTarget = defaults.bool(forKey: Self.silentKey(config.targetID))
+        silencedNonces = Set(defaults.stringArray(forKey: Self.silencedKey(config.targetID)) ?? [])
     }
+
+    static func silentKey(_ targetID: String) -> String { "holds.silentBlocks.\(targetID)" }
+    static func silencedKey(_ targetID: String) -> String { "holds.silencedBlocks.\(targetID)" }
 
     // MARK: Control
 
@@ -312,6 +329,11 @@ public final class SyncEngine {
             onFirstRead?(PassRead(reason: reason, sources: first.snapshot.sources, settings: first.settings,
                                   plan: first.plan, target: first.snapshot.target,
                                   targetExternalIDs: first.snapshot.targetExternalIDs))
+            if first.snapshot.canSilence, !first.snapshot.loudBlockIDs.isEmpty, !silentTarget, config.writes {
+                silentTarget = true
+                defaults.set(true, forKey: Self.silentKey(config.targetID))
+                note("\(label(reason)): blocks in this calendar get reminders, new blocks will be silent")
+            }
             var plan = first.plan
             var snapshot = first.snapshot
             var unconfirmed = 0
@@ -354,6 +376,8 @@ public final class SyncEngine {
                 try execute(plan, snapshot: snapshot, reason: reason)
             }
 
+            silenceBlocks(snapshot: snapshot, plan: plan, reason: reason)
+
             if unconfirmed > 0 {
                 note("\(unconfirmed) deletion(s) seen only once, checking again")
                 queuedReason = Self.stronger(queuedReason, .followUp)
@@ -376,7 +400,8 @@ public final class SyncEngine {
         }
         let result: ApplyResult
         do {
-            result = try bridge.apply(plan, snapshot: snapshot, targetID: config.targetID, blockTitle: config.blockTitle)
+            result = try bridge.apply(plan, snapshot: snapshot, targetID: config.targetID, blockTitle: config.blockTitle,
+                                      silentBlocks: silentTarget && snapshot.canSilence)
         } catch BridgeError.partlyApplied(let done, let message) {
             lastChanges.created += done.created
             lastChanges.deleted += done.deleted
@@ -388,6 +413,47 @@ public final class SyncEngine {
         lastChanges.renamed += result.renamed
         note("\(label(reason)): created \(result.created), deleted \(result.deleted), renamed \(result.renamed)")
         for line in result.skipped { note("  skipped: \(line)") }
+    }
+
+    /// Build 1.0.1 (6S): own blocks that could still ring get the silent
+    /// alarm, once per block and launch. Blocks this pass deletes or renames
+    /// are left out: a rename sets the alarm itself.
+    /// A failure here is noted and the pass still counts as done (review
+    /// 2026-12-02, 3): the blocks themselves are fine.
+    private func silenceBlocks(snapshot: Snapshot, plan: SyncPlan, reason: PassReason) {
+        guard config.writes, snapshot.canSilence else { return }
+        let handled = Set(plan.deleteIDs).union(plan.renameIDs)
+        var nonceByID: [String: String] = [:]
+        for event in snapshot.target {
+            if let marker = Marker(notes: event.notes) { nonceByID[event.id] = marker.nonce }
+        }
+        // Forget codes of blocks that are gone, so the kept list stays small.
+        let present = Set(nonceByID.values)
+        let kept = silencedNonces.intersection(present)
+        if kept.count != silencedNonces.count {
+            silencedNonces = kept
+            defaults.set(Array(kept).sorted(), forKey: Self.silencedKey(config.targetID))
+        }
+        var ids: [String] = []
+        var stubborn = 0
+        for id in snapshot.loudBlockIDs.sorted() where !handled.contains(id) {
+            guard let nonce = nonceByID[id] else { continue }
+            if silencedNonces.contains(nonce) { stubborn += 1; continue }
+            ids.append(id)
+        }
+        if stubborn != lastStubborn, stubborn > 0 {
+            note("\(label(reason)): \(stubborn) block(s) still have a reminder after one try, left for the next launch")
+        }
+        lastStubborn = stubborn
+        guard !ids.isEmpty else { return }
+        for id in ids { if let nonce = nonceByID[id] { silencedNonces.insert(nonce) } }
+        defaults.set(Array(silencedNonces).sorted(), forKey: Self.silencedKey(config.targetID))
+        do {
+            let count = try bridge.silence(ids, snapshot: snapshot, targetID: config.targetID)
+            note("\(label(reason)): \(count) block(s) set to no reminder")
+        } catch {
+            note("\(label(reason)): couldn't set blocks to no reminder, \(error)")
+        }
     }
 
     private func read() throws -> (snapshot: Snapshot, plan: SyncPlan, settings: SyncSettings) {

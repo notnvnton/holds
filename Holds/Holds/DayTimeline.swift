@@ -179,12 +179,11 @@ struct DayTimeline: View {
                                         .frame(width: more.rect.width, height: more.rect.height)
                                         .offset(x: more.rect.minX, y: more.rect.minY)
                                 }
-                                if Calendar.current.isDateInToday(day) {
-                                    let x = labelWidth + gap + CGFloat(index) * width
-                                    NowLine(dayStart: day, hourHeight: hourHeight, leading: 0)
-                                        .frame(width: width + 4, alignment: .leading)
-                                        .offset(x: x - 4)
-                                }
+                                // Build 1.0.1: every column carries the line; it shows
+                                // only while its day is today, checked each minute.
+                                NowLine(dayStart: day, hourHeight: hourHeight, leading: 0)
+                                    .frame(width: width + 4, alignment: .leading)
+                                    .offset(x: labelWidth + gap + CGFloat(index) * width - 4)
                             }
                         }
                         .allowsHitTesting(false)

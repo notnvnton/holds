@@ -1,7 +1,9 @@
 import SwiftUI
 import SyncCore
 
-/// The red line at the current time, moved once a minute.
+/// The red line at the current time, moved once a minute. Build 1.0.1: each
+/// minute it also checks that `dayStart` is still today and draws nothing
+/// otherwise, so every column can carry one and only today's shows.
 public struct NowLine: View {
     let dayStart: Date
     let hourHeight: CGFloat
@@ -15,13 +17,14 @@ public struct NowLine: View {
 
     public var body: some View {
         TimelineView(.periodic(from: .now, by: 60)) { context in
-            let y = CGFloat(context.date.timeIntervalSince(dayStart) / 3600) * hourHeight
-            ZStack(alignment: .leading) {
-                Rectangle().fill(HoldsPalette.nowRed).frame(height: 1)
-                Circle().fill(HoldsPalette.nowRed).frame(width: 7, height: 7).offset(x: -3)
+            if let hours = NowPosition.hours(in: dayStart, now: context.date) {
+                ZStack(alignment: .leading) {
+                    Rectangle().fill(HoldsPalette.nowRed).frame(height: 1)
+                    Circle().fill(HoldsPalette.nowRed).frame(width: 7, height: 7).offset(x: -3)
+                }
+                .padding(.leading, leading)
+                .offset(y: CGFloat(hours) * hourHeight - 1)
             }
-            .padding(.leading, leading)
-            .offset(y: y - 1)
         }
     }
 }

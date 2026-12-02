@@ -1183,10 +1183,10 @@ struct PageGrid: View {
                 ForEach(Array(boxes.enumerated()), id: \.element.day) { index, box in
                     DayEvents(box: box, index: index, pageBoxes: boxes, metrics: metrics, dayWidth: width,
                               state: state, mark: mark, ticks: ticks, style: style)
-                    if Calendar.current.isDateInToday(box.day) {
-                        PhoneNowLine(dayStart: box.day, hourHeight: metrics.hourHeight,
-                                     x: gridX + CGFloat(index) * width, width: width)
-                    }
+                    // Build 1.0.1: every column carries the line; it shows only
+                    // while its day is today, checked each minute.
+                    PhoneNowLine(dayStart: box.day, hourHeight: metrics.hourHeight,
+                                 x: gridX + CGFloat(index) * width, width: width)
                 }
             }
             .frame(width: geometry.size.width, height: metrics.dayHeight, alignment: .topLeading)
@@ -1354,18 +1354,20 @@ private struct PhoneNowLine: View {
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 60)) { context in
-            let y = CGFloat(context.date.timeIntervalSince(dayStart) / 3600) * hourHeight
-            ZStack(alignment: .topLeading) {
-                Rectangle()
-                    .fill(HoldsPalette.nowRed)
-                    .frame(width: width + 3, height: 1.5)
-                    .offset(x: x - 3, y: y)
-                Circle()
-                    .fill(HoldsPalette.nowRed)
-                    .frame(width: 8, height: 8)
-                    .offset(x: x - 4.5, y: y - 3.5)
+            if let hours = NowPosition.hours(in: dayStart, now: context.date) {
+                let y = CGFloat(hours) * hourHeight
+                ZStack(alignment: .topLeading) {
+                    Rectangle()
+                        .fill(HoldsPalette.nowRed)
+                        .frame(width: width + 3, height: 1.5)
+                        .offset(x: x - 3, y: y)
+                    Circle()
+                        .fill(HoldsPalette.nowRed)
+                        .frame(width: 8, height: 8)
+                        .offset(x: x - 4.5, y: y - 3.5)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
     }
 }
