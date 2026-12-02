@@ -26,6 +26,12 @@ public struct Snapshot {
     public var sources: [SourceEvent]
     public var target: [TargetEvent]
     public var targetTitle: String
+    /// Build 1.0.1 (6S): Holds blocks that could still ring (`BlockAlarm`),
+    /// keyed like `TargetEvent.id`.
+    public var loudBlockIDs: Set<String> = []
+    /// Review 2026-12-02, 1: the silent alarm was only tried on Google, which
+    /// the device reaches over CalDAV. Exchange and local calendars never get it.
+    public var canSilence = false
     /// Live EventKit objects for target events, keyed by `TargetEvent.id`.
     var handles: [String: EKEvent]
 }
@@ -177,6 +183,7 @@ public final class CalendarBridge {
 
         var target: [TargetEvent] = []
         var handles: [String: EKEvent] = [:]
+        var loud = Set<String>()
         let predicate = store.predicateForEvents(withStart: from, end: to, calendars: [targetCalendar])
         for event in store.events(matching: predicate) {
             // eventIdentifier is shared by all occurrences of a series, so the
@@ -184,6 +191,10 @@ public final class CalendarBridge {
             let base = event.eventIdentifier ?? UUID().uuidString
             let id = "\(base)|\(Int(event.startDate.timeIntervalSinceReferenceDate))"
             handles[id] = event
+            if Self.marker(of: event) != nil,
+               BlockAlarm.needsSilencing((event.alarms ?? []).map { BlockAlarm.Seen(absoluteDate: $0.absoluteDate) }) {
+                loud.insert(id)
+            }
             target.append(TargetEvent(
                 id: id,
                 interval: Interval(start: event.startDate, end: event.endDate),
@@ -198,12 +209,17 @@ public final class CalendarBridge {
             ))
         }
 
-        return Snapshot(sources: sources, target: target, targetTitle: targetCalendar.title, handles: handles)
+        return Snapshot(sources: sources, target: target, targetTitle: targetCalendar.title,
+                        loudBlockIDs: loud, canSilence: targetCalendar.source?.sourceType == .calDAV,
+                        handles: handles)
     }
 
     /// Carries out a plan. Before deleting or renaming anything it checks again
     /// that the event sits in the target calendar and carries the Holds marker.
-    public func apply(_ plan: SyncPlan, snapshot: Snapshot, targetID: String, blockTitle: String) throws -> ApplyResult {
+    /// `silentBlocks`: new and renamed blocks get the silent alarm (build 1.0.1,
+    /// only for a calendar where blocks were seen ringing).
+    public func apply(_ plan: SyncPlan, snapshot: Snapshot, targetID: String, blockTitle: String,
+                      silentBlocks: Bool = false) throws -> ApplyResult {
         let targetCalendar = try calendar(id: targetID)
         guard targetCalendar.allowsContentModifications else {
             throw BridgeError.targetNotWritable(targetCalendar.title)
@@ -236,6 +252,9 @@ public final class CalendarBridge {
             for id in plan.renameIDs {
                 guard let event = ownBlock(id) else { continue }
                 event.title = blockTitle
+                // 6S: a rename must keep the block silent, or Google puts the
+                // calendar's default reminder back (probe B, 2026-11-30).
+                if silentBlocks { event.alarms = [Self.silentAlarm()] }
                 try store.save(event, span: .thisEvent, commit: false)
                 result.renamed += 1
             }
@@ -248,6 +267,7 @@ public final class CalendarBridge {
                 event.endDate = block.interval.end
                 event.notes = block.notes
                 event.availability = .busy
+                if silentBlocks { event.alarms = [Self.silentAlarm()] }
                 try store.save(event, span: .thisEvent, commit: false)
                 result.created += 1
             }
@@ -260,6 +280,36 @@ public final class CalendarBridge {
             throw BridgeError.partlyApplied(result, "\(error)")
         }
         return result
+    }
+
+    /// Build 1.0.1 (6S): gives the listed blocks the silent alarm instead of
+    /// the one they have. Only blocks of this read, in the target calendar,
+    /// with the Holds marker (the same check as deleting). Returns how many.
+    public func silence(_ ids: [String], snapshot: Snapshot, targetID: String) throws -> Int {
+        let targetCalendar = try calendar(id: targetID)
+        guard targetCalendar.allowsContentModifications else {
+            throw BridgeError.targetNotWritable(targetCalendar.title)
+        }
+        var done = ApplyResult()
+        do {
+            for id in ids {
+                guard let event = snapshot.handles[id], event.calendar?.calendarIdentifier == targetID,
+                      Self.marker(of: event) != nil else { continue }
+                event.alarms = [Self.silentAlarm()]
+                try store.save(event, span: .thisEvent, commit: false)
+                done.renamed += 1
+            }
+            try store.commit()
+        } catch {
+            try? store.commit()
+            throw BridgeError.partlyApplied(ApplyResult(), "\(error). Silenced before it: \(done.renamed)")
+        }
+        return done.renamed
+    }
+
+    /// One alarm on a date long gone: Google keeps the block without reminders.
+    static func silentAlarm() -> EKAlarm {
+        EKAlarm(absoluteDate: BlockAlarm.silentDate)
     }
 
     /// Build 6R: the marker of an event Holds could have written: single,

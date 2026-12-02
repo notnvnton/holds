@@ -174,6 +174,9 @@ final class PhoneModel {
     @ObservationIgnored private var isLaunched = false
     @ObservationIgnored private let defaults = UserDefaults.standard
     @ObservationIgnored private var storeObserver: NSObjectProtocol?
+    /// Build 1.0.1: at midnight the grid redraws, so "today" in the row of
+    /// days moves with the red line (the Mac has had this since stage 3).
+    @ObservationIgnored private var dayObserver: NSObjectProtocol?
     @ObservationIgnored private var storeReloadGate: Task<Void, Never>?
     @ObservationIgnored private var storeReloadPending = false
     /// The engine runs only after the person agreed to add blocks.
@@ -305,6 +308,11 @@ final class PhoneModel {
             forName: .EKEventStoreChanged, object: bridge.store, queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated { self?.storeChanged() }
+        }
+        dayObserver = NotificationCenter.default.addObserver(
+            forName: .NSCalendarDayChanged, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.dayStore.reloadAll() }
         }
     }
 
