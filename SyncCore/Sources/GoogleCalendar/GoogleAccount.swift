@@ -14,6 +14,34 @@ public enum GoogleStatus: Equatable, Sendable {
     case expired(account: String)
 }
 
+/// Writing blocks straight into Google. Turned off, the account's plan is
+/// only logged next to the device's: the way to check a build against the
+/// real work calendar before it writes there.
+public enum GoogleBlockWrites {
+    public static let enabled = true
+}
+
+/// Which way Holds puts blocks into the work calendar.
+public enum BlockPath: Equatable, Sendable {
+    /// Through the device's calendar, as without a sign-in.
+    case device
+    /// Straight into Google.
+    case google
+    /// Through the device for now: Google did not answer several times in a row.
+    case notAnswering
+    /// Through the device: the signed-in account is not this device's work calendar.
+    case otherAccount
+
+    var logText: String {
+        switch self {
+        case .device: return "through this device"
+        case .google: return "straight into Google"
+        case .notAnswering: return "through this device, Google isn't answering"
+        case .otherAccount: return "through this device, this account is another calendar"
+        }
+    }
+}
+
 /// One line of the Google part of the log. Fixed words only, run through
 /// LogSafe once more on the way in.
 public struct GoogleLogEntry: Equatable, Sendable {
@@ -59,6 +87,8 @@ public final class GoogleAccount {
     /// "Later" on the "Google signed you out" card.
     public private(set) var cardDismissed: Bool
     public private(set) var log: [GoogleLogEntry] = []
+    /// Which way blocks go right now, for the words under Accounts.
+    public private(set) var blockPath: BlockPath = .device
 
     private let config: GoogleClientConfig?
     private let client: GoogleClient?
@@ -87,10 +117,6 @@ public final class GoogleAccount {
     /// Goes up with every sign-in, sign-out and ended sign-in. A check that
     /// started before one of them writes nothing when it comes back (review, 3).
     @ObservationIgnored private var generation = 0
-    /// Build 10A.3a: when the last work calendar check started, so passes that
-    /// come close together read Google once a minute at most.
-    @ObservationIgnored private var lastWindowCheck: Date?
-    @ObservationIgnored private var checkingWindow = false
     /// Build 10A.3a (Fable 2026-12-01, 2): since when the device key has failed
     /// to load. A locked or busy device must not end the sign-in; a key that
     /// stays unusable for a day does.
@@ -250,6 +276,7 @@ public final class GoogleAccount {
         generation += 1
         status = .signedOut
         message = nil
+        forgetWorkCalendar()
         setCardDismissed(false)
         note("signed out on this device, other devices stay signed in")
     }
@@ -587,46 +614,215 @@ public final class GoogleAccount {
         setCardDismissed(true)
     }
 
-    // MARK: Work calendar (10A.3a)
+    // MARK: Work calendar
 
-    /// Reads the work calendar from Google, plans against it with the same
-    /// personal plans and settings the device's pass used, and writes one
-    /// line to the log: how big the read was, whether it is the same calendar
-    /// as on the device, how many blocks each side sees, and both plans.
-    /// Writes nothing anywhere else: build 10A.3a only compares.
-    public func checkWorkWindow(sources: [SourceEvent], settings: SyncSettings, devicePlan: SyncPlan,
-                                deviceTarget: [TargetEvent], deviceExternalIDs: Set<String>) async {
+    /// Reads Google this many times without an answer before Holds blocks
+    /// through the device instead: about 15 minutes on the Mac's timer.
+    /// Before that a failed read means "no pass".
+    static let failuresBeforeDevice = 3
+    /// At most this many writes in one pass. A background pass on iPhone gets
+    /// about 30 seconds; the rest goes in the next pass.
+    static let writesPerPass = 40
+    /// A read this young counts as fresh: the pass that just made it may
+    /// write on it without reading Google a second time.
+    static let freshFor: TimeInterval = 5
+
+    /// The last read of the work calendar. Passes close together use it
+    /// instead of reading Google again; any write of Holds drops it.
+    @ObservationIgnored private var lastWindow: (events: [WindowEvent], at: Date)?
+    @ObservationIgnored private var readFailures = 0
+    /// Own blocks already asked to drop the calendar's reminder in this
+    /// launch: asked once each, so nothing can rewrite them in a loop.
+    @ObservationIgnored private var silenced: Set<String> = []
+    @ObservationIgnored private var lastReadLine: String?
+
+    /// The work calendar from Google for one pass. Uses the device's calendar
+    /// when not signed in, when the account is another calendar than the
+    /// device's work calendar, or when Google has not answered several times
+    /// in a row. Writes one line to the log only when the numbers change.
+    public func readWorkCalendar(from: Date, to: Date, deviceExternalIDs: Set<String>,
+                                 willWrite: Bool, fresh: Bool = false) async -> RemoteRead {
         reloadIfNeeded()
-        guard let client, case .signedIn = status, !checkingWindow else { return }
-        if let last = lastWindowCheck, now().timeIntervalSince(last) < Self.windowCheckEvery { return }
-        lastWindowCheck = now()
-        checkingWindow = true
-        defer { checkingWindow = false }
-        let started = generation
-        do {
-            let read = try await withToken { token in
-                try await client.windowEvents(accessToken: token, from: settings.windowStart, to: settings.windowEnd)
-            }
-            guard generation == started else { return }
-            let googleTarget = WorkWindow.targets(read.events)
-            let googlePlan = SyncPlanner.plan(sources: sources, target: googleTarget, settings: settings)
-            let googleShape = PlanShape(plan: googlePlan, target: googleTarget)
-            let deviceShape = PlanShape(plan: devicePlan, target: deviceTarget)
-            let same = WorkWindow.sameCalendar(device: deviceExternalIDs,
-                                               google: Set(read.events.compactMap(\.iCalUID)))
-            let kilobytes = max(1, (read.bytes + 512) / 1024)
-            let compare = googleShape == deviceShape ? "same as device" : "device: \(deviceShape.summary)"
-            note("check: \(read.events.count) events, \(kilobytes) KB, \(same.rawValue), "
-                 + "blocks \(PlanShape.blockCount(googleTarget)) (device \(PlanShape.blockCount(deviceTarget))), "
-                 + "plan \(googleShape.summary), \(compare)")
-        } catch GoogleError.signedOut {
-            // Already in the log, and the card is up.
-        } catch GoogleError.cancelled {
-            // Signed out or in again while waiting.
-        } catch {
-            let failure = error as? GoogleError ?? .network
-            note("check skipped (\(failure.logText))")
+        guard let client, case .signedIn = status else {
+            readFailures = 0
+            setPath(.device)
+            return .useDevice
         }
+        let events: [WindowEvent]
+        let keepFor = fresh ? Self.freshFor : Self.windowCheckEvery
+        if let cached = lastWindow, now().timeIntervalSince(cached.at) < keepFor {
+            events = cached.events
+        } else {
+            let started = generation
+            do {
+                let read = try await withToken { token in
+                    try await client.windowEvents(accessToken: token, from: from, to: to)
+                }
+                guard generation == started else { return .skip(reason: "signed in or out meanwhile") }
+                events = read.events
+                lastWindow = (read.events, now())
+                readFailures = 0
+            } catch GoogleError.signedOut {
+                setPath(.device)
+                return .useDevice
+            } catch GoogleError.cancelled {
+                return .skip(reason: "signed in or out meanwhile")
+            } catch {
+                let failure = error as? GoogleError ?? .network
+                readFailures += 1
+                if readFailures >= Self.failuresBeforeDevice {
+                    setPath(willWrite ? .notAnswering : .device)
+                    return .useDevice
+                }
+                note("read failed (\(failure.logText)), \(readFailures) of \(Self.failuresBeforeDevice)")
+                return .skip(reason: "Google didn't answer")
+            }
+        }
+        let same = WorkWindow.sameCalendar(device: deviceExternalIDs, google: Set(events.compactMap(\.iCalUID)))
+        let targets = WorkWindow.targets(events)
+        let line = "read: \(events.count) events, blocks \(PlanShape.blockCount(targets)), \(same.rawValue)"
+        if line != lastReadLine {
+            lastReadLine = line
+            note(line)
+        }
+        switch same {
+        case .same:
+            setPath(willWrite ? .google : .device)
+            return .target(targets)
+        case .different:
+            setPath(willWrite ? .otherAccount : .device)
+            return .useDevice
+        case .unknown:
+            setPath(.device)
+            return .useDevice
+        }
+    }
+
+    /// Carries out a plan on the events of the last read, one write at a
+    /// time. Deletes and renames only Holds' own blocks from that read
+    /// (`WorkWindow.isOwnBlock`), each with its version as If-Match: a block
+    /// changed since then answers 412 and waits for the next pass. Stops at
+    /// "slow down" (403, 429), a lost connection or an ended sign-in.
+    public func applyBlocks(_ plan: SyncPlan, blockTitle: String) async -> RemoteApplied {
+        var done = RemoteApplied()
+        guard let client, case .signedIn = status, let window = lastWindow else {
+            done.stopped = "no fresh read of Google"
+            return done
+        }
+        let byID = Dictionary(window.events.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let started = generation
+        var budget = Self.writesPerPass
+        var stop: String?
+        let limit = "\(Self.writesPerPass) writes in one pass, the rest next pass"
+
+        deletes: for id in plan.deleteIDs {
+            guard budget > 0 else { stop = limit; break deletes }
+            guard let event = byID[id], WorkWindow.isOwnBlock(event), let etag = event.etag else {
+                done.skipped += 1
+                continue
+            }
+            budget -= 1
+            switch await attempt(started, { try await client.deleteBlock(accessToken: $0, eventID: event.id, etag: etag) }) {
+            case .done:
+                done.deleted += 1
+                done.deletedIntervals.append(event.interval)
+            case .skip: done.skipped += 1
+            case .stop(let reason): stop = reason; break deletes
+            }
+        }
+        if stop == nil {
+            renames: for id in plan.renameIDs {
+                guard budget > 0 else { stop = limit; break renames }
+                guard let event = byID[id], WorkWindow.isOwnBlock(event), let etag = event.etag else {
+                    done.skipped += 1
+                    continue
+                }
+                budget -= 1
+                switch await attempt(started, {
+                    try await client.patchBlock(accessToken: $0, eventID: event.id, etag: etag, title: blockTitle)
+                }) {
+                case .done: done.renamed += 1
+                case .skip: done.skipped += 1
+                case .stop(let reason): stop = reason; break renames
+                }
+            }
+        }
+        if stop == nil {
+            creates: for block in plan.create {
+                guard budget > 0 else { stop = limit; break creates }
+                budget -= 1
+                switch await attempt(started, {
+                    _ = try await client.insertBlock(accessToken: $0, title: block.title, notes: block.notes,
+                                                     start: block.interval.start, end: block.interval.end)
+                }) {
+                case .done:
+                    done.created += 1
+                    done.createdIntervals.append(block.interval)
+                case .skip: done.skipped += 1
+                case .stop(let reason): stop = reason; break creates
+                }
+            }
+        }
+        if stop == nil {
+            // Own blocks that still take the calendar's reminder, for example
+            // ones written through the device before the sign-in.
+            let handled = Set(plan.deleteIDs).union(plan.renameIDs)
+            let loud = window.events.filter {
+                $0.defaultReminders && WorkWindow.isOwnBlock($0) && !handled.contains($0.id) && !silenced.contains($0.id)
+            }
+            quiet: for event in loud {
+                guard budget > 0, let etag = event.etag else { break quiet }
+                budget -= 1
+                silenced.insert(event.id)
+                switch await attempt(started, { try await client.patchBlock(accessToken: $0, eventID: event.id, etag: etag, title: nil) }) {
+                case .done: done.silenced += 1
+                case .skip: done.skipped += 1
+                case .stop(let reason): stop = reason; break quiet
+                }
+            }
+        }
+
+        done.stopped = stop
+        if done.wroteSomething || done.skipped > 0 || stop != nil { lastWindow = nil }
+        if done.skipped > 0 { note("\(done.skipped) block(s) left for the next pass: changed meanwhile or not Holds' own") }
+        if let stop { note("writing stopped: \(stop)") }
+        return done
+    }
+
+    private enum WriteOutcome {
+        case done, skip, stop(String)
+    }
+
+    /// One write with a valid token. 412: the block changed since the read.
+    private func attempt(_ started: Int, _ work: (String) async throws -> Void) async -> WriteOutcome {
+        guard generation == started else { return .stop("signed in or out meanwhile") }
+        do {
+            try await withToken { token in try await work(token) }
+            return .done
+        } catch GoogleError.badResponse(status: 412) {
+            return .skip
+        } catch GoogleError.badResponse(status: 403), GoogleError.badResponse(status: 429) {
+            return .stop("Google asked Holds to slow down")
+        } catch GoogleError.signedOut {
+            return .stop("Google ended the sign-in")
+        } catch {
+            return .stop((error as? GoogleError ?? .network).logText)
+        }
+    }
+
+    private func setPath(_ path: BlockPath) {
+        guard path != blockPath else { return }
+        blockPath = path
+        note("blocks go \(path.logText)")
+    }
+
+    /// Back to the device's calendar after a sign-out or an ended sign-in.
+    private func forgetWorkCalendar() {
+        lastWindow = nil
+        readFailures = 0
+        silenced = []
+        lastReadLine = nil
+        blockPath = .device
     }
 
     // MARK: Private
@@ -663,6 +859,7 @@ public final class GoogleAccount {
         access = nil
         generation += 1
         status = .expired(account: account)
+        forgetWorkCalendar()
         setCardDismissed(false)
         note("Google ended the sign-in")
     }
@@ -694,3 +891,5 @@ public final class GoogleAccount {
         }
     }
 }
+
+extension GoogleAccount: WorkCalendarRemote {}

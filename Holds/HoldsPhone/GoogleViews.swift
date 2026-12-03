@@ -33,7 +33,8 @@ struct AccountsCard: View {
                 // Mockup S10eAccounts: a matte sage card inside the group.
                 HStack(spacing: 12) {
                     AccountBadge(size: 32, ringed: true)
-                    AccountLines(title: "Google", detail: account, isAddress: true, checked: true)
+                    AccountLines(title: "Google", detail: account, isAddress: true, checked: true,
+                                 warning: pathWarning)
                     Spacer(minLength: 8)
                     Button("Sign Out") { google.signOut() }
                         .font(.system(size: 17))
@@ -89,12 +90,33 @@ struct AccountsCard: View {
             }
         }
         .animation(.easeInOut(duration: 0.28), value: google.status)
+        .animation(.easeInOut(duration: 0.28), value: google.blockPath)
+    }
+
+    /// An amber line under the address when blocks can't go into Google.
+    private var pathWarning: String? {
+        switch google.blockPath {
+        case .notAnswering: return "Google isn’t answering"
+        case .otherAccount: return "Not your work calendar"
+        case .device, .google: return nil
+        }
     }
 
     private var note: String {
         switch google.status {
         case .signedIn:
-            return "Calendars on this iPhone always work. Accounts let you move meetings and answer invitations."
+            // Which way blocks go right now.
+            switch google.blockPath {
+            case .google:
+                return "Holds puts your blocks straight into Google. Calendars on this iPhone always work."
+            case .notAnswering:
+                return "Holds blocks through this iPhone for now and goes back to Google when it answers."
+            case .otherAccount:
+                return "This isn’t the Google account of your work calendar, so Holds blocks through this iPhone. "
+                    + "Sign out, then sign in with your work account."
+            case .device:
+                return "Calendars on this iPhone always work. Accounts let you move meetings and answer invitations."
+            }
         case .expired:
             return "Blocks keep working through this iPhone. Until you sign in again, meetings open in Calendar."
         default:
@@ -164,6 +186,8 @@ private struct AccountLines: View {
     var isAddress = false
     /// A sage check after the title: signed in (mockup S10eAccounts).
     var checked = false
+    /// A second line in amber, for something to fix.
+    var warning: String? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
@@ -179,6 +203,12 @@ private struct AccountLines: View {
                 .lineLimit(isAddress ? 1 : nil)
                 .truncationMode(.middle)
                 .fixedSize(horizontal: false, vertical: !isAddress)
+            if let warning {
+                Text(warning)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(HoldsPalette.amber)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
     }
 }

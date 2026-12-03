@@ -17,6 +17,10 @@ public struct WindowEvent: Equatable, Sendable {
     public let organizerIsSelf: Bool
     /// This account said no to it.
     public let declinedByMe: Bool
+    /// Google's version of the event, sent back as If-Match on a change.
+    public var etag: String? = nil
+    /// The calendar's default reminder applies (reminders.useDefault).
+    public var defaultReminders = false
 }
 
 /// A read of the window: the events and how many bytes it took.
@@ -35,7 +39,7 @@ public enum SameCalendar: String, Sendable {
 
 public enum WorkWindow {
     static let pageLimit = 4
-    static let fields = "nextPageToken,items(id,iCalUID,status,summary,description,start,end,recurringEventId,organizer(self),attendees(self,responseStatus),attendeesOmitted)"
+    static let fields = "nextPageToken,items(id,etag,iCalUID,status,summary,description,start,end,recurringEventId,organizer(self),attendees(self,responseStatus),attendeesOmitted,reminders(useDefault))"
 
     struct Page {
         let events: [WindowEvent]
@@ -58,8 +62,12 @@ public enum WorkWindow {
         let isSelf: Bool?
         enum CodingKeys: String, CodingKey { case isSelf = "self" }
     }
+    private struct Reminders: Decodable {
+        let useDefault: Bool?
+    }
     private struct Item: Decodable {
         let id: String?
+        let etag: String?
         let iCalUID: String?
         let status: String?
         let summary: String?
@@ -70,6 +78,7 @@ public enum WorkWindow {
         let organizer: Organizer?
         let attendees: [Person]?
         let attendeesOmitted: Bool?
+        let reminders: Reminders?
     }
     private struct Answer: Decodable {
         let items: [Item]?
@@ -101,7 +110,9 @@ public enum WorkWindow {
                 hasAttendees: !attendees.isEmpty || item.attendeesOmitted == true,
                 isRecurring: item.recurringEventId != nil,
                 organizerIsSelf: item.organizer?.isSelf == true,
-                declinedByMe: me?.responseStatus == "declined"
+                declinedByMe: me?.responseStatus == "declined",
+                etag: item.etag,
+                defaultReminders: item.reminders?.useDefault == true
             ))
         }
         return Page(events: events, nextPageToken: answer.nextPageToken)
@@ -133,6 +144,15 @@ public enum WorkWindow {
         }
     }
 
+    /// An event Holds may change or delete: a single event without guests
+    /// that this account organizes, with the Holds marker, a safe id and a
+    /// version to send back. The same rule as on the device, plus the organizer.
+    public static func isOwnBlock(_ event: WindowEvent) -> Bool {
+        event.organizerIsSelf && !event.hasAttendees && !event.isRecurring && event.etag != nil
+            && Invitation.isSafeEventID(event.id)
+            && Marker.ofBlock(notes: event.notes, hasAttendees: event.hasAttendees, isRecurring: event.isRecurring) != nil
+    }
+
     /// Same calendar when most UIDs of the smaller side are on the other
     /// side too; different when almost none are. A few events (fewer than
     /// three on either side) are not enough to tell. The thresholds are a
@@ -145,4 +165,8 @@ public enum WorkWindow {
         if shared <= 0.2 { return .different }
         return .unknown
     }
+}
+
+extension WindowEvent {
+    var interval: Interval { Interval(start: start, end: end) }
 }

@@ -24,6 +24,15 @@ final class DayModelTests: XCTestCase {
         XCTAssertEqual(items.first?.kind, .personal(.blocked))
     }
 
+    func testABlockTheAccountAlreadyHasShowsAsBlocked() {
+        let lunch = slot("2026-11-19 12:00", "2026-11-19 13:00")
+        let items = DayModel.items(
+            sources: [personal("Lunch", "2026-11-19 12:00", "2026-11-19 13:00")], target: [],
+            settings: makeSettings(), from: at("2026-11-19 00:00"), to: at("2026-11-20 00:00"),
+            extraBlocks: [lunch])
+        XCTAssertEqual(items.map(\.kind), [.personal(.blocked)])
+    }
+
     func testPlanWithoutBlockIsPending() {
         let items = day([personal("Bouldering", "2026-11-19 19:00", "2026-11-19 21:00")], [])
 

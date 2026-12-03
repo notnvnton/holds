@@ -121,44 +121,6 @@ final class WorkWindowTests: XCTestCase {
         return (google, vault)
     }
 
-    func testCheckComparesAndLogsOnlyNumbersOncePerMinute() async throws {
-        let transport = StubTransport()
-        transport.answer { $0.url.hasSuffix("/token") ? (200, tokenBody(refresh: false), [:]) : nil }
-        let items = sampleItems()
-        transport.answer { $0.url.contains("/calendars/primary/events") ? (200, items, [:]) : nil }
-        let clock = Clock(start)
-        let (google, _) = signedIn(transport: transport, clock: clock)
-
-        let settings = SyncSettings(visibleSourceIDs: ["home"], windowStart: start,
-                                    windowEnd: start.addingTimeInterval(30 * 86_400))
-        let plan = Interval(start: start.addingTimeInterval(10800), end: start.addingTimeInterval(14400))
-        let sources = [SourceEvent(sourceID: "home", interval: plan, title: "Doctor")]
-        let deviceTarget = [TargetEvent(id: "dev|1", interval: plan, title: "Busy 🔒",
-                                        notes: Marker(sourceID: "home", nonce: "abc").notes)]
-        let devicePlan = SyncPlanner.plan(sources: sources, target: deviceTarget, settings: settings)
-
-        await google.checkWorkWindow(sources: sources, settings: settings, devicePlan: devicePlan,
-                                     deviceTarget: deviceTarget, deviceExternalIDs: ["u1@google.com", "u3", "u4", "u5"])
-        let line = try XCTUnwrap(google.log.last?.text)
-        XCTAssertTrue(line.hasPrefix("Google: check: 7 events, "), line)
-        XCTAssertTrue(line.hasSuffix(" KB, same calendar, blocks 1 (device 1), plan in sync, same as device"), line)
-        for secret in ["Team sync", "Doctor", "meet1", "u1@google.com", "abc", accessToken] {
-            XCTAssertFalse(line.contains(secret), secret)
-        }
-
-        // A second pass within the minute does not read Google again.
-        clock.date = start.addingTimeInterval(30)
-        await google.checkWorkWindow(sources: sources, settings: settings, devicePlan: devicePlan,
-                                     deviceTarget: deviceTarget, deviceExternalIDs: [])
-        XCTAssertEqual(transport.sent.filter { $0.url.contains("/events") }.count, 1)
-        clock.date = start.addingTimeInterval(61)
-        await google.checkWorkWindow(sources: sources, settings: settings, devicePlan: devicePlan,
-                                     deviceTarget: deviceTarget, deviceExternalIDs: [])
-        XCTAssertEqual(transport.sent.filter { $0.url.contains("/events") }.count, 2)
-        // The check wrote nothing to Google.
-        XCTAssertTrue(transport.sent.allSatisfy { $0.method == "GET" || $0.url.hasSuffix("/token") })
-    }
-
     func testAKeyThatWontLoadDoesNotEndTheSignInForADay() async throws {
         let transport = StubTransport()
         let clock = Clock(start)

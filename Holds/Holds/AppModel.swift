@@ -124,9 +124,12 @@ final class AppModel {
     private(set) var launchAtLogin = false
     private(set) var setupMessage: String?
     private(set) var engine: SyncEngine?
-    /// Build 10A.1: the Google account on this Mac. Sign-in only for now:
-    /// blocks keep going through the calendars on this Mac.
+    /// The Google account on this Mac: answers invitations, and takes the
+    /// blocks when it shows the same work calendar as this Mac.
     let google: GoogleAccount
+    /// Blocks Google has after the last pass through it: a plan shows as
+    /// blocked before this Mac's calendar fetches them.
+    @ObservationIgnored private var googleBlocks: Set<Interval> = []
     @ObservationIgnored private var googleTimer: Timer?
 
     /// The day shown in the menu bar window, at midnight.
@@ -721,7 +724,7 @@ final class AppModel {
             answerOverrides.prune(target: snapshot.target)
             dayItems = DayModel.items(
                 sources: snapshot.sources, target: snapshot.target, settings: settings, from: start, to: end,
-                answers: answerOverrides.answers(for: snapshot.target))
+                answers: answerOverrides.answers(for: snapshot.target), extraBlocks: googleBlocks)
             dayError = nil
         } catch {
             dayItems = []
@@ -912,7 +915,7 @@ final class AppModel {
                 let next = calendar.date(byAdding: .day, value: 1, to: day) ?? day.addingTimeInterval(86_400)
                 result[day] = DayModel.items(
                     sources: snapshot.sources, target: snapshot.target, settings: settings, from: day, to: next,
-                    answers: answers)
+                    answers: answers, extraBlocks: googleBlocks)
             }
             windowItems = result
             windowError = nil
@@ -1516,18 +1519,17 @@ final class AppModel {
             skipAllDay: skipAllDay,
             skipFree: skipFree,
             skipDeclined: skipDeclined,
-            writes: writesBlocks
+            writes: writesBlocks,
+            remoteWrites: GoogleBlockWrites.enabled
         )
         let newEngine = SyncEngine(bridge: bridge, config: config)
-        // Build 10A.3a: read the same work calendar from Google and compare the
-        // plans in the log. Read only, nothing is written; GoogleAccount reads
-        // once a minute at most and only when signed in.
-        newEngine.onFirstRead = { [weak self] read in
-            guard let google = self?.google else { return }
-            Task {
-                await google.checkWorkWindow(sources: read.sources, settings: read.settings, devicePlan: read.plan,
-                                             deviceTarget: read.target, deviceExternalIDs: read.targetExternalIDs)
-            }
+        // The work calendar goes through the Google sign-in when it shows the
+        // same calendar as this device; otherwise through the device, as before.
+        googleBlocks = []
+        if google.isAvailable { newEngine.remote = google }
+        newEngine.onRemoteBlocks = { [weak self] blocks in
+            self?.googleBlocks = blocks
+            self?.reloadDay()
         }
         newEngine.start()
         if isPaused { newEngine.setPaused(true) }

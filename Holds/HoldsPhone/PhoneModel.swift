@@ -99,9 +99,12 @@ final class PhoneModel {
     static let titleChoices = ["Busy 🔒", "Busy", "Занят", "Personal"]
 
     private(set) var access: CalendarAccess = CalendarBridge.access
-    /// Build 10A.1: the Google account on this iPhone. Sign-in only for now:
-    /// blocks keep going through the calendars on this iPhone.
+    /// The Google account on this iPhone: answers invitations, and takes the
+    /// blocks when it shows the same work calendar as this iPhone.
     let google: GoogleAccount
+    /// Blocks Google has after the last pass through it: a plan shows as
+    /// blocked before this iPhone's calendar fetches them.
+    @ObservationIgnored private var googleBlocks: Set<Interval> = []
     private(set) var calendars: [PhoneCalendar] = []
     private(set) var targetID: String?
     /// Build 6V: the personal calendars as sources with their own keys, and
@@ -859,7 +862,7 @@ final class PhoneModel {
             answerOverrides.prune(target: snapshot.target)
             return DayModel.items(sources: snapshot.sources, target: snapshot.target,
                                   settings: settings(from: start, to: end), from: start, to: end,
-                                  answers: answerOverrides.answers(for: snapshot.target))
+                                  answers: answerOverrides.answers(for: snapshot.target), extraBlocks: googleBlocks)
         } catch {
             return nil
         }
@@ -1618,6 +1621,7 @@ final class PhoneModel {
             skipFree: skipFree,
             skipDeclined: skipDeclined,
             writes: writesBlocks,
+            remoteWrites: GoogleBlockWrites.enabled,
             schedulerIdentifier: "de.ahodge.holds.phone.sync"
         )
         let newEngine = SyncEngine(bridge: bridge, config: config)
@@ -1628,15 +1632,13 @@ final class PhoneModel {
         newEngine.onLog = { [weak self] entry in
             self?.noteEngine(entry.text)
         }
-        // Build 10A.3a: read the same work calendar from Google and compare the
-        // plans in the log. Read only, nothing is written; GoogleAccount reads
-        // once a minute at most and only when signed in.
-        newEngine.onFirstRead = { [weak self] read in
-            guard let google = self?.google else { return }
-            Task {
-                await google.checkWorkWindow(sources: read.sources, settings: read.settings, devicePlan: read.plan,
-                                             deviceTarget: read.target, deviceExternalIDs: read.targetExternalIDs)
-            }
+        // The work calendar goes through the Google sign-in when it shows the
+        // same calendar as this device; otherwise through the device, as before.
+        googleBlocks = []
+        if google.isAvailable { newEngine.remote = google }
+        newEngine.onRemoteBlocks = { [weak self] blocks in
+            self?.googleBlocks = blocks
+            self?.dayStore.reloadAll()
         }
         newEngine.start()
         if isPaused { newEngine.setPaused(true) }

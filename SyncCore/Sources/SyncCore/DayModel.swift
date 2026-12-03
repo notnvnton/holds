@@ -57,7 +57,8 @@ public enum DayModel {
         settings: SyncSettings,
         from: Date,
         to: Date,
-        answers: [String: MyAnswer] = [:]
+        answers: [String: MyAnswer] = [:],
+        extraBlocks: Set<Interval> = []
     ) -> [DayItem] {
 
         let personal = sources.filter {
@@ -67,7 +68,9 @@ public enum DayModel {
         }
         let personalIntervals = Set(personal.map { $0.interval })
 
-        var blockIntervals = Set<Interval>()
+        // Blocks the signed-in account already has, before the device's
+        // calendar catches up: the plan shows as blocked at once.
+        var blockIntervals = extraBlocks
         var meetingIntervals = Set<Interval>()
         var rows: [DayItem] = []
 

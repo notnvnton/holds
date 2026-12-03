@@ -37,6 +37,9 @@ public struct EngineConfig: Sendable {
     public var skipDeclined: Bool
     /// False: plan and log only, never write.
     public var writes: Bool
+    /// Blocks go straight into the signed-in account when it shows the same
+    /// work calendar. False: the account's plan is only logged.
+    public var remoteWrites: Bool
     public var schedulerIdentifier: String
 
     public init(
@@ -55,6 +58,7 @@ public struct EngineConfig: Sendable {
         skipFree: Bool = true,
         skipDeclined: Bool = true,
         writes: Bool,
+        remoteWrites: Bool = false,
         schedulerIdentifier: String = "de.ahodge.holds.sync"
     ) {
         self.sourceIDs = sourceIDs
@@ -72,6 +76,7 @@ public struct EngineConfig: Sendable {
         self.skipFree = skipFree
         self.skipDeclined = skipDeclined
         self.writes = writes
+        self.remoteWrites = remoteWrites
         self.schedulerIdentifier = schedulerIdentifier
     }
 }
@@ -95,18 +100,6 @@ public struct PassChanges: Sendable, Equatable {
     public var isEmpty: Bool {
         created == 0 && deleted == 0 && renamed == 0
     }
-}
-
-/// Build 10A.3a: what the first read of a pass saw, handed to the app so it
-/// can read the same work calendar from Google and compare. The engine itself
-/// knows nothing about Google; its writes and brakes do not change.
-public struct PassRead: Sendable {
-    public let reason: PassReason
-    public let sources: [SourceEvent]
-    public let settings: SyncSettings
-    public let plan: SyncPlan
-    public let target: [TargetEvent]
-    public let targetExternalIDs: Set<String>
 }
 
 public struct EngineLogEntry: Identifiable, Sendable {
@@ -140,9 +133,17 @@ public final class SyncEngine {
     public var waitingDeleteNonces: Set<String> = []
 
     @ObservationIgnored public var onLog: ((EngineLogEntry) -> Void)?
-    /// Build 10A.3a: called once per pass, right after the first read, before
-    /// anything is written. Must not block: the app starts its own task.
-    @ObservationIgnored public var onFirstRead: ((PassRead) -> Void)?
+    /// The work calendar through a signed-in account. nil: the device's
+    /// calendar only. The engine plans the same way for both.
+    @ObservationIgnored public weak var remote: (any WorkCalendarRemote)?
+    /// Blocks the account has after the last pass through it, so the day
+    /// view shows a plan as blocked before the device's calendar catches up.
+    @ObservationIgnored public var onRemoteBlocks: ((Set<Interval>) -> Void)?
+    @ObservationIgnored private var remoteBlocks: Set<Interval> = []
+    @ObservationIgnored private var flicker = FlickerGuard()
+    /// How long a device pass adds no blocks after a write through the
+    /// account: the Mac fetches the work calendar from Google every 15 minutes.
+    static let deviceWaitAfterRemote: TimeInterval = 15 * 60
     /// Build 1.0.1 (6S): marker codes of blocks already given the silent
     /// alarm. Kept between launches (review 2026-12-02, 2): a block that comes
     /// back loud is never written again, so two devices can't rewrite each
@@ -175,6 +176,9 @@ public final class SyncEngine {
 
     static func silentKey(_ targetID: String) -> String { "holds.silentBlocks.\(targetID)" }
     static func silencedKey(_ targetID: String) -> String { "holds.silencedBlocks.\(targetID)" }
+    /// When this device last wrote blocks through the account. Kept between
+    /// launches, so a restart right after a write does not add a second block.
+    static func remoteWroteKey(_ targetID: String) -> String { "holds.remoteWroteAt.\(targetID)" }
 
     // MARK: Control
 
@@ -326,14 +330,39 @@ public final class SyncEngine {
 
         do {
             let first = try read()
-            onFirstRead?(PassRead(reason: reason, sources: first.snapshot.sources, settings: first.settings,
-                                  plan: first.plan, target: first.snapshot.target,
-                                  targetExternalIDs: first.snapshot.targetExternalIDs))
             if first.snapshot.canSilence, !first.snapshot.loudBlockIDs.isEmpty, !silentTarget, config.writes {
                 silentTarget = true
                 defaults.set(true, forKey: Self.silentKey(config.targetID))
                 note("\(label(reason)): blocks in this calendar get reminders, new blocks will be silent")
             }
+
+            // The signed-in account first. The personal calendars are always
+            // read on the device; only the work calendar may go another way.
+            // A background pass on iPhone has about 30 seconds: while the
+            // account only plans, it is not read there at all.
+            if let remote, config.writes, config.remoteWrites || !deferDeletes {
+                let answer = await remote.readWorkCalendar(
+                    from: first.settings.windowStart, to: first.settings.windowEnd,
+                    deviceExternalIDs: first.snapshot.targetExternalIDs, willWrite: config.remoteWrites, fresh: false)
+                guard isRunning, !isPaused else { return }
+                switch answer {
+                case .target(let target):
+                    if config.remoteWrites {
+                        try await remotePass(reason, first: first, target: target, remote: remote,
+                                             deferDeletes: deferDeletes)
+                        return
+                    }
+                    notePlanOnly(reason, first: first, target: target)
+                case .skip(let why):
+                    if config.remoteWrites {
+                        note("\(label(reason)): no pass, \(why)")
+                        return
+                    }
+                case .useDevice:
+                    reportRemoteBlocks([])
+                }
+            }
+
             var plan = first.plan
             var snapshot = first.snapshot
             var unconfirmed = 0
@@ -351,7 +380,7 @@ public final class SyncEngine {
                 // New blocks, renames and removals the planner can justify from
                 // this read alone (a moved plan, a duplicate, a block under a
                 // meeting) go in right away. Plain deletions wait.
-                let immediate = first.plan.withoutPendingDeletes
+                let immediate = holdingNewBlocksAfterRemote(first.plan.withoutPendingDeletes, reason, quiet: true)
                 if !immediate.isEmpty {
                     try execute(immediate, snapshot: first.snapshot, reason: reason)
                 }
@@ -370,6 +399,7 @@ public final class SyncEngine {
                 note("\(label(reason)): held back \(count) deletions, looks like a mass delete")
             }
 
+            plan = holdingNewBlocksAfterRemote(plan, reason, quiet: false)
             if plan.isEmpty {
                 note("\(label(reason)): in sync")
             } else {
@@ -391,6 +421,165 @@ public final class SyncEngine {
             let done = lastChanges
             note("\(label(reason)): failed, \(error). This pass made: created \(done.created), deleted \(done.deleted), renamed \(done.renamed)")
         }
+    }
+
+    // MARK: Through the signed-in account
+
+    /// The same pass as through the device: the same planner, the same two
+    /// reads before a plain deletion, the same brake. Only the work calendar
+    /// is read from and written to the account. The device's silent alarm is
+    /// not used here: the account writes blocks without reminders itself.
+    private func remotePass(_ reason: PassReason, first: (snapshot: Snapshot, plan: SyncPlan, settings: SyncSettings),
+                            target: [TargetEvent], remote: WorkCalendarRemote, deferDeletes: Bool) async throws {
+        var current = target
+        var firstPlan = planThroughRemote(first.snapshot.sources, target: current, settings: first.settings,
+                                          reason: reason, quiet: true)
+        if !firstPlan.isEmpty {
+            // Something to write: plan again on a fresh read, so a block
+            // another device put in a moment ago is seen, not doubled.
+            let fresh = await remote.readWorkCalendar(
+                from: first.settings.windowStart, to: first.settings.windowEnd,
+                deviceExternalIDs: first.snapshot.targetExternalIDs, willWrite: true, fresh: true)
+            guard isRunning, !isPaused else { return }
+            guard case .target(let freshTarget) = fresh else {
+                note("\(label(reason)): no pass, Google didn't answer a second read")
+                return
+            }
+            current = freshTarget
+            firstPlan = planThroughRemote(first.snapshot.sources, target: current, settings: first.settings,
+                                          reason: reason, quiet: false)
+        }
+        var plan = firstPlan
+        var unconfirmed = 0
+
+        let pending = firstPlan.pendingDeleteIDs
+        if deferDeletes {
+            let seen = waitingDeleteNonces
+            plan = firstPlan.confirmingDeletes(seenBefore: seen)
+            waitingDeleteNonces = firstPlan.waitingNonces(seenBefore: seen)
+            lastChanges.waiting = waitingDeleteNonces.count
+            if !waitingDeleteNonces.isEmpty {
+                note("\(label(reason)): \(waitingDeleteNonces.count) deletion(s) wait for the next pass")
+            }
+        } else if !pending.isEmpty {
+            let immediate = firstPlan.withoutPendingDeletes
+            if !immediate.isEmpty {
+                guard await writeRemote(immediate, target: current, remote: remote, reason: reason) else { return }
+            }
+            note("\(label(reason)): \(pending.count) deletion(s) to confirm, reading again in \(Int(config.confirmDelaySeconds)) s")
+            try? await Task.sleep(nanoseconds: UInt64(config.confirmDelaySeconds * 1_000_000_000))
+            guard isRunning, !isPaused else { return }
+            let second = try read()
+            let again = await remote.readWorkCalendar(
+                from: second.settings.windowStart, to: second.settings.windowEnd,
+                deviceExternalIDs: second.snapshot.targetExternalIDs, willWrite: true, fresh: true)
+            guard isRunning, !isPaused else { return }
+            guard case .target(let secondTarget) = again else {
+                note("\(label(reason)): second read of Google failed, deletions wait for the next pass")
+                lastPassAt = Date()
+                return
+            }
+            let secondPlan = planThroughRemote(second.snapshot.sources, target: secondTarget, settings: second.settings,
+                                               reason: reason, quiet: false)
+            plan = secondPlan.confirmingDeletes(from: firstPlan)
+            unconfirmed = secondPlan.unconfirmedDeletes(from: firstPlan)
+            current = secondTarget
+        }
+
+        heldBackDeletes = nil
+        if case .massDelete(let count)? = plan.heldBack {
+            heldBackDeletes = count
+            note("\(label(reason)): held back \(count) deletions, looks like a mass delete")
+        }
+
+        guard await writeRemote(plan, target: current, remote: remote, reason: reason) else { return }
+
+        if unconfirmed > 0 {
+            note("\(unconfirmed) deletion(s) seen only once, checking again")
+            queuedReason = Self.stronger(queuedReason, .followUp)
+        }
+        lastPassAt = Date()
+        lastError = nil
+    }
+
+    /// The planner on the account's calendar, with new blocks for slots
+    /// whose meeting just went away held back for a while (`FlickerGuard`).
+    private func planThroughRemote(_ sources: [SourceEvent], target: [TargetEvent], settings: SyncSettings,
+                                   reason: PassReason, quiet: Bool) -> SyncPlan {
+        let planned = SyncPlanner.plan(sources: sources, target: target, settings: settings)
+        let (plan, held) = flicker.filter(planned, target: target, now: Date())
+        if held > 0, !quiet {
+            note("\(label(reason)): \(held) new block(s) wait, a meeting at that time was just cancelled")
+        }
+        return plan
+    }
+
+    /// Writes a plan through the account. False when the write stopped early:
+    /// the pass ends there and the next pass reads again.
+    private func writeRemote(_ plan: SyncPlan, target: [TargetEvent], remote: WorkCalendarRemote,
+                             reason: PassReason) async -> Bool {
+        let result = await remote.applyBlocks(plan, blockTitle: config.blockTitle)
+        lastChanges.created += result.created
+        lastChanges.deleted += result.deleted
+        lastChanges.renamed += result.renamed
+        if result.wroteSomething {
+            defaults.set(Date(), forKey: Self.remoteWroteKey(config.targetID))
+        }
+        if result.wroteSomething || result.skipped > 0 {
+            var text = "\(label(reason)): through Google created \(result.created), deleted \(result.deleted), renamed \(result.renamed)"
+            if result.silenced > 0 { text += ", reminder taken off \(result.silenced)" }
+            note(text)
+        } else if result.stopped == nil {
+            note("\(label(reason)): in sync")
+        }
+
+        var blocks = Set(target.filter { Marker(notes: $0.notes) != nil }.map(\.interval))
+        blocks.subtract(result.deletedIntervals)
+        blocks.formUnion(result.createdIntervals)
+        reportRemoteBlocks(blocks)
+
+        if let stopped = result.stopped {
+            lastError = stopped
+            note("\(label(reason)): stopped, \(stopped)")
+            return false
+        }
+        return true
+    }
+
+    /// With writing to the account still off: what it would do, next to
+    /// what the device does. Nothing is written to the account.
+    private func notePlanOnly(_ reason: PassReason, first: (snapshot: Snapshot, plan: SyncPlan, settings: SyncSettings),
+                              target: [TargetEvent]) {
+        let planned = SyncPlanner.plan(sources: first.snapshot.sources, target: target, settings: first.settings)
+        let (plan, held) = flicker.filter(planned, target: target, now: Date())
+        let remoteShape = PlanShape(plan: plan, target: target)
+        let deviceShape = PlanShape(plan: first.plan, target: first.snapshot.target)
+        var text = "\(label(reason)): through Google would be \(remoteShape.summary)"
+        if held > 0 { text += ", \(held) held" }
+        text += remoteShape == deviceShape ? ", same as device" : ", device: \(deviceShape.summary)"
+        note(text + " (not written)")
+    }
+
+    /// After a write through the account the device's calendar may not show
+    /// those blocks for up to 15 minutes. A device pass in that time would
+    /// put a second block on the same plan, so it adds none until then.
+    private func holdingNewBlocksAfterRemote(_ plan: SyncPlan, _ reason: PassReason, quiet: Bool) -> SyncPlan {
+        guard !plan.create.isEmpty,
+              let wrote = defaults.object(forKey: Self.remoteWroteKey(config.targetID)) as? Date else { return plan }
+        let since = Date().timeIntervalSince(wrote)
+        guard since >= 0, since < Self.deviceWaitAfterRemote else { return plan }
+        var held = plan
+        held.create = []
+        if !quiet {
+            note("\(label(reason)): \(plan.create.count) new block(s) wait, Google got blocks \(Int(since / 60)) min ago")
+        }
+        return held
+    }
+
+    private func reportRemoteBlocks(_ blocks: Set<Interval>) {
+        guard blocks != remoteBlocks else { return }
+        remoteBlocks = blocks
+        onRemoteBlocks?(blocks)
     }
 
     private func execute(_ plan: SyncPlan, snapshot: Snapshot, reason: PassReason) throws {

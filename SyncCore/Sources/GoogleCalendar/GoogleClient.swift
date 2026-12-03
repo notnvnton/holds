@@ -249,6 +249,71 @@ public actor GoogleClient {
         throw GoogleError.tooManyEvents
     }
 
+    // MARK: Blocks
+
+    /// A new block in the main calendar: the title, the Holds marker as plain
+    /// text, no guests and no reminders (reminders.useDefault false without
+    /// overrides: "no reminders are set", Events reference). Returns Google's id.
+    public func insertBlock(accessToken: String, title: String, notes: String, start: Date, end: Date) async throws -> String? {
+        let url = try GoogleURL.make("https://www.googleapis.com/calendar/v3/calendars/primary/events", query: [
+            ("sendUpdates", "none"),
+            ("fields", "id"),
+        ])
+        let body: [String: Any] = [
+            "summary": title,
+            "description": notes,
+            "start": ["dateTime": Invitation.rfc3339(start)],
+            "end": ["dateTime": Invitation.rfc3339(end)],
+            "reminders": ["useDefault": false],
+        ]
+        let data = try await write(url: url, method: "POST", accessToken: accessToken, etag: nil, body: body)
+        return (try? JSONDecoder().decode(IDOnly.self, from: data))?.id
+    }
+
+    /// A new title for a block, or only its reminder taken away. Sent with
+    /// If-Match: a block changed since Holds read it answers 412 and stays.
+    public func patchBlock(accessToken: String, eventID: String, etag: String, title: String?) async throws {
+        guard Invitation.isSafeEventID(eventID) else { throw GoogleError.badAddress }
+        let url = try GoogleURL.make("https://www.googleapis.com/calendar/v3/calendars/primary/events/\(eventID)", query: [
+            ("sendUpdates", "none"),
+            ("fields", "id"),
+        ])
+        var body: [String: Any] = ["reminders": ["useDefault": false]]
+        if let title { body["summary"] = title }
+        _ = try await write(url: url, method: "PATCH", accessToken: accessToken, etag: etag, body: body)
+    }
+
+    /// Deletes a block, with If-Match. Already gone (404, 410) counts as done.
+    public func deleteBlock(accessToken: String, eventID: String, etag: String) async throws {
+        guard Invitation.isSafeEventID(eventID) else { throw GoogleError.badAddress }
+        let url = try GoogleURL.make("https://www.googleapis.com/calendar/v3/calendars/primary/events/\(eventID)", query: [
+            ("sendUpdates", "none"),
+        ])
+        do {
+            _ = try await write(url: url, method: "DELETE", accessToken: accessToken, etag: etag, body: nil)
+        } catch GoogleError.badResponse(status: 404), GoogleError.badResponse(status: 410) {
+            return
+        }
+    }
+
+    private struct IDOnly: Decodable {
+        let id: String?
+    }
+
+    private func write(url: URL, method: String, accessToken: String, etag: String?, body: [String: Any]?) async throws -> Data {
+        var request = URLRequest(url: url)
+        request.httpMethod = method
+        request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
+        if let etag { request.setValue(etag, forHTTPHeaderField: "If-Match") }
+        if let body {
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        }
+        let (data, response) = try await send(request)
+        guard (200..<300).contains(response.statusCode) else { throw GoogleError.badResponse(status: response.statusCode) }
+        return data
+    }
+
     // MARK: Sending
 
     private func token(_ base: URLRequest, key: DPoPKey?, jti: () throws -> String) async throws -> Data {
