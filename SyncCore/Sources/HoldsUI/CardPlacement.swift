@@ -14,6 +14,9 @@ public enum CardSide: Equatable, Sendable {
     /// No room on either side (Day, a full-width plan): over the frame's
     /// right part, with no arrow.
     case over
+    /// Under the frame, its arrow on its top edge: an all-day event, whose
+    /// chip sits above the grid.
+    case below
 }
 
 public struct CardPlacement: Equatable, Sendable {
@@ -21,11 +24,28 @@ public struct CardPlacement: Equatable, Sendable {
     public let side: CardSide
     /// From the card's top to the top of its arrow.
     public let arrowY: CGFloat
+    /// `below` only: from the card's left edge to the left of its arrow.
+    public let arrowX: CGFloat
 
-    public init(origin: CGPoint, side: CardSide, arrowY: CGFloat) {
+    public init(origin: CGPoint, side: CardSide, arrowY: CGFloat, arrowX: CGFloat = 0) {
         self.origin = origin
         self.side = side
         self.arrowY = arrowY
+        self.arrowX = arrowX
+    }
+
+    /// The details card under an all-day chip: its left edge under the
+    /// chip's, moved left only as far as needed to stay inside `bounds`, and
+    /// its top just under the top of what is on screen, so the arrow points
+    /// up at the chip.
+    public static func below(anchor: CGRect, size: CGSize, bounds: CGRect,
+                             margin: CGFloat = 8, arrow: CGFloat = 12) -> CardPlacement {
+        let rightmost = max(bounds.maxX - size.width - margin, bounds.minX)
+        let x = min(max(anchor.minX, bounds.minX), rightmost)
+        let y = max(anchor.maxY, bounds.minY) + arrow / 2 + 2
+        let pointAt = anchor.minX + min(anchor.width / 2, 24)
+        let arrowX = min(max(pointAt - x - arrow / 2, 12), max(size.width - 12 - arrow, 12))
+        return CardPlacement(origin: CGPoint(x: x, y: y), side: .below, arrowY: 0, arrowX: arrowX)
     }
 
     /// The details card beside `anchor`, kept inside `bounds`: the grid's width

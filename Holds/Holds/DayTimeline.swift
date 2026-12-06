@@ -87,7 +87,13 @@ struct DayTimeline: View {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 4) {
                         ForEach(Array(allDay.enumerated()), id: \.offset) { _, item in
-                            AllDayChip(item: item)
+                            Button {
+                                withAnimation(.easeOut(duration: 0.15)) { model.showDetails(item, in: surface) }
+                            } label: {
+                                AllDayChip(item: item)
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(!item.hasDetails)
                         }
                     }
                 }
@@ -215,7 +221,8 @@ struct DayTimeline: View {
                         // The details card. The menu bar shows it over the whole
                         // panel instead (MenuContent).
                         if surface == .window {
-                            DetailsLayer(model: model, surface: surface, anchor: detailsAnchor, pointer: pointer,
+                            DetailsLayer(model: model, surface: surface,
+                                         anchor: allDayAnchor(columnWidth: columnWidth) ?? detailsAnchor, pointer: pointer,
                                          total: gridWidth) { item in
                                 fade { model.startEdit(item, in: surface) }
                             }
@@ -300,6 +307,22 @@ struct DayTimeline: View {
                     }
                 }
             }
+    }
+
+    /// An all-day event has no box in the grid: its card points at the top
+    /// of its first day on screen, just under the all-day row.
+    private func allDayAnchor(columnWidth: CGFloat) -> CGRect? {
+        guard let item = model.details?.item, item.isAllDay, model.detailsSurface == surface else { return nil }
+        let calendar = Calendar.current
+        guard let index = days.firstIndex(where: { day in
+            let next = calendar.date(byAdding: .day, value: 1, to: day) ?? day.addingTimeInterval(86_400)
+            return item.interval.overlaps(start: day, end: next)
+        }) else { return nil }
+        // The chip starts 4 points into its column (CalendarWindow), just
+        // above what is on screen.
+        let top = max(pointer.visibleTop, 0)
+        return CGRect(x: labelWidth + gap + CGFloat(index) * columnWidth + 4, y: top - 22,
+                      width: min(columnWidth - 4, 120), height: 22)
     }
 
     private func dayWidth(total: CGFloat) -> CGFloat {
@@ -821,7 +844,7 @@ private struct GridMenu: View {
         if let openInWindow {
             Button("Open in full window") { openInWindow(region.day) }
         }
-        if item.kind == .work {
+        if item.kind == .work, item.ref != nil {
             // Holds never changes work meetings; Apple Calendar does.
             Divider()
             Button("Edit in work calendar") { model.openInCalendar(item) }
@@ -1013,7 +1036,8 @@ private struct DetailsLayer: View {
             let left = metrics.labelWidth + metrics.gap
             let bounds = CGRect(x: left, y: top, width: max(total - left, DetailsCard.width),
                                 height: max(bottom - top, 0))
-            DetailsPopover(model: model, details: details, anchor: anchor, bounds: bounds) {
+            DetailsPopover(model: model, details: details, anchor: anchor, bounds: bounds,
+                           below: details.item.isAllDay) {
                 onEdit(details.item)
             }
         }

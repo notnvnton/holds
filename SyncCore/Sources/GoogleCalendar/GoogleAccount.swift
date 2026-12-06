@@ -21,6 +21,12 @@ public enum GoogleBlockWrites {
     public static let enabled = true
 }
 
+/// Work meetings from Google in the grid. Kept as a switch: turned off,
+/// Google is read for the blocks only and the screens draw the device's copy.
+public enum GoogleMeetingsInGrid {
+    public static let enabled = true
+}
+
 /// Which way Holds puts blocks into the work calendar.
 public enum BlockPath: Equatable, Sendable {
     /// Through the device's calendar, as without a sign-in.
@@ -332,6 +338,40 @@ public final class GoogleAccount {
         }
     }
 
+    // MARK: Meeting cards
+
+    /// What the last read says about a meeting the screens show, at once.
+    /// nil for an id that is not a meeting from Google.
+    public func meetingSummary(id: String) -> MeetingInfo? {
+        shownMeeting(id).map(WorkWindow.summary)
+    }
+
+    /// The meeting in full, read from Google for its card: place, call link,
+    /// organizer and guests. nil when it can't be read; the log says only
+    /// that, with the reason.
+    public func meetingDetails(id: String) async -> MeetingInfo? {
+        guard let client, case .signedIn = status, let event = shownMeeting(id) else { return nil }
+        do {
+            let found = try await withToken { token in
+                try await client.meetingDetails(accessToken: token, eventID: event.id)
+            }
+            if found == nil { note("meeting details: not at Google any more") }
+            return found
+        } catch GoogleError.signedOut {
+            return nil
+        } catch GoogleError.cancelled {
+            return nil
+        } catch {
+            note("meeting details not read (\((error as? GoogleError ?? .network).logText))")
+            return nil
+        }
+    }
+
+    private func shownMeeting(_ id: String) -> WindowEvent? {
+        guard id.hasPrefix(WorkMeetings.idPrefix) else { return nil }
+        return meetingsShown?.events.first { WorkWindow.meetingID($0) == id }
+    }
+
     /// Sends this account's answer, for one occurrence or the whole series.
     /// Returns the answer Google keeps.
     ///
@@ -629,12 +669,20 @@ public final class GoogleAccount {
 
     /// The last read of the work calendar. Passes close together use it
     /// instead of reading Google again; any write of Holds drops it.
-    @ObservationIgnored private var lastWindow: (events: [WindowEvent], at: Date)?
+    @ObservationIgnored private var lastWindow: (events: [WindowEvent], at: Date, from: Date)?
     @ObservationIgnored private var readFailures = 0
     /// Own blocks already asked to drop the calendar's reminder in this
     /// launch: asked once each, so nothing can rewrite them in a loop.
     @ObservationIgnored private var silenced: Set<String> = []
     @ObservationIgnored private var lastReadLine: String?
+
+    /// The work meetings of the last read, for the screens. Set only while
+    /// Google shows the same calendar as this device.
+    @ObservationIgnored public private(set) var meetings: WorkMeetings.Read?
+    /// Called when `meetings` changes, to draw the day again.
+    @ObservationIgnored public var onMeetings: (() -> Void)?
+    @ObservationIgnored var showsMeetings = GoogleMeetingsInGrid.enabled
+    @ObservationIgnored private var meetingsShown: (events: [WindowEvent], from: Date, to: Date)?
 
     /// The work calendar from Google for one pass. Uses the device's calendar
     /// when not signed in, when the account is another calendar than the
@@ -646,24 +694,37 @@ public final class GoogleAccount {
         guard let client, case .signedIn = status else {
             readFailures = 0
             setPath(.device)
+            showMeetings(nil)
             return .useDevice
         }
+        // From the start of today, so the day on screen comes from one place.
+        // The planner still gets only what overlaps its own window, as the
+        // device's calendar gives it: this morning's blocks would otherwise
+        // look like blocks without a plan.
+        let readFrom = min(from, Calendar.current.startOfDay(for: now()))
         let events: [WindowEvent]
+        let windowFrom: Date
+        let readAt: Date
         let keepFor = fresh ? Self.freshFor : Self.windowCheckEvery
-        if let cached = lastWindow, now().timeIntervalSince(cached.at) < keepFor {
+        if let cached = lastWindow, now().timeIntervalSince(cached.at) < keepFor, cached.from <= readFrom {
             events = cached.events
+            windowFrom = cached.from
+            readAt = cached.at
         } else {
             let started = generation
             do {
                 let read = try await withToken { token in
-                    try await client.windowEvents(accessToken: token, from: from, to: to)
+                    try await client.windowEvents(accessToken: token, from: readFrom, to: to)
                 }
                 guard generation == started else { return .skip(reason: "signed in or out meanwhile") }
                 events = read.events
-                lastWindow = (read.events, now())
+                windowFrom = readFrom
+                readAt = now()
+                lastWindow = (read.events, readAt, readFrom)
                 readFailures = 0
             } catch GoogleError.signedOut {
                 setPath(.device)
+                showMeetings(nil)
                 return .useDevice
             } catch GoogleError.cancelled {
                 return .skip(reason: "signed in or out meanwhile")
@@ -672,15 +733,18 @@ public final class GoogleAccount {
                 readFailures += 1
                 if readFailures >= Self.failuresBeforeDevice {
                     setPath(willWrite ? .notAnswering : .device)
+                    showMeetings(nil)
                     return .useDevice
                 }
                 note("read failed (\(failure.logText)), \(readFailures) of \(Self.failuresBeforeDevice)")
                 return .skip(reason: "Google didn't answer")
             }
         }
-        let same = WorkWindow.sameCalendar(device: deviceExternalIDs, google: Set(events.compactMap(\.iCalUID)))
-        let targets = WorkWindow.targets(events)
-        let line = "read: \(events.count) events, blocks \(PlanShape.blockCount(targets)), \(same.rawValue)"
+        let inPass = events.filter { $0.interval.overlaps(start: from, end: to) }
+        let same = WorkWindow.sameCalendar(device: deviceExternalIDs, google: Set(inPass.compactMap(\.iCalUID)))
+        let targets = WorkWindow.targets(inPass)
+        let line = "read: \(inPass.count) events, blocks \(PlanShape.blockCount(targets)), \(same.rawValue), "
+            + "kinds: \(WorkWindow.typeCounts(events))"
         if line != lastReadLine {
             lastReadLine = line
             note(line)
@@ -688,12 +752,15 @@ public final class GoogleAccount {
         switch same {
         case .same:
             setPath(willWrite ? .google : .device)
+            showMeetings(events, from: windowFrom, to: to, at: readAt)
             return .target(targets)
         case .different:
             setPath(willWrite ? .otherAccount : .device)
+            showMeetings(nil)
             return .useDevice
         case .unknown:
             setPath(.device)
+            showMeetings(nil)
             return .useDevice
         }
     }
@@ -767,8 +834,10 @@ public final class GoogleAccount {
             // Own blocks that still take the calendar's reminder, for example
             // ones written through the device before the sign-in.
             let handled = Set(plan.deleteIDs).union(plan.renameIDs)
+            // Only blocks still to come, as before the read reached back to
+            // the start of the day.
             let loud = window.events.filter {
-                $0.defaultReminders && WorkWindow.isOwnBlock($0) && !handled.contains($0.id) && !silenced.contains($0.id)
+                $0.end > now() && $0.defaultReminders && WorkWindow.isOwnBlock($0) && !handled.contains($0.id) && !silenced.contains($0.id)
             }
             quiet: for event in loud {
                 guard budget > 0, let etag = event.etag else { break quiet }
@@ -810,6 +879,27 @@ public final class GoogleAccount {
         }
     }
 
+    /// Hands the screens a new read, or none. The screens are told only
+    /// when the meetings or the start change: the end moves with the clock
+    /// on every pass, and the read's time only keeps it from going stale.
+    private func showMeetings(_ events: [WindowEvent]?, from: Date = .distantPast, to: Date = .distantPast,
+                              at: Date = .distantPast) {
+        guard showsMeetings, let events else {
+            guard meetingsShown != nil else { return }
+            meetingsShown = nil
+            meetings = nil
+            onMeetings?()
+            return
+        }
+        // A stale read was not on screen: the fresh one is news even if the
+        // meetings are the same.
+        let wasStale = meetings.map { now().timeIntervalSince($0.readAt) > WorkMeetings.maxAge } ?? true
+        let changed = wasStale || (meetingsShown.map { $0.events != events || $0.from != from } ?? true)
+        meetingsShown = (events, from, to)
+        meetings = WorkMeetings.Read(start: from, end: to, readAt: at, events: WorkWindow.meetings(events))
+        if changed { onMeetings?() }
+    }
+
     private func setPath(_ path: BlockPath) {
         guard path != blockPath else { return }
         blockPath = path
@@ -823,6 +913,7 @@ public final class GoogleAccount {
         silenced = []
         lastReadLine = nil
         blockPath = .device
+        showMeetings(nil)
     }
 
     // MARK: Private

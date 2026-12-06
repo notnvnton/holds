@@ -123,9 +123,13 @@ public struct TargetEvent: Sendable {
     /// Build 10A.2: the person's answer when someone else invited them.
     /// nil for a meeting they organize or one without guests.
     public var myAnswer: MyAnswer?
+    /// The iCalendar UID, without a changed occurrence's suffix: the same
+    /// meeting on the device and at Google has the same one.
+    public var externalID: String?
 
     public init(id: String, interval: Interval, title: String, notes: String? = nil, isAllDay: Bool = false,
-                ref: EventRef? = nil, myAnswer: MyAnswer? = nil) {
+                ref: EventRef? = nil, myAnswer: MyAnswer? = nil, externalID: String? = nil) {
+        self.externalID = externalID
         self.id = id
         self.interval = interval
         self.title = title

@@ -1,4 +1,5 @@
 import Foundation
+import SyncCore
 
 /// Sends one request and gives back the answer. The real one is
 /// URLSessionTransport; the tests put in their own.
@@ -146,6 +147,24 @@ public actor GoogleClient {
         return AccountAddress.pick(from: data)
     }
 
+    // MARK: Meetings
+
+    /// One meeting of the main calendar in full, for its card. nil when
+    /// Google no longer has it.
+    public func meetingDetails(accessToken: String, eventID: String) async throws -> MeetingInfo? {
+        guard Invitation.isSafeEventID(eventID) else { return nil }
+        let url = try GoogleURL.make("https://www.googleapis.com/calendar/v3/calendars/primary/events/\(eventID)", query: [
+            ("maxAttendees", String(MeetingDetails.maxGuests)),
+            ("fields", MeetingDetails.fields),
+        ])
+        var request = URLRequest(url: url)
+        request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
+        let (data, response) = try await send(request)
+        if response.statusCode == 404 || response.statusCode == 410 { return nil }
+        guard response.statusCode == 200 else { throw GoogleError.badResponse(status: response.statusCode) }
+        return try MeetingDetails.parse(data)
+    }
+
     // MARK: Invitations (10A.2)
 
     /// The occurrence of a meeting in the main calendar that starts at
@@ -190,8 +209,8 @@ public actor GoogleClient {
 
     /// Sends this account's answer only. "attendeesOmitted" tells Google the
     /// list holds just the participant, so nobody else in it changes.
-    /// sendUpdates=all, as Calendar does (Anton 2026-12-01 16:34: who gets
-    /// mail is checked on a personal meeting before Xsolla).
+    /// sendUpdates=all, as Calendar does: who gets mail is checked on a
+    /// personal meeting before the work account.
     public func respond(accessToken: String, eventID: String, email: String, answer: InvitationAnswer) async throws -> InvitationAnswer {
         guard Invitation.isSafeEventID(eventID), answer != .needsAction else { throw GoogleError.badAddress }
         let url = try GoogleURL.make("https://www.googleapis.com/calendar/v3/calendars/primary/events/\(eventID)", query: [

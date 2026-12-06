@@ -21,6 +21,12 @@ public struct WindowEvent: Equatable, Sendable {
     public var etag: String? = nil
     /// The calendar's default reminder applies (reminders.useDefault).
     public var defaultReminders = false
+    /// Google's kind of event: "default", "workingLocation", "outOfOffice"...
+    public var eventType = "default"
+    /// The series this occurrence belongs to (recurringEventId).
+    public var seriesID: String? = nil
+    /// This account's answer, in Google's words ("accepted", "declined"...).
+    public var myResponse: String? = nil
 }
 
 /// A read of the window: the events and how many bytes it took.
@@ -39,7 +45,7 @@ public enum SameCalendar: String, Sendable {
 
 public enum WorkWindow {
     static let pageLimit = 4
-    static let fields = "nextPageToken,items(id,etag,iCalUID,status,summary,description,start,end,recurringEventId,organizer(self),attendees(self,responseStatus),attendeesOmitted,reminders(useDefault))"
+    static let fields = "nextPageToken,items(id,etag,eventType,iCalUID,status,summary,description,start,end,recurringEventId,organizer(self),attendees(self,responseStatus),attendeesOmitted,reminders(useDefault))"
 
     struct Page {
         let events: [WindowEvent]
@@ -79,6 +85,7 @@ public enum WorkWindow {
         let attendees: [Person]?
         let attendeesOmitted: Bool?
         let reminders: Reminders?
+        let eventType: String?
     }
     private struct Answer: Decodable {
         let items: [Item]?
@@ -112,7 +119,10 @@ public enum WorkWindow {
                 organizerIsSelf: item.organizer?.isSelf == true,
                 declinedByMe: me?.responseStatus == "declined",
                 etag: item.etag,
-                defaultReminders: item.reminders?.useDefault == true
+                defaultReminders: item.reminders?.useDefault == true,
+                eventType: item.eventType ?? "default",
+                seriesID: item.recurringEventId,
+                myResponse: me?.responseStatus
             ))
         }
         return Page(events: events, nextPageToken: answer.nextPageToken)
@@ -142,6 +152,83 @@ public enum WorkWindow {
                 isAllDay: event.isAllDay
             )
         }
+    }
+
+    /// Kinds of event the grid leaves out for now: the working location
+    /// ("Office", "Home") Google shows as a strip above the day. It needs its
+    /// own place in every layout before it is drawn.
+    static let hiddenTypes: Set<String> = ["workingLocation"]
+
+    /// The work calendar as the screens draw it: the blocks as the planner
+    /// sees them, every other event without its notes, plus the person's
+    /// answer and the UID that finds the device's copy. Ids have the device's
+    /// shape, "<series>|<start>", so an answer for a whole series covers them.
+    public static func meetings(_ events: [WindowEvent]) -> [TargetEvent] {
+        events.compactMap { event in
+            guard !hiddenTypes.contains(event.eventType) else { return nil }
+            let isBlock = event.organizerIsSelf
+                && Marker.ofBlock(notes: event.notes, hasAttendees: event.hasAttendees, isRecurring: event.isRecurring) != nil
+            let invited = event.hasAttendees && !event.organizerIsSelf
+            return TargetEvent(
+                id: meetingID(event),
+                interval: shownInterval(event),
+                title: event.title,
+                notes: isBlock ? event.notes : nil,
+                isAllDay: event.isAllDay,
+                myAnswer: invited ? event.myResponse.flatMap { MyAnswer(google: $0) } : nil,
+                externalID: event.iCalUID
+            )
+        }
+    }
+
+    /// Google gives an all-day event as dates, read as midnight UTC. The
+    /// device's copy starts at local midnight; the screens use that, so the
+    /// event stays on its own day and finds its copy. The planner keeps
+    /// Google's times, as before.
+    static func shownInterval(_ event: WindowEvent) -> Interval {
+        guard event.isAllDay else { return event.interval }
+        return Interval(start: localDay(event.start), end: localDay(event.end))
+    }
+
+    /// The same calendar date at local midnight.
+    static func localDay(_ utcMidnight: Date, calendar: Calendar = .current) -> Date {
+        var utc = Calendar(identifier: .gregorian)
+        utc.timeZone = TimeZone(identifier: "UTC") ?? .gmt
+        let day = utc.dateComponents([.year, .month, .day], from: utcMidnight)
+        return calendar.date(from: day) ?? utcMidnight
+    }
+
+    /// The id a screen knows the meeting by.
+    static func meetingID(_ event: WindowEvent) -> String {
+        "\(WorkMeetings.idPrefix)\(event.seriesID ?? event.id)|\(Int(event.start.timeIntervalSinceReferenceDate))"
+    }
+
+    /// What the list already says about a meeting, for its card until
+    /// Google answers with the rest.
+    static func summary(_ event: WindowEvent) -> MeetingInfo {
+        let notes = event.notes.map(PlainText.fromHTML)
+        let shown = shownInterval(event)
+        return MeetingInfo(
+            title: event.title,
+            start: shown.start,
+            end: shown.end,
+            isAllDay: event.isAllDay,
+            notes: notes?.isEmpty == false ? notes : nil,
+            callTexts: event.notes.map { [$0] } ?? [],
+            organizerIsSelf: event.organizerIsSelf,
+            hasGuests: event.hasAttendees,
+            iCalUID: event.iCalUID,
+            myResponse: event.myResponse
+        )
+    }
+
+    /// "default 80, workingLocation 5": how many events of each kind a read
+    /// had. Numbers only, for the log.
+    static func typeCounts(_ events: [WindowEvent]) -> String {
+        var counts: [String: Int] = [:]
+        for event in events { counts[event.eventType, default: 0] += 1 }
+        guard !counts.isEmpty else { return "none" }
+        return counts.sorted { $0.key < $1.key }.map { "\($0.key) \($0.value)" }.joined(separator: ", ")
     }
 
     /// An event Holds may change or delete: a single event without guests

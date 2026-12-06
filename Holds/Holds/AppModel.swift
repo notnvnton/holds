@@ -721,10 +721,11 @@ final class AppModel {
                 skipFree: skipFree,
                 skipDeclined: skipDeclined
             )
-            answerOverrides.prune(target: snapshot.target)
+            let target = WorkMeetings.merge(device: snapshot.target, google: google.meetings)
+            answerOverrides.prune(target: target)
             dayItems = DayModel.items(
-                sources: snapshot.sources, target: snapshot.target, settings: settings, from: start, to: end,
-                answers: answerOverrides.answers(for: snapshot.target), extraBlocks: googleBlocks)
+                sources: snapshot.sources, target: target, settings: settings, from: start, to: end,
+                answers: answerOverrides.answers(for: target), extraBlocks: googleBlocks)
             dayError = nil
         } catch {
             dayItems = []
@@ -841,6 +842,9 @@ final class AppModel {
         guard now.timeIntervalSince(lastOpenRefresh) >= 60 else { return }
         lastOpenRefresh = now
         bridge.refresh()
+        // With Google's meetings on screen a pass reads Google too: a new
+        // meeting shows when the window opens, not at the next timer.
+        if google.meetings != nil { engine?.syncNow() }
     }
 
     func windowDidOpen() {
@@ -860,12 +864,38 @@ final class AppModel {
     /// calendar. Nothing opens if the event can't be found any more.
     func showDetails(_ item: DayItem, in surface: DraftSurface) {
         reminderCard = nil
+        if item.isGoogleOnly {
+            showMeeting(item, in: surface)
+            return
+        }
         guard let ref = item.ref, let event = bridge.event(for: ref) else {
             details = nil
             return
         }
         detailsSurface = surface
         details = EventDetails(item: item, event: event)
+    }
+
+    /// A meeting only Google has yet: the card opens at once from the last
+    /// read, then takes the place, call link and guests when Google answers,
+    /// if the same meeting is still open.
+    private func showMeeting(_ item: DayItem, in surface: DraftSurface) {
+        guard let id = item.eventID, let summary = google.meetingSummary(id: id) else {
+            details = nil
+            return
+        }
+        detailsSurface = surface
+        details = meetingCard(item, summary)
+        Task { [weak self] in
+            guard let full = await self?.google.meetingDetails(id: id),
+                  let self, self.details?.item == item else { return }
+            self.details = self.meetingCard(item, full)
+        }
+    }
+
+    private func meetingCard(_ item: DayItem, _ meeting: MeetingInfo) -> EventDetails {
+        EventDetails(item: item, meeting: meeting, calendarTitle: targetCalendar?.title ?? "",
+                     accountTitle: targetCalendar?.account ?? "")
     }
 
     /// Build 6D.2: a click on a reminder's row opens its card, as for a plan.
@@ -908,13 +938,14 @@ final class AppModel {
                 skipFree: skipFree,
                 skipDeclined: skipDeclined
             )
-            answerOverrides.prune(target: snapshot.target)
-            let answers = answerOverrides.answers(for: snapshot.target)
+            let target = WorkMeetings.merge(device: snapshot.target, google: google.meetings)
+            answerOverrides.prune(target: target)
+            let answers = answerOverrides.answers(for: target)
             var result: [Date: [DayItem]] = [:]
             for day in days {
                 let next = calendar.date(byAdding: .day, value: 1, to: day) ?? day.addingTimeInterval(86_400)
                 result[day] = DayModel.items(
-                    sources: snapshot.sources, target: snapshot.target, settings: settings, from: day, to: next,
+                    sources: snapshot.sources, target: target, settings: settings, from: day, to: next,
                     answers: answers, extraBlocks: googleBlocks)
             }
             windowItems = result
@@ -1531,6 +1562,7 @@ final class AppModel {
             self?.googleBlocks = blocks
             self?.reloadDay()
         }
+        google.onMeetings = { [weak self] in self?.reloadDay() }
         newEngine.start()
         if isPaused { newEngine.setPaused(true) }
         engine = newEngine

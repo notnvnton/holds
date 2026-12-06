@@ -32,6 +32,10 @@ public struct EventDetails: Equatable {
     public let mayBeInvitation: Bool
     /// A repeating event: how often, in words (mockup S10hRepeatTitle).
     public let repeats: RepeatPattern?
+    /// The device has the event, so Apple Calendar can open it. A meeting
+    /// only Google has yet gets no button: a person without Google's app
+    /// would land in a browser.
+    public let canOpenInCalendar: Bool
 
     public struct Person: Equatable {
         public let name: String
@@ -64,6 +68,7 @@ public struct EventDetails: Equatable {
         }
         mayBeInvitation = event.hasAttendees && !(event.organizer?.isCurrentUser ?? false)
         repeats = RepeatPattern(event: event)
+        canOpenInCalendar = true
         calendarTitle = event.calendar?.title ?? ""
         accountTitle = event.calendar.map { $0.source.title } ?? ""
 
@@ -100,6 +105,42 @@ public struct EventDetails: Equatable {
         }
     }
 
+    /// A work meeting from Google with no copy on this device yet. The
+    /// calendar line is the device's work calendar, the same calendar.
+    public init(item: DayItem, meeting: MeetingInfo, calendarTitle: String, accountTitle: String) {
+        self.item = item
+        let title = meeting.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.title = title.isEmpty ? "(No title)" : title
+        let when = meeting.isAllDay ? "All day" : ClockText.range(meeting.start, meeting.end)
+        dateLine = "\(DayText.short(meeting.start)) · \(when)"
+        start = meeting.start
+        externalID = meeting.iCalUID
+        if !meeting.guests.isEmpty {
+            let count = meeting.guests.count
+            let going = meeting.guests.filter { $0.response == "accepted" }.count
+            guestSummary = "\(count) \(count == 1 ? "person" : "people") · \(going) going"
+        } else {
+            guestSummary = nil
+        }
+        mayBeInvitation = meeting.hasGuests && !meeting.organizerIsSelf
+        repeats = nil
+        canOpenInCalendar = false
+        self.calendarTitle = calendarTitle
+        self.accountTitle = accountTitle
+
+        let call = CallLink.find(in: meeting.callTexts + [meeting.location])
+        self.call = call
+        guests = []
+        invitedBy = meeting.organizerIsSelf ? nil : meeting.organizerName
+        myStatus = meeting.myResponse.map(Self.myAnswer(google:))
+
+        let location = meeting.location ?? ""
+        let isOnlyLink = call.map { location == $0.url.absoluteString || location == $0.displayText } ?? false
+        place = location.isEmpty || isOnlyLink ? nil : location
+        notes = meeting.notes
+        lockedNote = nil
+    }
+
     /// "Home · FastMail", or the calendar alone when the account has no name.
     public var calendarLine: String {
         accountTitle.isEmpty ? calendarTitle : "\(calendarTitle) · \(accountTitle)"
@@ -121,6 +162,17 @@ public struct EventDetails: Equatable {
         case .tentative: return "maybe"
         case .pending: return "no answer yet"
         default: return ""
+        }
+    }
+
+    /// My own answer in Google's words, as the device's answer reads.
+    private static func myAnswer(google: String) -> String {
+        switch google {
+        case "accepted": return "Accepted"
+        case "declined": return "Declined"
+        case "tentative": return "Maybe"
+        case "needsAction": return "Not answered"
+        default: return "Unknown"
         }
     }
 

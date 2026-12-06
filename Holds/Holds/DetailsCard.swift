@@ -212,8 +212,10 @@ struct DetailsCard: View {
         if details.isWork {
             HStack(spacing: 10) {
                 note("Holds never changes work meetings. It only adds blocks.")
-                Button("Edit in work calendar") { open(item) }
-                    .buttonStyle(HoldsButtonStyle(fill: false, compact: true))
+                if details.canOpenInCalendar {
+                    Button("Edit in work calendar") { open(item) }
+                        .buttonStyle(HoldsButtonStyle(fill: false, compact: true))
+                }
             }
         } else if let info = item.move {
             HStack(spacing: 6) {
@@ -446,15 +448,23 @@ struct DetailsPopover: View {
     let anchor: CGRect
     /// The grid's width and the part of the day on screen.
     let bounds: CGRect
+    /// An all-day chip above the grid: the card opens under it.
+    var below = false
     let onEdit: () -> Void
     @Environment(\.colorScheme) private var scheme
     @State private var size = CGSize(width: DetailsCard.width, height: 260)
 
     var body: some View {
-        let placement = CardPlacement.beside(anchor: anchor, size: size, bounds: bounds)
+        let placement = below
+            ? CardPlacement.below(anchor: anchor, size: size, bounds: bounds)
+            : CardPlacement.beside(anchor: anchor, size: size, bounds: bounds)
         DetailsCard(model: model, details: details, onEdit: onEdit)
             .background {
-                if placement.side != .over {
+                if placement.side == .below {
+                    arrow(on: .below)
+                        .offset(x: placement.arrowX, y: -6)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                } else if placement.side != .over {
                     arrow(on: placement.side)
                         .offset(y: placement.arrowY)
                         .frame(maxWidth: .infinity, maxHeight: .infinity,
@@ -474,7 +484,8 @@ struct DetailsPopover: View {
             .onTapGesture {}
             .offset(x: placement.origin.x, y: placement.origin.y)
             .transition(.opacity.combined(with: .scale(scale: 0.97,
-                                                        anchor: placement.side == .left ? .trailing : .leading)))
+                                                        anchor: placement.side == .left ? .trailing
+                                                            : placement.side == .below ? .top : .leading)))
             .id(details.item.ref?.eventID ?? details.title + details.dateLine)
     }
 
@@ -488,7 +499,7 @@ struct DetailsPopover: View {
             )
             .frame(width: 12, height: 12)
             .rotationEffect(.degrees(45))
-            .offset(x: side == .right ? -6 : 6)
+            .offset(x: side == .right ? -6 : side == .left ? 6 : 0)
     }
 }
 

@@ -520,7 +520,7 @@ final class DayPageController: UIViewController, UIScrollViewDelegate, UIContext
         }
         let id = map.id(at: recognizer.location(in: gridView))
         state.selectedKey = id
-        if let id, let item = item(withID: id), item.ref != nil {
+        if let id, let item = item(withID: id), item.hasDetails {
             perform(.showDetails, item)
         }
     }

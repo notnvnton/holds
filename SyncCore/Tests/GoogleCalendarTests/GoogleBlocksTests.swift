@@ -162,6 +162,108 @@ final class GoogleBlocksTests: XCTestCase {
         XCTAssertEqual(reads(), 3, "a write drops the kept read")
     }
 
+    // MARK: Meetings for the screens
+
+    func testReadsFromTheStartOfTodayButPlansOnlyAhead() async throws {
+        let body = page([
+            item("early", uid: "u0", hour: -2, notes: marker("old"), etag: "\"e0\""),
+            item("meet1", uid: "u1", hour: 1, title: "Team sync", organizerSelf: false, guests: true),
+            item("meet2", uid: "u2", hour: 2, title: "Planning", organizerSelf: false, guests: true),
+            item("block1", uid: "u3", hour: 3, notes: marker("abc"), etag: "\"e1\""),
+        ])
+        let transport = stub { (200, body) }
+        let google = account(transport, clock: Clock(start))
+        google.showsMeetings = true
+        let events = try await readTargets(google)
+        XCTAssertFalse(events.contains { $0.id == "early" }, "a block that ended before the pass is not the planner's")
+        XCTAssertEqual(events.count, 3)
+        let meetings = try XCTUnwrap(google.meetings)
+        XCTAssertTrue(meetings.events.contains { $0.externalID == "u0" }, "the screens get the whole day")
+        let dayStart = Calendar.current.startOfDay(for: start)
+        XCTAssertEqual(meetings.start, dayStart)
+        let sent = try XCTUnwrap(transport.sent.first { $0.url.contains("/events?") })
+        let timeMin = URLComponents(string: sent.url)?.queryItems?.first { $0.name == "timeMin" }?.value
+        XCTAssertEqual(timeMin, Invitation.rfc3339(dayStart))
+    }
+
+    func testMeetingsStayOffWhenTurnedOff() async {
+        let body = window()
+        let google = account(stub { (200, body) }, clock: Clock(start))
+        google.showsMeetings = false
+        _ = await read(google)
+        XCTAssertNil(google.meetings)
+        let text = google.log.map(\.text).joined(separator: "\n")
+        XCTAssertTrue(text.contains("kinds: default 4"), text)
+    }
+
+    func testMeetingsGoWithTheSignInAndWithAnotherCalendar() async {
+        let body = window()
+        let google = account(stub { (200, body) }, clock: Clock(start))
+        google.showsMeetings = true
+        var told = 0
+        google.onMeetings = { told += 1 }
+        _ = await read(google)
+        XCTAssertNotNil(google.meetings)
+        _ = await read(google)
+        XCTAssertEqual(told, 1, "the same read is not told twice")
+        _ = await google.readWorkCalendar(from: start, to: start.addingTimeInterval(31 * 86_400),
+                                          deviceExternalIDs: device, willWrite: true)
+        XCTAssertEqual(told, 1, "the end moving with the clock is not news")
+        google.signOut()
+        XCTAssertNil(google.meetings)
+        XCTAssertEqual(told, 2)
+
+        let other = account(stub { (200, body) }, clock: Clock(start))
+        other.showsMeetings = true
+        _ = await read(other, device: ["x1", "x2", "x3"])
+        XCTAssertNil(other.meetings, "another account's meetings never stand in for the work calendar")
+    }
+
+    func testMeetingCardFromTheReadThenFromGoogle() async throws {
+        let body = window()
+        let transport = stub { (200, body) }
+        transport.answer { sent in
+            guard sent.url.contains("/calendars/primary/events/meet1?") else { return nil }
+            return (200, #"{"summary": "Team sync", "location": "Room 4", "start": {"dateTime": "2027-01-04T10:00:00Z"}, "end": {"dateTime": "2027-01-04T11:00:00Z"}, "organizer": {"displayName": "Mark"}}"#, [:])
+        }
+        let google = account(transport, clock: Clock(start))
+        google.showsMeetings = true
+        _ = await read(google)
+        let id = try XCTUnwrap(google.meetings?.events.first { $0.externalID == "u1" }?.id)
+
+        let first = try XCTUnwrap(google.meetingSummary(id: id))
+        XCTAssertEqual(first.title, "Team sync")
+        XCTAssertNil(first.location, "the list has no place: it comes with the full read")
+
+        let full = await google.meetingDetails(id: id)
+        XCTAssertEqual(full?.location, "Room 4")
+        XCTAssertEqual(full?.organizerName, "Mark")
+        let asked = try XCTUnwrap(transport.sent.last)
+        XCTAssertTrue(asked.url.contains("maxAttendees=100"), asked.url)
+
+        XCTAssertNil(google.meetingSummary(id: "E1|0"), "a device id never goes to Google")
+        let before = transport.sent.count
+        let unknown = await google.meetingDetails(id: "google:nothing|0")
+        XCTAssertNil(unknown)
+        XCTAssertEqual(transport.sent.count, before)
+        let log = google.log.map(\.text).joined(separator: "\n")
+        XCTAssertFalse(log.contains("Team sync") || log.contains("Room 4") || log.contains("meet1"), log)
+    }
+
+    func testMeetingCardNotReadSaysOnlyWhy() async throws {
+        let body = window()
+        let transport = stub { (200, body) }
+        transport.answer { $0.url.contains("/events/meet1?") ? (200, "<html>", [:]) : nil }
+        let google = account(transport, clock: Clock(start))
+        google.showsMeetings = true
+        _ = await read(google)
+        let id = try XCTUnwrap(google.meetings?.events.first { $0.externalID == "u1" }?.id)
+        let full = await google.meetingDetails(id: id)
+        XCTAssertNil(full)
+        let line = try XCTUnwrap(google.log.last?.text)
+        XCTAssertEqual(line, "Google: meeting details not read (HTTP 200)", "an answer Holds can't read is not 'gone'")
+    }
+
     // MARK: Writing
 
     func testWritesOnlyOwnBlocksWithTheirVersion() async throws {

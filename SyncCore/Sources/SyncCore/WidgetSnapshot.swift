@@ -377,6 +377,7 @@ public struct WidgetSetup: Codable, Equatable, Sendable {
 public enum WidgetSnapshotStore {
     public static let appGroup = "group.de.ahodge.holds"
     static let fileName = "widget-snapshot.json"
+    static let meetingsFileName = "google-meetings.json"
     static let notesKey = "widgetNotes"
     static let setupKey = "widgetSetup.v1"
     static let refreshTurnKey = "widgetRefreshTurn"
@@ -440,6 +441,31 @@ public enum WidgetSnapshotStore {
         } catch {
             return false
         }
+    }
+
+    /// Google's meetings for the widget. nil removes them: signed out, or
+    /// Google shows another calendar. Written only on a change.
+    public static func saveMeetings(_ meetings: StoredMeetings?) {
+        guard let url = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroup)?
+            .appendingPathComponent(meetingsFileName) else { return }
+        guard let meetings else {
+            try? FileManager.default.removeItem(at: url)
+            return
+        }
+        guard loadMeetings() != meetings, let data = try? JSONEncoder().encode(meetings) else { return }
+        #if os(iOS)
+        let options: Data.WritingOptions = [.atomic, .completeFileProtectionUntilFirstUserAuthentication]
+        #else
+        let options: Data.WritingOptions = [.atomic]
+        #endif
+        try? data.write(to: url, options: options)
+    }
+
+    public static func loadMeetings() -> StoredMeetings? {
+        guard let url = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroup)?
+            .appendingPathComponent(meetingsFileName),
+            let data = try? Data(contentsOf: url) else { return nil }
+        return try? JSONDecoder().decode(StoredMeetings.self, from: data)
     }
 
     /// A line from the widget for the app's background log (build 5B: can the

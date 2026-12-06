@@ -31,7 +31,7 @@ struct EventMenuEntry: Identifiable {
 enum EventMenu {
     static func groups(for item: DayItem) -> [[EventMenuEntry]] {
         var first: [EventMenuEntry] = []
-        if item.ref != nil {
+        if item.hasDetails {
             first.append(EventMenuEntry(id: "details", title: "Show details", systemImage: "info.circle",
                                         action: .showDetails))
         }

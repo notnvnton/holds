@@ -859,10 +859,11 @@ final class PhoneModel {
         guard access == .full, let targetID, targetCalendar != nil else { return [] }
         do {
             let snapshot = try bridge.snapshot(sourceIDs: activeSourceIDs, keys: sourceKeys, targetID: targetID, from: start, to: end)
-            answerOverrides.prune(target: snapshot.target)
-            return DayModel.items(sources: snapshot.sources, target: snapshot.target,
+            let target = WorkMeetings.merge(device: snapshot.target, google: google.meetings)
+            answerOverrides.prune(target: target)
+            return DayModel.items(sources: snapshot.sources, target: target,
                                   settings: settings(from: start, to: end), from: start, to: end,
-                                  answers: answerOverrides.answers(for: snapshot.target), extraBlocks: googleBlocks)
+                                  answers: answerOverrides.answers(for: target), extraBlocks: googleBlocks)
         } catch {
             return nil
         }
@@ -874,7 +875,12 @@ final class PhoneModel {
     func perform(_ action: EventAction, on item: DayItem) {
         switch action {
         case .showDetails:
-            guard settlePending(for: item), let event = ekEvent(for: item) else { return }
+            guard settlePending(for: item) else { return }
+            if item.isGoogleOnly {
+                showMeeting(item)
+                return
+            }
+            guard let event = ekEvent(for: item) else { return }
             sheet = .details(EventDetails(item: item, event: event))
         case .edit:
             guard settlePending(for: item) else { return }
@@ -985,6 +991,29 @@ final class PhoneModel {
                 SystemEventScreens.edit(event, store: bridge.store)
             }
         }
+    }
+
+    /// A meeting only Google has yet: the sheet opens at once from the last
+    /// read, then takes the place, call link and guests when Google answers,
+    /// if the same meeting is still open.
+    private func showMeeting(_ item: DayItem) {
+        guard let id = item.eventID, let summary = google.meetingSummary(id: id) else {
+            message = "Couldn't open this event: it changed a moment ago. Try again."
+            dayStore.reloadAll()
+            return
+        }
+        message = nil
+        sheet = .details(meetingCard(item, summary))
+        Task { [weak self] in
+            guard let full = await self?.google.meetingDetails(id: id), let self,
+                  case .details(let shown) = self.sheet, shown.item == item else { return }
+            self.sheet = .details(self.meetingCard(item, full))
+        }
+    }
+
+    private func meetingCard(_ item: DayItem, _ meeting: MeetingInfo) -> EventDetails {
+        EventDetails(item: item, meeting: meeting, calendarTitle: targetCalendar?.title ?? "",
+                     accountTitle: targetCalendar?.account ?? "")
     }
 
     /// A line in the details: the sheet closes first, then the action runs
@@ -1370,6 +1399,9 @@ final class PhoneModel {
             ? reminderCache?.filter { $0.due >= today && $0.due < end }
             : []
         widgetFeed.publish(dayItems(from: today, to: end), reminders: reminders)
+        // The widget reads the device's calendar itself; these let it draw
+        // the same meetings the app shows.
+        WidgetSnapshotStore.saveMeetings(google.meetings.flatMap { StoredMeetings($0, from: today, to: end) })
     }
 
     /// Build 6K: the widget reads the day again right away, when Holds comes
@@ -1639,6 +1671,10 @@ final class PhoneModel {
         newEngine.onRemoteBlocks = { [weak self] blocks in
             self?.googleBlocks = blocks
             self?.dayStore.reloadAll()
+        }
+        google.onMeetings = { [weak self] in
+            self?.dayStore.reloadAll()
+            self?.publishWidget()
         }
         newEngine.start()
         if isPaused { newEngine.setPaused(true) }

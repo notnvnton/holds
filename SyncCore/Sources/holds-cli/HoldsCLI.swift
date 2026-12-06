@@ -20,6 +20,8 @@ struct Options {
     var writes = false
     /// alarm-probe: "create", "check" or "remove".
     var probeAction = "create"
+    /// alarm-probe: put the events within the next half hour instead of tomorrow morning.
+    var probeSoon = false
 }
 
 /// Stage 10 probe: the only calendar alarm-probe touches.
@@ -35,7 +37,7 @@ func usage() -> Never {
     print("""
     holds-cli calendars
     holds-cli ids --source <id> [--days 14]
-    holds-cli alarm-probe --target <id> [--check | --remove]
+    holds-cli alarm-probe --target <id> [--soon | --check | --remove]
     holds-cli plan --source <id> [--source <id>] --target <id> [--days 14] [--title "Busy 🔒"] [--refresh 20]
     holds-cli run  --source <id> [--source <id>] --target <id> [--days 14] [--title "Busy 🔒"] [--allow-mass-delete]
 
@@ -45,9 +47,11 @@ func usage() -> Never {
     run    makes the changes. Only a calendar named "\(allowedTargetTitle)" is accepted.
     watch  keeps running like the app will, until Ctrl+C. Without --write it only logs.
     ids    prints the identifiers of every event in one calendar, from yesterday on. Writes nothing.
-    alarm-probe  puts three test events tomorrow 09:00, 09:30 and 10:00 in "\(probeCalendarTitle)":
+    alarm-probe  puts three test events tomorrow 09:00, 09:30 and 10:00 in "\(probeCalendarTitle)",
+           or with --soon 15, 20 and 25 minutes from now:
            A leaves alerts untouched, B sets an empty alert list, C sets one alert far in the past.
-           --check prints their alerts, --remove deletes them. Only "\(probeCalendarTitle)" is accepted.
+           --check prints their alerts, --remove deletes them, from yesterday to tomorrow.
+           Only "\(probeCalendarTitle)" is accepted.
     """)
     exit(2)
 }
@@ -82,6 +86,7 @@ func parseOptions() -> Options {
         case "--write": options.writes = true
         case "--check": options.probeAction = "check"
         case "--remove": options.probeAction = "remove"
+        case "--soon": options.probeSoon = true
         default: fail("unknown option \(flag)")
         }
     }
@@ -173,6 +178,8 @@ struct HoldsCLI {
                 }
                 let today = Calendar.current.startOfDay(for: Date())
                 let tomorrow = Calendar.current.date(byAdding: .day, value: 1, to: today)!
+                // A probe left over from yesterday must still be found and removed.
+                let yesterday = Calendar.current.date(byAdding: .day, value: -1, to: today)!
                 let dayAfter = Calendar.current.date(byAdding: .day, value: 2, to: today)!
                 let clock = DateFormatter()
                 clock.locale = Locale(identifier: "en_US_POSIX")
@@ -180,7 +187,7 @@ struct HoldsCLI {
 
                 func probeEvents() -> [EKEvent] {
                     bridge.store.refreshSourcesIfNecessary()
-                    let predicate = bridge.store.predicateForEvents(withStart: tomorrow, end: dayAfter, calendars: [calendar])
+                    let predicate = bridge.store.predicateForEvents(withStart: yesterday, end: dayAfter, calendars: [calendar])
                     return bridge.store.events(matching: predicate)
                         .filter { ($0.title ?? "").hasPrefix(probeTitlePrefix) }
                         .sorted { $0.startDate < $1.startDate }
@@ -208,12 +215,17 @@ struct HoldsCLI {
 
                 default:
                     guard probeEvents().isEmpty else {
-                        fail("probe events already exist for tomorrow. Run --check or --remove first.")
+                        fail("probe events already exist. Run --check or --remove first.")
                     }
+                    // With --soon the default alert, 10 minutes before, falls 5, 10 and 15 minutes from now:
+                    // enough time for Google to send it back to this Mac first.
+                    let nextMinute = Calendar.current.dateInterval(of: .minute, for: Date())!.end
+                    let base = options.probeSoon ? nextMinute : tomorrow
+                    let offsets = options.probeSoon ? [15, 20, 25] : [9 * 60, 9 * 60 + 30, 10 * 60]
                     let variants: [(String, Int, (EKEvent) -> Void)] = [
-                        ("A, alerts untouched", 9 * 60, { _ in }),
-                        ("B, empty alert list", 9 * 60 + 30, { $0.alarms = [] }),
-                        ("C, one alert in the past", 10 * 60, {
+                        ("A, alerts untouched", offsets[0], { _ in }),
+                        ("B, empty alert list", offsets[1], { $0.alarms = [] }),
+                        ("C, one alert in the past", offsets[2], {
                             $0.alarms = [EKAlarm(absoluteDate: Date(timeIntervalSinceReferenceDate: -781_052_655))]
                         }),
                     ]
@@ -221,15 +233,19 @@ struct HoldsCLI {
                         let event = EKEvent(eventStore: bridge.store)
                         event.calendar = calendar
                         event.title = "\(probeTitlePrefix) \(name)"
-                        event.startDate = tomorrow.addingTimeInterval(Double(minute) * 60)
+                        event.startDate = base.addingTimeInterval(Double(minute) * 60)
                         event.endDate = event.startDate.addingTimeInterval(20 * 60)
                         event.notes = "Stage 10 alert probe. Safe to delete."
                         adjust(event)
                         try bridge.store.save(event, span: .thisEvent, commit: false)
                     }
                     try bridge.store.commit()
-                    print("Created 3 probe events tomorrow in \"\(calendar.title)\":")
+                    print("Created 3 probe events in \"\(calendar.title)\":")
                     for event in probeEvents() { print("  " + describe(event)) }
+                    if options.probeSoon {
+                        let at = { (minute: Int) in clock.string(from: base.addingTimeInterval(Double(minute - 10) * 60)) }
+                        print("If the calendar's default alert is 10 minutes, expect A at \(at(offsets[0])) and B at \(at(offsets[1])); C at \(at(offsets[2])) should stay silent.")
+                    }
                     print("Wait 2 minutes, then open each one in Google Calendar in the browser and run --check.")
                 }
             } catch {

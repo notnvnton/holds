@@ -231,7 +231,7 @@ private struct DayListRow: View {
 
     var body: some View {
         Button {
-            if item.ref != nil { perform(.showDetails, item) }
+            if item.hasDetails { perform(.showDetails, item) }
         } label: {
             HStack(spacing: 10) {
                 Text(item.isAllDay ? "All day" : ClockText.time(item.interval.start))

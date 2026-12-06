@@ -50,6 +50,62 @@ final class WorkWindowTests: XCTestCase {
         """#
     }
 
+    /// Kinds of event, answers and ids as the screens need them.
+    private func screenItems() -> String {
+        #"""
+        {"items": [
+          {"id": "meet1", "iCalUID": "u1", "summary": "Team sync",
+           "start": {"dateTime": "\#(iso(3600))"}, "end": {"dateTime": "\#(iso(7200))"},
+           "organizer": {"self": false}, "attendees": [{"self": true, "responseStatus": "accepted"}]},
+          {"id": "loc", "iCalUID": "u2", "eventType": "workingLocation", "summary": "Home",
+           "start": {"date": "2027-01-15"}, "end": {"date": "2027-01-16"}, "organizer": {"self": true}},
+          {"id": "block1", "iCalUID": "u3", "summary": "Busy 🔒", "description": "holds:v1:home:abc",
+           "start": {"dateTime": "\#(iso(10800))"}, "end": {"dateTime": "\#(iso(14400))"},
+           "organizer": {"self": true}},
+          {"id": "declined", "iCalUID": "u4", "summary": "Skipped",
+           "start": {"dateTime": "\#(iso(18000))"}, "end": {"dateTime": "\#(iso(21600))"},
+           "organizer": {"self": false}, "attendees": [{"self": true, "responseStatus": "declined"}]},
+          {"id": "series_20270115T100000Z", "iCalUID": "u5", "recurringEventId": "series", "summary": "Weekly",
+           "start": {"dateTime": "\#(iso(25200))"}, "end": {"dateTime": "\#(iso(28800))"},
+           "organizer": {"self": false}, "attendees": [{"self": true, "responseStatus": "needsAction"}]}
+        ]}
+        """#
+    }
+
+    func testMeetingsForTheScreens() throws {
+        let events = try WorkWindow.page(from: Data(screenItems().utf8)).events
+        XCTAssertEqual(events.first { $0.id == "loc" }?.eventType, "workingLocation")
+        XCTAssertEqual(events.first { $0.id == "meet1" }?.eventType, "default", "no type means a plain event")
+        XCTAssertEqual(WorkWindow.typeCounts(events), "default 4, workingLocation 1")
+
+        let meetings = WorkWindow.meetings(events)
+        XCTAssertEqual(meetings.count, 4, "the working location waits for its own build")
+        let meeting = try XCTUnwrap(meetings.first { $0.externalID == "u1" })
+        XCTAssertEqual(meeting.myAnswer, .going)
+        XCTAssertNil(meeting.notes, "only blocks keep their notes")
+        let block = try XCTUnwrap(meetings.first { $0.externalID == "u3" })
+        XCTAssertNotNil(Marker(notes: block.notes))
+        XCTAssertNil(block.myAnswer)
+        XCTAssertEqual(meetings.first { $0.externalID == "u4" }?.myAnswer, .notGoing, "declined shows, crossed out")
+        let occurrence = try XCTUnwrap(meetings.first { $0.externalID == "u5" })
+        XCTAssertTrue(occurrence.id.hasPrefix("google:series|"), occurrence.id)
+        XCTAssertEqual(occurrence.myAnswer, .notAnswered)
+    }
+
+    func testAllDayMeetingsStayOnTheirDay() throws {
+        let body = #"{"items": [{"id": "off", "iCalUID": "u7", "summary": "Offsite", "start": {"date": "2027-01-15"}, "end": {"date": "2027-01-16"}, "organizer": {"self": false}}]}"#
+        let events = try WorkWindow.page(from: Data(body.utf8)).events
+        let meeting = try XCTUnwrap(WorkWindow.meetings(events).first)
+        let calendar = Calendar.current
+        XCTAssertEqual(meeting.interval.start, calendar.date(from: DateComponents(year: 2027, month: 1, day: 15)))
+        XCTAssertEqual(meeting.interval.end, calendar.date(from: DateComponents(year: 2027, month: 1, day: 16)))
+        XCTAssertEqual(WorkWindow.summary(events[0]).start, meeting.interval.start, "the card says the same day")
+        var tokyo = Calendar(identifier: .gregorian)
+        tokyo.timeZone = TimeZone(identifier: "Asia/Tokyo")!
+        XCTAssertEqual(tokyo.dateComponents([.day, .hour], from: WorkWindow.localDay(events[0].start, calendar: tokyo)),
+                       DateComponents(day: 15, hour: 0))
+    }
+
     func testPageAndRules() throws {
         let page = try WorkWindow.page(from: Data(sampleItems().utf8))
         XCTAssertEqual(page.events.count, 7, "the cancelled entry is left out")

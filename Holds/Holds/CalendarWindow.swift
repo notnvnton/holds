@@ -246,7 +246,13 @@ struct CalendarWindow: View {
                     ForEach(days, id: \.self) { day in
                         VStack(alignment: .leading, spacing: 2) {
                             ForEach(Array((model.windowItems[day] ?? []).filter(\.isAllDay).enumerated()), id: \.offset) { _, item in
-                                AllDayChip(item: item)
+                                Button {
+                                    withAnimation(.easeOut(duration: 0.15)) { model.showDetails(item, in: .window) }
+                                } label: {
+                                    AllDayChip(item: item)
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(!item.hasDetails)
                             }
                         }
                         .padding(.leading, 4)
@@ -560,14 +566,16 @@ private struct PanelEventCard: View {
                 .buttonStyle(.plain)
                 .padding(.top, 6)
             } else {
-                if item.kind == .work {
+                if item.kind == .work, item.ref != nil {
                     Button("Edit in work calendar") { model.openInCalendar(item) }
                         .buttonStyle(HoldsButtonStyle())
                         .padding(.top, 12)
                 }
-                Text(item.kind == .work
+                Text(item.kind != .work
+                     ? "Holds can't change this plan: it has invitees or its calendar is read-only."
+                     : item.ref != nil
                      ? "Opens Apple Calendar. Holds never changes work meetings, it only adds blocks."
-                     : "Holds can't change this plan: it has invitees or its calendar is read-only.")
+                     : "Holds never changes work meetings. It only adds blocks.")
                     .font(.system(size: 10.5))
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)

@@ -215,7 +215,8 @@ public final class CalendarBridge {
                 ref: event.eventIdentifier.map {
                     EventRef(calendarID: targetID, eventID: $0, occurrenceStart: event.startDate)
                 },
-                myAnswer: Self.myAnswer(event)
+                myAnswer: Self.myAnswer(event),
+                externalID: event.calendarItemExternalIdentifier.map { Self.baseUID($0) }
             ))
         }
 

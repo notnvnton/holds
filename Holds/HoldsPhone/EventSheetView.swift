@@ -184,12 +184,15 @@ private struct DetailsScreen: View {
     @ViewBuilder
     private var actions: some View {
         let item = details.item
-        if details.isWork {
+        if details.isWork, details.canOpenInCalendar {
             GroupCard(note: "Holds never changes work meetings. It only adds blocks.") {
                 ActionRow(title: "Edit in work calendar", chevron: true) {
                     model.detailsAction(.edit, on: item)
                 }
             }
+        } else if details.isWork {
+            // No copy on the device yet, so nothing for Apple Calendar to open.
+            CardNote(text: "Holds never changes work meetings. It only adds blocks.")
         } else if item.move != nil {
             GroupCard {
                 ActionRow(title: "Edit…") { model.openEditor(for: item, back: details) }

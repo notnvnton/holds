@@ -7,6 +7,22 @@ final class CardPlacementTests: XCTestCase {
 
     private let size = CGSize(width: 312, height: 300)
 
+    /// An all-day chip: the card under it, the arrow at the chip.
+    func testAllDayCardOpensUnderItsChip() {
+        let bounds = CGRect(x: 52, y: 200, width: 800, height: 600)
+        let chip = CGRect(x: 320, y: 178, width: 120, height: 22)
+        let placement = CardPlacement.below(anchor: chip, size: size, bounds: bounds)
+        XCTAssertEqual(placement.side, .below)
+        XCTAssertEqual(placement.origin.x, 320)
+        XCTAssertEqual(placement.origin.y, 208)
+        XCTAssertEqual(placement.arrowX, 18)
+        // The last column: the card moves left, the arrow stays at the chip.
+        let last = CGRect(x: 700, y: 178, width: 120, height: 22)
+        let moved = CardPlacement.below(anchor: last, size: size, bounds: bounds)
+        XCTAssertEqual(moved.origin.x, 852 - 312 - 8)
+        XCTAssertEqual(moved.arrowX, 700 + 24 - 532 - 6)
+    }
+
     /// 3 Days: room on the right of a plan in the first column.
     func testDetailsGoRightWhenThereIsRoom() {
         let anchor = CGRect(x: 60, y: 400, width: 250, height: 100)
