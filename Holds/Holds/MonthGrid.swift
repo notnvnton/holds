@@ -56,6 +56,7 @@ struct MonthGrid: View {
                                         month: model.windowMonth,
                                         isSelected: Calendar.current.isDate(day, inSameDayAs: model.windowAnchor),
                                         items: model.windowItems[day] ?? [],
+                                        places: model.places(on: day),
                                         reminders: model.reminders(on: day),
                                         ticked: model.tickedReminders,
                                         lines: lines,
@@ -174,6 +175,9 @@ private struct MonthDayCell: View {
     let month: Date
     let isSelected: Bool
     let items: [DayItem]
+    /// Where the person works that day: left of the number, a word for one
+    /// place, icons for two (mockup S10nStripViews).
+    var places: [WorkPlace] = []
     /// Build 6D: reminders with a time, as lines among the plans.
     var reminders: [ReminderItem] = []
     var ticked: Set<String> = []
@@ -206,7 +210,12 @@ private struct MonthDayCell: View {
         let more = ordered.count - shown.count
         VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 0) {
-                Spacer(minLength: 0)
+                if !places.isEmpty {
+                    PlaceLine(places: places, day: day, iconsOnly: places.count > 1, size: 10.5)
+                        .padding(.leading, 1)
+                        .layoutPriority(-1)
+                }
+                Spacer(minLength: 4)
                 number(inMonth: inMonth, isToday: calendar.isDateInToday(day))
             }
             ForEach(Array(shown.enumerated()), id: \.offset) { _, line in

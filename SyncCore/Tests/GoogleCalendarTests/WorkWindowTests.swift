@@ -79,7 +79,7 @@ final class WorkWindowTests: XCTestCase {
         XCTAssertEqual(WorkWindow.typeCounts(events), "default 4, workingLocation 1")
 
         let meetings = WorkWindow.meetings(events)
-        XCTAssertEqual(meetings.count, 4, "the working location waits for its own build")
+        XCTAssertEqual(meetings.count, 4, "the working location is no meeting")
         let meeting = try XCTUnwrap(meetings.first { $0.externalID == "u1" })
         XCTAssertEqual(meeting.myAnswer, .going)
         XCTAssertNil(meeting.notes, "only blocks keep their notes")
@@ -90,6 +90,59 @@ final class WorkWindowTests: XCTestCase {
         let occurrence = try XCTUnwrap(meetings.first { $0.externalID == "u5" })
         XCTAssertTrue(occurrence.id.hasPrefix("google:series|"), occurrence.id)
         XCTAssertEqual(occurrence.myAnswer, .notAnswered)
+    }
+
+    /// Working locations as Google sends them: home, an office with a name
+    /// over two lines, a place of one's own without a name, and one with no
+    /// details at all.
+    private func placeItems() -> String {
+        #"""
+        {"items": [
+          {"id": "home", "eventType": "workingLocation", "summary": "Home",
+           "start": {"date": "2027-01-15"}, "end": {"date": "2027-01-16"}, "organizer": {"self": true},
+           "workingLocationProperties": {"type": "homeOffice", "homeOffice": {}}},
+          {"id": "office", "eventType": "workingLocation", "summary": "Office",
+           "start": {"dateTime": "\#(iso(0))"}, "end": {"dateTime": "\#(iso(10800))"}, "organizer": {"self": true},
+           "workingLocationProperties": {"type": "officeLocation", "officeLocation": {"label": "  Main\nbuilding "}}},
+          {"id": "cafe", "eventType": "workingLocation", "summary": "Cafe on the corner",
+           "start": {"dateTime": "\#(iso(14400))"}, "end": {"dateTime": "\#(iso(21600))"}, "organizer": {"self": true},
+           "workingLocationProperties": {"type": "customLocation", "customLocation": {}}},
+          {"id": "bare", "eventType": "workingLocation", "summary": "Somewhere",
+           "start": {"date": "2027-01-16"}, "end": {"date": "2027-01-17"}, "organizer": {"self": true}},
+          {"id": "meet", "summary": "Plan", "start": {"dateTime": "\#(iso(0))"}, "end": {"dateTime": "\#(iso(10800))"},
+           "organizer": {"self": false}, "attendees": [{"self": true, "responseStatus": "accepted"}]}
+        ]}
+        """#
+    }
+
+    func testWorkingLocations() throws {
+        let events = try WorkWindow.page(from: Data(placeItems().utf8)).events
+        let places = WorkWindow.places(events)
+        XCTAssertEqual(places.map(\.kind), [.home, .office, .other, .other])
+        XCTAssertEqual(places.map(\.name), ["", "Main building", "Cafe on the corner", "Somewhere"],
+                       "one line; with no name of its own the place goes by its title")
+        XCTAssertEqual(places.map(\.isAllDay), [true, false, false, true])
+        XCTAssertEqual(places[0].start, Calendar.current.date(from: DateComponents(year: 2027, month: 1, day: 15)),
+                       "a place for the whole day starts at local midnight, like an all-day meeting")
+        XCTAssertEqual(places[1].start, start)
+        XCTAssertNil(events.first { $0.id == "meet" }?.placeKind)
+        XCTAssertEqual(WorkWindow.placeCounts(events), "all-day 2, timed 2")
+        XCTAssertEqual(WorkWindow.meetings(events).map(\.title), ["Plan"], "a place is drawn above the day, not in the grid")
+    }
+
+    func testAWorkingLocationDoesNotHoldTheTime() throws {
+        let events = try WorkWindow.page(from: Data(placeItems().utf8)).events
+        XCTAssertEqual(WorkWindow.targets(events).map(\.id), ["meet"])
+        let cafe = events.filter { $0.id == "cafe" }
+        let plan = SyncPlanner.plan(
+            sources: [SourceEvent(sourceID: "home", interval: Interval(start: start.addingTimeInterval(14400),
+                                                                       end: start.addingTimeInterval(21600)),
+                                  title: "Dentist")],
+            target: WorkWindow.targets(cafe),
+            settings: SyncSettings(visibleSourceIDs: ["home"], windowStart: start.addingTimeInterval(-86400),
+                                   windowEnd: start.addingTimeInterval(7 * 86400)),
+            makeNonce: { "n1" })
+        XCTAssertEqual(plan.create.count, 1, "a place at the same hours as a plan leaves the plan its block")
     }
 
     func testAllDayMeetingsStayOnTheirDay() throws {

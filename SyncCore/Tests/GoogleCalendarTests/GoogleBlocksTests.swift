@@ -143,7 +143,9 @@ final class GoogleBlocksTests: XCTestCase {
         let transport = stub { (200, body) }
         transport.answer { $0.method == "PATCH" ? (200, #"{"id": "block1"}"#, [:]) : nil }
         let google = account(transport, clock: clock)
-        let reads = { transport.sent.filter { $0.method == "GET" && $0.url.contains("/events?") }.count }
+        let reads = {
+            transport.sent.filter { $0.method == "GET" && $0.url.contains("/events?") && !$0.url.contains("eventTypes=") }.count
+        }
 
         _ = await read(google)
         clock.date = start.addingTimeInterval(3)
@@ -184,6 +186,77 @@ final class GoogleBlocksTests: XCTestCase {
         let sent = try XCTUnwrap(transport.sent.first { $0.url.contains("/events?") })
         let timeMin = URLComponents(string: sent.url)?.queryItems?.first { $0.name == "timeMin" }?.value
         XCTAssertEqual(timeMin, Invitation.rfc3339(dayStart))
+    }
+
+    /// The month before today comes from a second, small read: working
+    /// locations only, once a day, joined to the window's own places.
+    func testPastPlacesAreReadOnceADay() async throws {
+        let dayStart = Calendar.current.startOfDay(for: start)
+        func day(_ offset: Int) -> String {
+            let formatter = DateFormatter()
+            formatter.locale = Locale(identifier: "en_US_POSIX")
+            formatter.dateFormat = "yyyy-MM-dd"
+            return formatter.string(from: dayStart.addingTimeInterval(Double(offset) * 86_400 + 3600))
+        }
+        let past = #"{"items": [{"id": "p1", "eventType": "workingLocation", "summary": "Main office", "start": {"date": "\#(day(-1))"}, "end": {"date": "\#(day(0))"}, "workingLocationProperties": {"type": "officeLocation", "officeLocation": {"label": "Main office"}}}, {"id": "m1", "summary": "Not a place", "start": {"date": "\#(day(-1))"}, "end": {"date": "\#(day(0))"}}]}"#
+        let body = window()
+        // The next day's window holds the same meetings a day later, so it
+        // is still the same calendar.
+        let nextDay = page([
+            item("meet1", uid: "u1", hour: 27, title: "Team sync", organizerSelf: false, guests: true),
+            item("meet2", uid: "u2", hour: 28, title: "Planning", organizerSelf: false, guests: true),
+            item("block1", uid: "u3", hour: 29, notes: marker("abc"), etag: "\"e1\""),
+        ])
+        let clock = Clock(start)
+        let transport = StubTransport()
+        transport.answer { $0.url.hasSuffix("/token") ? (200, tokenBody(refresh: false), [:]) : nil }
+        transport.answer { $0.method == "GET" && $0.url.contains("eventTypes=workingLocation") ? (200, past, [:]) : nil }
+        transport.answer { sent in
+            guard sent.method == "GET", sent.url.contains("/calendars/primary/events?") else { return nil }
+            return (200, clock.date > self.start.addingTimeInterval(86_400) ? nextDay : body, [:])
+        }
+        let google = account(transport, clock: clock)
+        google.showsMeetings = true
+        let pastReads = { transport.sent.filter { $0.url.contains("eventTypes=workingLocation") } }
+
+        _ = await read(google)
+        let places = try XCTUnwrap(google.meetings).places
+        XCTAssertEqual(places.map(\.name), ["Main office"], "only the working location, from the day before")
+        let asked = try XCTUnwrap(pastReads().first)
+        let query = URLComponents(string: asked.url)?.queryItems ?? []
+        XCTAssertEqual(query.first { $0.name == "timeMax" }?.value, Invitation.rfc3339(dayStart))
+        XCTAssertFalse(asked.url.contains("description"), "no meeting notes in the past read")
+
+        clock.date = start.addingTimeInterval(2 * 3600)
+        _ = await read(google)
+        XCTAssertEqual(pastReads().count, 1, "once a day")
+
+        clock.date = start.addingTimeInterval(26 * 3600)
+        _ = await google.readWorkCalendar(from: clock.date, to: clock.date.addingTimeInterval(30 * 86_400),
+                                          deviceExternalIDs: device, willWrite: true)
+        XCTAssertEqual(pastReads().count, 2, "a new day reads again")
+        let log = google.log.map(\.text).joined(separator: "\n")
+        XCTAssertTrue(log.contains("past places: 1"), log)
+        XCTAssertFalse(log.contains("Main office"), "names never go into the log")
+    }
+
+    func testAFailedPastReadWaitsAnHour() async {
+        let body = window()
+        let clock = Clock(start)
+        let transport = StubTransport()
+        transport.answer { $0.url.hasSuffix("/token") ? (200, tokenBody(refresh: false), [:]) : nil }
+        transport.answer { $0.url.contains("eventTypes=workingLocation") ? (500, "{}", [:]) : nil }
+        transport.answer { $0.method == "GET" && $0.url.contains("/calendars/primary/events?") ? (200, body, [:]) : nil }
+        let google = account(transport, clock: clock)
+        google.showsMeetings = true
+        let pastReads = { transport.sent.filter { $0.url.contains("eventTypes=workingLocation") }.count }
+        guard case .target = await read(google) else { return XCTFail("the pass still goes through Google") }
+        clock.date = start.addingTimeInterval(120)
+        _ = await read(google)
+        XCTAssertEqual(pastReads(), 1, "not on every pass")
+        clock.date = start.addingTimeInterval(3700)
+        _ = await read(google)
+        XCTAssertEqual(pastReads(), 2)
     }
 
     func testMeetingsStayOffWhenTurnedOff() async {

@@ -21,6 +21,8 @@ struct CalendarWindow: View {
     @State private var selection: DayItem?
     /// The Day side panel can be hidden with the toolbar button.
     @State private var showsPanel = true
+    /// "+N" in the all-day row was clicked: every chip shows, in a column.
+    @State private var allDayUnfolded = false
 
     private let metrics = GridMetrics()
     private let sidePadding: CGFloat = 12
@@ -60,6 +62,7 @@ struct CalendarWindow: View {
                     .transition(.push(from: forward ? .trailing : .leading))
                 }
                 .clipped()
+                .onChange(of: model.windowDays) { _, _ in allDayUnfolded = false }
                 .overlay(alignment: .bottomTrailing) {
                     if let move = model.pendingMove {
                         UndoPill(move: move) {
@@ -219,11 +222,17 @@ struct CalendarWindow: View {
 
     // MARK: Day header
 
-    /// Weekday and date over each column, then that day's all-day events.
-    /// Clicking a day in 3 Days or Week opens it as a single day.
+    /// Weekday and date over each column, then where the person works that
+    /// day and the day's all-day events, each on its own line (mockup
+    /// S10nStripViews, variant B). Clicking a day in 3 Days or Week opens
+    /// it as a single day.
     private var dayHeader: some View {
         let days = model.windowDays
-        let hasAllDay = days.contains { day in (model.windowItems[day] ?? []).contains(where: \.isAllDay) }
+        let allDay = days.map { day in (model.windowItems[day] ?? []).filter(\.isAllDay) }
+        let places = days.map { model.places(on: $0) }
+        let hasAllDay = allDay.contains { !$0.isEmpty }
+        let hasPlaces = places.contains { !$0.isEmpty }
+        let fit = AllDayFit.chips(days: days.count)
         return VStack(spacing: 0) {
             HStack(spacing: 0) {
                 Color.clear.frame(width: metrics.labelWidth + metrics.gap)
@@ -236,23 +245,28 @@ struct CalendarWindow: View {
                 }
             }
             .frame(height: 38)
-            if hasAllDay {
+            if hasAllDay || hasPlaces {
                 HStack(alignment: .top, spacing: 0) {
-                    Text("all-day")
-                        .font(.system(size: 9.5))
-                        .foregroundStyle(.tertiary)
-                        .frame(width: metrics.labelWidth, alignment: .trailing)
-                        .padding(.trailing, metrics.gap)
-                    ForEach(days, id: \.self) { day in
-                        VStack(alignment: .leading, spacing: 2) {
-                            ForEach(Array((model.windowItems[day] ?? []).filter(\.isAllDay).enumerated()), id: \.offset) { _, item in
-                                Button {
-                                    withAnimation(.easeOut(duration: 0.15)) { model.showDetails(item, in: .window) }
-                                } label: {
-                                    AllDayChip(item: item)
-                                }
-                                .buttonStyle(.plain)
-                                .disabled(!item.hasDetails)
+                    VStack(alignment: .trailing, spacing: Self.stripSpacing) {
+                        if hasPlaces { Color.clear.frame(height: Self.stripLine) }
+                        if hasAllDay {
+                            Text("all-day")
+                                .font(.system(size: 9.5))
+                                .foregroundStyle(.tertiary)
+                                .frame(height: Self.stripLine)
+                        }
+                    }
+                    .frame(width: metrics.labelWidth, alignment: .trailing)
+                    .padding(.trailing, metrics.gap)
+                    ForEach(Array(days.enumerated()), id: \.element) { index, day in
+                        VStack(alignment: .leading, spacing: Self.stripSpacing) {
+                            if hasPlaces {
+                                PlaceLine(places: places[index], day: day,
+                                          iconsOnly: days.count > 1 && places[index].count > 1)
+                                    .frame(height: Self.stripLine, alignment: .leading)
+                            }
+                            if hasAllDay {
+                                allDayChips(allDay[index], fit: fit)
                             }
                         }
                         .padding(.leading, 4)
@@ -262,8 +276,51 @@ struct CalendarWindow: View {
                 .padding(.vertical, 4)
             }
         }
+        // Inside the side padding, like the grid below: a chip's x here is
+        // its x in the grid, where its card is drawn.
+        .coordinateSpace(.named(AllDayChipFrames.space))
         .padding(.horizontal, sidePadding)
         .padding(.bottom, 4)
+    }
+
+    private static let stripLine: CGFloat = 17
+    private static let stripSpacing: CGFloat = 4
+
+    /// One day's all-day chips in a row; those that don't fit become "+N".
+    /// "+N" unfolds every day's chips into a column until the days change.
+    @ViewBuilder
+    private func allDayChips(_ items: [DayItem], fit: Int) -> some View {
+        if allDayUnfolded {
+            VStack(alignment: .leading, spacing: 2) {
+                ForEach(Array(items.enumerated()), id: \.offset) { _, item in allDayButton(item) }
+            }
+        } else {
+            let shown = items.count > fit ? Array(items.prefix(fit)) : items
+            HStack(spacing: 4) {
+                ForEach(Array(shown.enumerated()), id: \.offset) { _, item in allDayButton(item) }
+                if items.count > shown.count {
+                    Button {
+                        withAnimation(.easeOut(duration: 0.2)) { allDayUnfolded = true }
+                    } label: {
+                        MoreChip(count: items.count - shown.count)
+                    }
+                    .buttonStyle(.plain)
+                    .layoutPriority(1)
+                }
+            }
+            .frame(height: Self.stripLine)
+        }
+    }
+
+    private func allDayButton(_ item: DayItem) -> some View {
+        Button {
+            withAnimation(.easeOut(duration: 0.15)) { model.showDetails(item, in: .window) }
+        } label: {
+            AllDayChip(item: item)
+        }
+        .buttonStyle(.plain)
+        .disabled(!item.hasDetails)
+        .allDayChipFrame(item, on: .window, in: model.allDayFrames)
     }
 
     // MARK: Footer

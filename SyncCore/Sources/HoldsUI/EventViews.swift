@@ -202,8 +202,12 @@ public struct EventBox: View {
         }
     }
 
-    private var timeRange: String {
-        ClockText.range(item.interval.start, item.interval.end)
+    private var timeRange: String { Self.timeText(item) }
+
+    /// "09:30 to 10:00"; an all-day event says "All day", not the
+    /// midnight-to-midnight its times would read as.
+    static func timeText(_ item: DayItem) -> String {
+        item.isAllDay ? "All day" : ClockText.range(item.interval.start, item.interval.end)
     }
 
     public var body: some View {
@@ -299,21 +303,31 @@ public struct EventBox: View {
 
 /// An all-day event as a small capsule above the grid.
 public struct AllDayChip: View {
-    let item: DayItem
+    let title: String
+    let isWork: Bool
+    /// 10.5 on Mac; larger on iPhone, where it is read at arm's length.
+    let size: CGFloat
 
-    public init(item: DayItem) {
-        self.item = item
+    public init(item: DayItem, size: CGFloat = 10.5) {
+        self.init(title: item.title, isWork: item.kind == .work, size: size)
+    }
+
+    /// For the widget, whose rows are not `DayItem`s.
+    public init(title: String, isWork: Bool, size: CGFloat = 10.5) {
+        self.title = title
+        self.isWork = isWork
+        self.size = size
     }
     @Environment(\.colorScheme) private var scheme
 
     public var body: some View {
-        let tint: HoldsPalette.Tint = item.kind == .work ? HoldsPalette.work(scheme) : HoldsPalette.hold(scheme)
-        Text(item.title.isEmpty ? "(No title)" : item.title)
-            .font(.system(size: 10.5, weight: .medium))
+        let tint: HoldsPalette.Tint = isWork ? HoldsPalette.work(scheme) : HoldsPalette.hold(scheme)
+        Text(title.isEmpty ? "(No title)" : title)
+            .font(.system(size: size, weight: .medium))
             .foregroundStyle(tint.title)
             .lineLimit(1)
-            .padding(.horizontal, 7)
-            .padding(.vertical, 2)
+            .padding(.horizontal, size > 11 ? 8 : 7)
+            .padding(.vertical, size > 11 ? 3 : 2)
             .background(
                 LinearGradient(colors: [tint.top, tint.bottom], startPoint: .top, endPoint: .bottom),
                 in: Capsule()

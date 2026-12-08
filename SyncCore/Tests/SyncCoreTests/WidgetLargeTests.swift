@@ -24,6 +24,49 @@ final class WidgetLargeTests: XCTestCase {
         WidgetSnapshot.Item(title: title, start: at(start), end: at(end), isAllDay: false, status: status)
     }
 
+    private func allDay(_ title: String, _ day: String) -> WidgetSnapshot.Item {
+        WidgetSnapshot.Item(title: title, start: at("\(day) 00:00"),
+                            end: at("\(day) 00:00").addingTimeInterval(86_400), isAllDay: true, status: .work)
+    }
+
+    /// The all-day chips take a line: three rows and chips make four lines,
+    /// tomorrow has two, its chips and its first row.
+    func testAllDayChipsTakeALine() {
+        let snapshot = WidgetSnapshot(madeAt: at("2026-11-29 09:00"), items: [
+            allDay("Release freeze", "2026-11-29"),
+            row("Lunch", "2026-11-29 13:00", "2026-11-29 14:00"),
+            row("Review", "2026-11-29 15:00", "2026-11-29 16:00", .work),
+            row("Run", "2026-11-29 18:00", "2026-11-29 19:00"),
+            allDay("Anna’s birthday", "2026-11-30"),
+            row("Standup", "2026-11-30 09:30", "2026-11-30 10:00", .work),
+            row("Deutsch", "2026-11-30 14:00", "2026-11-30 15:30"),
+        ])
+        XCTAssertEqual(snapshot.allDay(on: at("2026-11-29 12:00"), calendar: berlin).map(\.title), ["Release freeze"])
+        let split = snapshot.largeSplit(at: at("2026-11-29 12:00"), calendar: berlin)
+        XCTAssertTrue(split.todayChips)
+        XCTAssertEqual(split.todayLines, 4)
+        XCTAssertEqual(split.today.shown.map(\.title), ["Lunch", "Review", "Run"])
+        XCTAssertTrue(split.tomorrowChips)
+        XCTAssertEqual(split.tomorrow?.shown.map(\.title), ["Standup"], "one row line left under the chips")
+    }
+
+    /// One line left for tomorrow: its first row, no chips.
+    func testOneLineLeftHasNoChips() {
+        let snapshot = WidgetSnapshot(madeAt: at("2026-11-29 09:00"), items: [
+            allDay("Release freeze", "2026-11-29"),
+            row("A", "2026-11-29 13:00", "2026-11-29 13:30"),
+            row("B", "2026-11-29 14:00", "2026-11-29 14:30"),
+            row("C", "2026-11-29 15:00", "2026-11-29 15:30"),
+            row("D", "2026-11-29 16:00", "2026-11-29 16:30"),
+            allDay("Anna’s birthday", "2026-11-30"),
+            row("Standup", "2026-11-30 09:30", "2026-11-30 10:00", .work),
+        ])
+        let split = snapshot.largeSplit(at: at("2026-11-29 12:00"), calendar: berlin)
+        XCTAssertEqual(split.todayLines, 5)
+        XCTAssertFalse(split.tomorrowChips)
+        XCTAssertEqual(split.tomorrow?.shown.map(\.title), ["Standup"])
+    }
+
     func testThreeRowsAreAllShown() {
         let snapshot = WidgetSnapshot(madeAt: at("2026-11-29 09:00"), items: [
             row("Pick up dry cleaning", "2026-11-29 17:00", "2026-11-29 17:00", .reminder),

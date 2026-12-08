@@ -167,6 +167,11 @@ final class AppModel {
     private(set) var windowAnchor = Calendar.current.startOfDay(for: Date())
     private(set) var windowSpan: WindowSpan = .week
     private(set) var windowItems: [Date: [DayItem]] = [:]
+    /// Where the person works, from the last Google read: empty without the
+    /// sign-in or once that read is too old to trust.
+    private(set) var places: [WorkPlace] = []
+    /// Where each all-day chip stands, for its card's arrow. Not watched.
+    @ObservationIgnored private(set) var allDayFrames = AllDayChipFrames()
     private(set) var windowError: String?
     private(set) var isWindowOpen = false
     /// Build M: the first day of the week in Month, Week and the small month,
@@ -703,6 +708,8 @@ final class AppModel {
     func reloadDay() {
         // The big window follows every change the menu bar sees.
         defer { reloadWindow() }
+        let fresh = google.meetings?.freshPlaces() ?? []
+        if fresh != places { places = fresh }
         guard access == .granted, let targetID, targetCalendar != nil else {
             dayItems = []
             return
@@ -955,6 +962,11 @@ final class AppModel {
             windowItems = [:]
             windowError = "\(error)"
         }
+    }
+
+    /// The working locations of one day, in the order its row shows them.
+    func places(on day: Date) -> [WorkPlace] {
+        places.isEmpty ? [] : WorkPlace.on(day, places)
     }
 
     // MARK: Quitting

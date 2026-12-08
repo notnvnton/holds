@@ -144,6 +144,12 @@ public struct WidgetSnapshot: Codable, Equatable, Sendable {
             }
     }
 
+    /// The day's all-day events, for the row of chips under its heading
+    /// (mockup S10nStripViews). That row takes the place of one row line.
+    public func allDay(on day: Date, calendar: Calendar = .current) -> [Item] {
+        items(on: day, calendar: calendar).filter(\.isAllDay)
+    }
+
     /// Today's timed rows still going on or still to come, in order.
     public func upcoming(at now: Date, calendar: Calendar = .current) -> [Item] {
         items(on: now, calendar: calendar).filter { !$0.isAllDay && $0.end > now }
@@ -262,21 +268,34 @@ public struct WidgetSnapshot: Codable, Equatable, Sendable {
 
     public struct LargeSplit: Equatable, Sendable {
         public let today: SmallRows
-        /// Lines today keeps, 3 to 6.
+        /// Lines today keeps, 3 to 6, its chip row counted.
         public let todayLines: Int
         /// nil: no room for tomorrow. Empty: tomorrow is free.
         public let tomorrow: SmallRows?
+        /// Today's and tomorrow's all-day chips have a line of their own.
+        public var todayChips = false
+        public var tomorrowChips = false
     }
 
+    /// The chip row counts as a line. Tomorrow gets its chips only with a
+    /// row line left under them; with one line left, its first row alone.
     public func largeSplit(at now: Date, calendar: Calendar = .current) -> LargeSplit {
         let coming = todayRows(at: now, calendar: calendar)
-        let lines = min(max(coming.count, Self.largeLineLimit), Self.largeTotalLines)
-        let today = Self.fit(coming, lines: lines)
+        let todayChips = !allDay(on: now, calendar: calendar).isEmpty
+        let chipLine = todayChips ? 1 : 0
+        let lines = min(max(coming.count + chipLine, Self.largeLineLimit), Self.largeTotalLines)
+        let today = Self.fit(coming, lines: lines - chipLine)
         let left = Self.largeTotalLines - lines
-        guard left > 0 else { return LargeSplit(today: today, todayLines: lines, tomorrow: nil) }
+        guard left > 0 else {
+            return LargeSplit(today: today, todayLines: lines, tomorrow: nil, todayChips: todayChips)
+        }
         let all = tomorrowRows(at: now, limit: .max, calendar: calendar).shown
-        let tomorrow = left == 1 ? SmallRows(shown: Array(all.prefix(1)), hidden: []) : Self.fit(all, lines: left)
-        return LargeSplit(today: today, todayLines: lines, tomorrow: tomorrow)
+        let tomorrowDay = calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: now))
+        let tomorrowChips = left >= 2 && !(tomorrowDay.map { allDay(on: $0, calendar: calendar) } ?? []).isEmpty
+        let rowLines = left - (tomorrowChips ? 1 : 0)
+        let tomorrow = rowLines == 1 ? SmallRows(shown: Array(all.prefix(1)), hidden: []) : Self.fit(all, lines: rowLines)
+        return LargeSplit(today: today, todayLines: lines, tomorrow: tomorrow,
+                          todayChips: todayChips, tomorrowChips: tomorrowChips)
     }
 
     /// Large's top part: what is on now and what still starts today.

@@ -275,6 +275,12 @@ final class DayPageController: UIViewController, UIScrollViewDelegate, UIContext
     private let scrollView = UIScrollView()
     private var grid: UIHostingController<PageGrid>?
     private var header: UIView?
+    /// The row above the grid: where the person works, the all-day events.
+    private var strip: UIView?
+    private let stripFold = StripFold()
+    private let stripHits = StripHits()
+    /// All-day chips a day shows before "+N" (mockup S10nStripViews).
+    private var stripFit: Int { span == .threeDays ? 1 : 3 }
     /// The new plan lifted by the menu on empty time, kept alive while shown.
     private var newPlanPreview: UIImageView?
     private static let newPlanPrefix = "new|"
@@ -360,6 +366,8 @@ final class DayPageController: UIViewController, UIScrollViewDelegate, UIContext
             grid.view.heightAnchor.constraint(equalToConstant: metrics.dayHeight),
         ]
 
+        var stripTop = view.topAnchor
+        var gridGap: CGFloat = 0
         if span == .threeDays {
             let gridX = metrics.labelWidth + metrics.gap
             let header = UIHostingController(rootView: PageHeader(days: boxes.map(\.day), leading: gridX))
@@ -379,12 +387,18 @@ final class DayPageController: UIViewController, UIScrollViewDelegate, UIContext
                 header.view.trailingAnchor.constraint(equalTo: view.trailingAnchor),
                 header.view.topAnchor.constraint(equalTo: view.topAnchor),
                 header.view.heightAnchor.constraint(equalToConstant: PageHeader.height),
-                // The mockup: 12 between blocks, the grid pulled up by 6.
-                scrollView.topAnchor.constraint(equalTo: header.view.bottomAnchor, constant: 6),
             ]
-        } else {
-            constraints.append(scrollView.topAnchor.constraint(equalTo: view.topAnchor))
+            stripTop = header.view.bottomAnchor
+            // The mockup: 12 between blocks, the grid pulled up by 6.
+            gridGap = 6
         }
+        let strip = makeStrip()
+        constraints += [
+            strip.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            strip.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            strip.topAnchor.constraint(equalTo: stripTop),
+            scrollView.topAnchor.constraint(equalTo: strip.bottomAnchor, constant: gridGap),
+        ]
         NSLayoutConstraint.activate(constraints)
 
         // The single tap does not wait for a possible second one: on an event
@@ -783,6 +797,51 @@ final class DayPageController: UIViewController, UIScrollViewDelegate, UIContext
             return nil
         }
         return (start, index)
+    }
+
+    /// The row above the grid, as tall as what it shows and of no height
+    /// when there is nothing. Its taps come here, found by the frames the
+    /// row reports: SwiftUI buttons don't fire inside the pager.
+    private func makeStrip() -> UIView {
+        let host = UIHostingController(rootView: PageStrip(
+            boxes: boxes, places: store.places, fold: stripFold, hits: stripHits,
+            leading: metrics.labelWidth + metrics.gap, fit: stripFit))
+        host.safeAreaRegions = []
+        host.sizingOptions = [.intrinsicContentSize]
+        host.view.backgroundColor = .clear
+        host.view.translatesAutoresizingMaskIntoConstraints = false
+        host.view.setContentHuggingPriority(.required, for: .vertical)
+        host.view.setContentCompressionResistancePriority(.required, for: .vertical)
+        addChild(host)
+        view.addSubview(host.view)
+        host.didMove(toParent: self)
+        host.view.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(stripTapped(_:))))
+        strip = host.view
+        return host.view
+    }
+
+    /// A chip opens its event's sheet; "+N" shows every chip of the page.
+    @objc private func stripTapped(_ recognizer: UITapGestureRecognizer) {
+        guard let strip, let key = stripHits.key(at: recognizer.location(in: strip)) else { return }
+        let parts = key.split(separator: "|")
+        guard parts.count >= 2, let dayIndex = Int(parts[1]), boxes.indices.contains(dayIndex) else { return }
+        let items = boxes[dayIndex].items.filter(\.isAllDay)
+        if parts[0] == "more" {
+            guard !stripFold.unfolded, items.count > stripFit else { return }
+            // "+N" is gone once unfolded; its frame must not catch taps on the
+            // wider chips that take its place.
+            stripHits.remove(prefix: "more|")
+            withAnimation(.easeOut(duration: 0.2)) { stripFold.unfolded = true }
+            // The row grows on SwiftUI's next pass; the grid follows smoothly.
+            DispatchQueue.main.async { [weak self] in
+                UIView.animate(withDuration: 0.2) { self?.view.layoutIfNeeded() }
+            }
+            return
+        }
+        guard parts.count == 3, let index = Int(parts[2]), items.indices.contains(index),
+              stripFold.unfolded || index < stripFit else { return }
+        let item = items[index]
+        if item.hasDetails { perform(.showDetails, item) }
     }
 
     @objc private func headerTapped(_ recognizer: UITapGestureRecognizer) {
@@ -1408,5 +1467,134 @@ struct PageHeader: View {
                 .accessibilityAddTraits(.isButton)
             }
         }
+    }
+}
+
+/// Above the grid of one page: where the person works each day, then the
+/// day's all-day events in a row, those that don't fit as "+N" (mockup
+/// S10nStripViews, variant B). Nothing to show, nothing drawn. The page
+/// handles the taps, by the frames this row reports to `hits`.
+struct PageStrip: View {
+    static let space = "holdsPageStrip"
+    private static let line: CGFloat = 20
+
+    let boxes: [DayBox]
+    let places: PlaceBook
+    let fold: StripFold
+    let hits: StripHits
+    /// The width of the hour labels: the first day starts there.
+    let leading: CGFloat
+    let fit: Int
+
+    var body: some View {
+        let allDay = boxes.map { $0.items.filter(\.isAllDay) }
+        let dayPlaces = boxes.map { places.on($0.day) }
+        let hasPlaces = dayPlaces.contains { !$0.isEmpty }
+        let hasAllDay = allDay.contains { !$0.isEmpty }
+        if hasPlaces || hasAllDay {
+            HStack(alignment: .top, spacing: 0) {
+                VStack(alignment: .trailing, spacing: 4) {
+                    if hasPlaces { Color.clear.frame(height: Self.line) }
+                    if hasAllDay {
+                        Text("all-day")
+                            .font(.system(size: 11))
+                            .foregroundStyle(Ink.secondary)
+                            .frame(height: Self.line)
+                    }
+                }
+                .frame(width: max(leading - 6, 0), alignment: .trailing)
+                .padding(.trailing, 6)
+                ForEach(Array(boxes.enumerated()), id: \.element.day) { index, box in
+                    VStack(alignment: .leading, spacing: 4) {
+                        if hasPlaces {
+                            PlaceLine(places: dayPlaces[index], day: box.day,
+                                      iconsOnly: boxes.count > 1 && dayPlaces[index].count > 1, size: 12.5)
+                                .frame(height: Self.line, alignment: .leading)
+                        }
+                        if hasAllDay {
+                            chips(allDay[index], day: index)
+                        }
+                    }
+                    .padding(.leading, 4)
+                    .padding(.trailing, boxes.count > 1 ? 4 : 0)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+            .padding(.bottom, 6)
+            .coordinateSpace(.named(Self.space))
+        }
+    }
+
+    @ViewBuilder
+    private func chips(_ items: [DayItem], day: Int) -> some View {
+        if fold.unfolded {
+            VStack(alignment: .leading, spacing: 3) {
+                ForEach(items.indices, id: \.self) { index in
+                    chip(items[index], key: "chip|\(day)|\(index)")
+                }
+            }
+        } else {
+            let shown = min(items.count, fit)
+            HStack(spacing: 4) {
+                ForEach(0..<shown, id: \.self) { index in
+                    chip(items[index], key: "chip|\(day)|\(index)")
+                }
+                if items.count > shown {
+                    MoreChip(count: items.count - shown, size: 12)
+                        .stripHit("more|\(day)", in: hits)
+                }
+            }
+            .frame(height: Self.line)
+        }
+    }
+
+    private func chip(_ item: DayItem, key: String) -> some View {
+        AllDayChip(item: item, size: 12)
+            .stripHit(key, in: hits)
+            .accessibilityAddTraits(.isButton)
+    }
+}
+
+/// "+N" was tapped on this page: every all-day chip shows, in a column.
+@Observable
+final class StripFold {
+    var unfolded = false
+}
+
+/// Where each chip and "+N" of a page's row stands. Written as they are
+/// laid out, read only on a tap: nothing draws from it.
+final class StripHits {
+    private var frames: [String: CGRect] = [:]
+
+    func set(_ frame: CGRect, for key: String) {
+        frames[key] = frame
+    }
+
+    func remove(prefix: String) {
+        frames = frames.filter { !$0.key.hasPrefix(prefix) }
+    }
+
+    /// The chip under the finger, else the nearest within a few points: a
+    /// finger is wider than a chip is tall.
+    func key(at point: CGPoint) -> String? {
+        if let exact = frames.first(where: { $0.value.contains(point) }) { return exact.key }
+        let near = frames.filter { $0.value.insetBy(dx: -4, dy: -8).contains(point) }
+        return near.min { distance($0.value, point) < distance($1.value, point) }?.key
+    }
+
+    private func distance(_ rect: CGRect, _ point: CGPoint) -> CGFloat {
+        hypot(rect.midX - point.x, rect.midY - point.y)
+    }
+}
+
+private extension View {
+    func stripHit(_ key: String, in hits: StripHits) -> some View {
+        background(
+            GeometryReader { geometry in
+                Color.clear.onChange(of: geometry.frame(in: .named(PageStrip.space)), initial: true) { _, frame in
+                    hits.set(frame, for: key)
+                }
+            }
+        )
     }
 }

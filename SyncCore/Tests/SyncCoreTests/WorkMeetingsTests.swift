@@ -79,6 +79,29 @@ final class WorkMeetingsTests: XCTestCase {
         XCTAssertNil(StoredMeetings(google, from: at(24 * 31), to: at(24 * 32)))
     }
 
+    func testTheWidgetGetsThePlacesToo() throws {
+        let home = WorkPlace(kind: .home, name: "", start: at(0), end: at(24), isAllDay: true)
+        let later = WorkPlace(kind: .office, name: "Main", start: at(24 * 40), end: at(24 * 40 + 3), isAllDay: false)
+        let google = WorkMeetings.Read(start: at(-2), end: at(24 * 60), readAt: at(-1), events: [], places: [home, later])
+        let stored = try XCTUnwrap(StoredMeetings(google, from: at(0), to: at(48)))
+        let back = try JSONDecoder().decode(StoredMeetings.self, from: JSONEncoder().encode(stored))
+        XCTAssertEqual(back.read.places, [home], "today and tomorrow only")
+        XCTAssertEqual(google.freshPlaces(now: at(-1) + 21 * 60), [home, later],
+                       "places outlast the meetings: the device has none to fall back on")
+        XCTAssertEqual(google.freshPlaces(now: at(23)), [home, later])
+        XCTAssertEqual(google.freshPlaces(now: at(24)), [], "a day after the read, none")
+    }
+
+    func testAFileFromAnOlderHoldsStillReads() throws {
+        let google = WorkMeetings.Read(start: at(0), end: at(48), readAt: at(-1), events: [event("google:a|1", 1, uid: "u1")])
+        let stored = try XCTUnwrap(StoredMeetings(google, from: at(0), to: at(48)))
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(stored)) as? [String: Any])
+        json["places"] = nil
+        let back = try JSONDecoder().decode(StoredMeetings.self, from: JSONSerialization.data(withJSONObject: json))
+        XCTAssertEqual(back.read.events.map(\.id), ["google:a|1"])
+        XCTAssertEqual(back.read.places, [])
+    }
+
     func testAMeetingJustMadeOnTheDeviceShowsBeforeGoogleHasIt() {
         let device = [event("new", 4, uid: "fresh", ref: true), event("moved", 6, uid: "u1", ref: true),
                       event("noUID", 7, ref: true)]

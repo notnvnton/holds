@@ -289,6 +289,8 @@ final class PhoneModel {
         // run (build G): the screen's own start must not begin a normal pass
         // then, with its 20-second wait. That run is `backgroundRefresh`.
         guard UIApplication.shared.applicationState != .background else { return }
+        // A read older than a day takes its places away, as on the Mac.
+        dayStore.places.set(google.meetings?.freshPlaces() ?? [])
         refresh()
         if engine == nil {
             restartEngine()
@@ -1673,8 +1675,10 @@ final class PhoneModel {
             self?.dayStore.reloadAll()
         }
         google.onMeetings = { [weak self] in
-            self?.dayStore.reloadAll()
-            self?.publishWidget()
+            guard let self else { return }
+            dayStore.places.set(google.meetings?.freshPlaces() ?? [])
+            dayStore.reloadAll()
+            publishWidget()
         }
         newEngine.start()
         if isPaused { newEngine.setPaused(true) }

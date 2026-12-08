@@ -268,6 +268,25 @@ public actor GoogleClient {
         throw GoogleError.tooManyEvents
     }
 
+    /// Working locations only, for the days before the window: the row above
+    /// a past day shows where the person worked. One page; a month holds a
+    /// few dozen, so more than 250 is left out rather than read on.
+    public func workingLocations(accessToken: String, from: Date, to: Date) async throws -> [WindowEvent] {
+        let url = try GoogleURL.make("https://www.googleapis.com/calendar/v3/calendars/primary/events", query: [
+            ("timeMin", Invitation.rfc3339(from)),
+            ("timeMax", Invitation.rfc3339(to)),
+            ("eventTypes", WorkWindow.workingLocation),
+            ("singleEvents", "true"),
+            ("maxResults", "250"),
+            ("fields", WorkWindow.placeFields),
+        ])
+        var request = URLRequest(url: url)
+        request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
+        let (data, response) = try await send(request)
+        guard response.statusCode == 200 else { throw GoogleError.badResponse(status: response.statusCode) }
+        return try WorkWindow.page(from: data).events.filter { $0.eventType == WorkWindow.workingLocation }
+    }
+
     // MARK: Blocks
 
     /// A new block in the main calendar: the title, the Holds marker as plain

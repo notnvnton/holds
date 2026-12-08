@@ -23,7 +23,8 @@ struct MonthView: View {
                       showsWeekNumbers: showsWeekNumbers, boxes: boxes) { day in
                 state.pickInMonth(day)
             }
-            DayList(box: store.box(for: state.monthSelected), perform: perform, ticks: store.ticks,
+            DayList(box: store.box(for: state.monthSelected), places: store.places.on(state.monthSelected),
+                    perform: perform, ticks: store.ticks,
                     openReminder: { store.openReminder?($0) },
                     tickReminder: { store.tickReminder?($0) })
             Spacer(minLength: 0)
@@ -176,6 +177,9 @@ private struct WeekNumberCell: View {
 /// A tap opens the event, a long press shows the same menu as in the grid.
 private struct DayList: View {
     let box: DayBox
+    /// Where the person works that day, under the date (mockup
+    /// S10nStripViews): the grid cells are too small for it.
+    let places: [WorkPlace]
     let perform: (EventAction, DayItem) -> Void
     /// Reminders with a time sit between the events by time (build 5E).
     let ticks: ReminderTicks
@@ -192,6 +196,9 @@ private struct DayList: View {
                 Text("Tap again to open")
                     .font(.system(size: 13))
                     .foregroundStyle(Ink.secondary)
+            }
+            if !places.isEmpty {
+                PlaceLine(places: places, day: box.day, size: 13)
             }
             // A scroll view only when the day does not fit: then the space
             // under a short list is plain and the month swipe works there.
@@ -211,6 +218,11 @@ private struct DayList: View {
                     .foregroundStyle(Ink.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.top, 8)
+            }
+            let allDay = box.items.filter(\.isAllDay)
+            if !allDay.isEmpty {
+                AllDayPills(items: allDay, perform: perform)
+                    .id(box.day)
             }
             ForEach(MonthLine.lines(ListRow.rows(box.items), box.reminders)) { line in
                 switch line {
@@ -253,6 +265,67 @@ private struct DayListRow: View {
     }
 }
 
+/// The day's all-day events as one row of pills, "All day" where the other
+/// rows show their time (mockup S10oMonthAllDay). "+N" shows the rest, one
+/// under another, until another day is picked.
+private struct AllDayPills: View {
+    let items: [DayItem]
+    let perform: (EventAction, DayItem) -> Void
+    @State private var unfolded = false
+
+    /// Pills before "+N": two fit the list's width with room to read them.
+    private static let fit = 2
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            Text("All day")
+                .font(.system(size: 13))
+                .foregroundStyle(Ink.secondary)
+                .lineLimit(1)
+                .fixedSize()
+                .frame(minWidth: 48, minHeight: 30, alignment: .leading)
+            if unfolded || items.count <= Self.fit {
+                VStack(alignment: .leading, spacing: 0) {
+                    if unfolded {
+                        ForEach(Array(items.enumerated()), id: \.offset) { _, item in pill(item) }
+                    } else {
+                        HStack(spacing: 5) {
+                            ForEach(Array(items.enumerated()), id: \.offset) { _, item in pill(item) }
+                        }
+                    }
+                }
+            } else {
+                HStack(spacing: 5) {
+                    ForEach(Array(items.prefix(Self.fit).enumerated()), id: \.offset) { _, item in pill(item) }
+                    Button {
+                        withAnimation(.easeOut(duration: 0.2)) { unfolded = true }
+                    } label: {
+                        MoreChip(count: items.count - Self.fit, size: 13)
+                            .frame(minHeight: 30)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            Spacer(minLength: 0)
+        }
+    }
+
+    private func pill(_ item: DayItem) -> some View {
+        Button {
+            if item.hasDetails { perform(.showDetails, item) }
+        } label: {
+            AllDayChip(item: item, size: 13)
+                .frame(minHeight: 30)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .contextMenu {
+            EventMenuItems(item: item) { action in perform(action, item) }
+        }
+    }
+}
+
 /// One event of the list, with an id that stays with the event.
 private struct ListRow: Identifiable {
     let id: String
@@ -271,9 +344,9 @@ private struct ListRow: Identifiable {
     }
 }
 
-/// A line of the Month list: an event or a reminder (build 5E). All-day
-/// events first, then events and reminders by time; at the same time the
-/// event comes first.
+/// A line of the Month list: an event or a reminder (build 5E), by time;
+/// at the same time the event comes first. All-day events are not lines:
+/// they stand above, as pills.
 private enum MonthLine: Identifiable {
     case event(ListRow)
     case reminder(ReminderItem)
@@ -286,7 +359,6 @@ private enum MonthLine: Identifiable {
     }
 
     static func lines(_ rows: [ListRow], _ reminders: [ReminderItem]) -> [MonthLine] {
-        let allDay = rows.filter(\.item.isAllDay).map(MonthLine.event)
         var timed = rows.filter { !$0.item.isAllDay }
         var rest = reminders.sorted { $0.due < $1.due }
         var merged: [MonthLine] = []
@@ -298,6 +370,6 @@ private enum MonthLine: Identifiable {
                 merged.append(.reminder(rest.removeFirst()))
             }
         }
-        return allDay + merged
+        return merged
     }
 }

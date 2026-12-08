@@ -80,12 +80,28 @@ final class ReminderTicks {
     }
 }
 
+/// Where the person works, from the last Google read, for the row above
+/// each day and the day list in Month. Only those watch it.
+@Observable
+final class PlaceBook {
+    private(set) var all: [WorkPlace] = []
+
+    func set(_ new: [WorkPlace]) {
+        if new != all { all = new }
+    }
+
+    func on(_ day: Date) -> [WorkPlace] {
+        all.isEmpty ? [] : WorkPlace.on(day, all)
+    }
+}
+
 /// The days My day has read, kept while they are near the page on screen.
 final class DayStore {
     /// Reads a stretch of days from the calendars. nil when the read failed:
     /// then the days keep what they had, because an empty answer is not "no events".
     var loader: ((Date, Date) -> [DayItem]?)?
     let changing = ChangeMark()
+    let places = PlaceBook()
     /// A tap on a reminder in the grid or the month list (build 5E).
     var openReminder: ((ReminderItem) -> Void)?
     /// A tap on a reminder's circle: done, or undone within 0.6 s (build 5F).

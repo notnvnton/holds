@@ -44,6 +44,8 @@ struct DayTimeline: View {
     /// The frame of the plan whose details card is open, in the grid's own
     /// coordinates (stage 6, first build).
     @State private var detailsAnchor: CGRect?
+    /// "+N" in the all-day row was clicked: every chip shows, in a column.
+    @State private var allDayUnfolded = false
     /// Build 6D.2: the reminders at one time unfolded from "+N", and the
     /// row a reminder's card points at.
     @State private var fold: MacFold?
@@ -74,6 +76,7 @@ struct DayTimeline: View {
 
     var body: some View {
         let allDay = showsAllDay ? allItems.filter(\.isAllDay) : []
+        let places = showsAllDay && days.count == 1 ? days.first.map { model.places(on: $0) } ?? [] : []
         // Build M: each day laid out once per redraw, with the ids shared
         // with iPhone (`GridEntry`), for the events and for the clicks alike.
         // Build 6P: events keep room for the reminders that meet them.
@@ -83,20 +86,8 @@ struct DayTimeline: View {
         }
 
         VStack(alignment: .leading, spacing: 6) {
-            if !allDay.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 4) {
-                        ForEach(Array(allDay.enumerated()), id: \.offset) { _, item in
-                            Button {
-                                withAnimation(.easeOut(duration: 0.15)) { model.showDetails(item, in: surface) }
-                            } label: {
-                                AllDayChip(item: item)
-                            }
-                            .buttonStyle(.plain)
-                            .disabled(!item.hasDetails)
-                        }
-                    }
-                }
+            if !allDay.isEmpty || !places.isEmpty {
+                allDayStrip(allDay, places: places)
             }
 
             ScrollViewReader { proxy in
@@ -309,6 +300,53 @@ struct DayTimeline: View {
             }
     }
 
+    /// Above the grid: where the person works that day on one line, the
+    /// all-day events on the next, as in the window (mockup S10nStripViews).
+    /// Chips that don't fit become "+N", which unfolds them into a column
+    /// until the day changes.
+    private func allDayStrip(_ allDay: [DayItem], places: [WorkPlace]) -> some View {
+        let fit = AllDayFit.chips(days: days.count)
+        let shown = allDayUnfolded || allDay.count <= fit ? allDay : Array(allDay.prefix(fit))
+        return VStack(alignment: .leading, spacing: 4) {
+            if let day = days.first, !places.isEmpty {
+                PlaceLine(places: places, day: day)
+                    .frame(height: 17, alignment: .leading)
+            }
+            if !allDay.isEmpty {
+                let chips = ForEach(Array(shown.enumerated()), id: \.offset) { _, item in
+                    Button {
+                        withAnimation(.easeOut(duration: 0.15)) { model.showDetails(item, in: surface) }
+                    } label: {
+                        AllDayChip(item: item)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!item.hasDetails)
+                    .allDayChipFrame(item, on: surface, in: model.allDayFrames)
+                }
+                if allDayUnfolded {
+                    VStack(alignment: .leading, spacing: 2) { chips }
+                } else {
+                    HStack(spacing: 4) {
+                        chips
+                        if allDay.count > shown.count {
+                            Button {
+                                withAnimation(.easeOut(duration: 0.2)) { allDayUnfolded = true }
+                            } label: {
+                                MoreChip(count: allDay.count - shown.count)
+                            }
+                            .buttonStyle(.plain)
+                            .layoutPriority(1)
+                        }
+                    }
+                    .frame(height: 17)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .coordinateSpace(.named(AllDayChipFrames.space))
+        .onChange(of: days) { _, _ in allDayUnfolded = false }
+    }
+
     /// An all-day event has no box in the grid: its card points at the top
     /// of its first day on screen, just under the all-day row.
     private func allDayAnchor(columnWidth: CGFloat) -> CGRect? {
@@ -318,9 +356,13 @@ struct DayTimeline: View {
             let next = calendar.date(byAdding: .day, value: 1, to: day) ?? day.addingTimeInterval(86_400)
             return item.interval.overlaps(start: day, end: next)
         }) else { return nil }
-        // The chip starts 4 points into its column (CalendarWindow), just
-        // above what is on screen.
+        // Under the chip that was clicked, just above what is on screen.
+        // The row and the grid start at the same x, so its frame is the
+        // grid's. Without one yet: the first chip of its column.
         let top = max(pointer.visibleTop, 0)
+        if let chip = model.allDayFrames.frame(for: item, on: surface) {
+            return CGRect(x: chip.minX, y: top - 22, width: chip.width, height: 22)
+        }
         return CGRect(x: labelWidth + gap + CGFloat(index) * columnWidth + 4, y: top - 22,
                       width: min(columnWidth - 4, 120), height: 22)
     }
@@ -1041,5 +1083,42 @@ private struct DetailsLayer: View {
                 onEdit(details.item)
             }
         }
+    }
+}
+
+/// Where each all-day chip stands, so an all-day event's card points at its
+/// own chip and not the first of its day. Written when a chip is laid out,
+/// read only when a card opens: nothing draws from it, so a chip moving
+/// redraws nothing.
+final class AllDayChipFrames {
+    /// The row the chips sit in. It starts at the same x as the grid.
+    static let space = "holdsAllDayRow"
+    private var frames: [String: CGRect] = [:]
+
+    func set(_ frame: CGRect, for item: DayItem, on surface: DraftSurface) {
+        // Only the days on screen matter; old ones are dropped now and then.
+        if frames.count > 200 { frames.removeAll() }
+        frames[Self.key(item, surface)] = frame
+    }
+
+    func frame(for item: DayItem, on surface: DraftSurface) -> CGRect? {
+        frames[Self.key(item, surface)]
+    }
+
+    private static func key(_ item: DayItem, _ surface: DraftSurface) -> String {
+        "\(surface)|\(item.eventID ?? item.title)|\(item.interval.start.timeIntervalSinceReferenceDate)"
+    }
+}
+
+extension View {
+    /// Tells `frames` where this all-day chip stands in its row.
+    func allDayChipFrame(_ item: DayItem, on surface: DraftSurface, in frames: AllDayChipFrames) -> some View {
+        background(
+            GeometryReader { geometry in
+                Color.clear.onChange(of: geometry.frame(in: .named(AllDayChipFrames.space)), initial: true) { _, frame in
+                    frames.set(frame, for: item, on: surface)
+                }
+            }
+        )
     }
 }

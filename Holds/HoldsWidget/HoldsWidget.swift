@@ -40,6 +40,8 @@ nonisolated struct DayEntry: TimelineEntry {
     let snapshot: WidgetSnapshot?
     /// Build 6K.1: how the arrow by the date looks in this entry.
     var refresh = RefreshState()
+    /// Where the person works, from the app's last Google read while fresh.
+    var places: [WorkPlace] = []
 }
 
 /// Build 6K.1 (Anton 2026-11-29 12:58): after a tap on the arrow, the next
@@ -74,7 +76,14 @@ nonisolated struct MyDayProvider: TimelineProvider {
     func getSnapshot(in context: Context, completion: @escaping (DayEntry) -> Void) {
         let now = Date()
         let stored = WidgetSnapshotStore.load()
-        completion(DayEntry(date: now, snapshot: stored ?? (context.isPreview ? .sample(now: now) : nil)))
+        completion(DayEntry(date: now, snapshot: stored ?? (context.isPreview ? .sample(now: now) : nil),
+                            places: Self.places(at: now)))
+    }
+
+    /// The working locations the app left with Google's meetings. Like the
+    /// meetings, only while that read is fresh: the device has none of its own.
+    static func places(at now: Date) -> [WorkPlace] {
+        WidgetSnapshotStore.loadMeetings()?.read.freshPlaces(now: now) ?? []
     }
 
     /// Build 6K: how soon the widget asks to be read again. iOS decides when
@@ -110,12 +119,14 @@ nonisolated struct MyDayProvider: TimelineProvider {
             // (the system may ask twice) draw the same.
             let tap = WidgetSnapshotStore.refreshTap()
             let tickUntil = tap.at.map { $0.addingTimeInterval(Self.tickShown) }
+            let places = Self.places(at: now)
             var entries = snapshot.entryDates(from: now).map {
-                DayEntry(date: $0, snapshot: snapshot, refresh: RefreshState(turn: tap.turn))
+                DayEntry(date: $0, snapshot: snapshot, refresh: RefreshState(turn: tap.turn), places: places)
             }
             if let tickUntil, tickUntil > now, !entries.isEmpty {
                 entries[0].refresh.done = true
-                entries.append(DayEntry(date: tickUntil, snapshot: snapshot, refresh: RefreshState(turn: tap.turn)))
+                entries.append(DayEntry(date: tickUntil, snapshot: snapshot, refresh: RefreshState(turn: tap.turn),
+                                        places: places))
                 entries.sort { $0.date < $1.date }
             }
             completion(Timeline(entries: entries, policy: .after(next)))
@@ -315,11 +326,11 @@ struct MyDayView: View {
     @ViewBuilder private var content: some View {
         if let snapshot = entry.snapshot {
             switch family {
-            case .systemMedium: MediumView(snapshot: snapshot, now: entry.date)
-            case .systemLarge: LargeView(snapshot: snapshot, now: entry.date)
+            case .systemMedium: MediumView(snapshot: snapshot, now: entry.date, places: entry.places)
+            case .systemLarge: LargeView(snapshot: snapshot, now: entry.date, places: entry.places)
             case .accessoryRectangular: RectangularView(snapshot: snapshot, now: entry.date)
             case .accessoryInline: InlineView(snapshot: snapshot, now: entry.date)
-            default: SmallView(snapshot: snapshot, now: entry.date)
+            default: SmallView(snapshot: snapshot, now: entry.date, places: entry.places)
             }
         } else {
             NotSetUpView()
@@ -354,9 +365,10 @@ struct MyDayView: View {
 private struct SmallView: View {
     let snapshot: WidgetSnapshot
     let now: Date
+    var places: [WorkPlace] = []
 
     var body: some View {
-        TodayColumn(snapshot: snapshot, now: now)
+        TodayColumn(snapshot: snapshot, now: now, places: places)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .foregroundStyle(Ink.primary)
             .widgetURL(WidgetLink.url(.myDay))
@@ -370,9 +382,12 @@ private struct TodayColumn: View {
     let snapshot: WidgetSnapshot
     let now: Date
     var inMedium = false
+    var places: [WorkPlace] = []
 
     var body: some View {
-        let small = snapshot.smallRows(at: now, limit: WidgetSnapshot.smallRowLimit)
+        // The all-day chips take one row's place (mockup S10nStripViews).
+        let chips = snapshot.allDay(on: now)
+        let small = snapshot.smallRows(at: now, limit: chips.isEmpty ? WidgetSnapshot.smallRowLimit : 1)
         let on = small.shown.isEmpty ? snapshot.goingOn(at: now) : nil
         VStack(alignment: .leading, spacing: 0) {
             // Build 6K (mockup S6kWidgetTap v2, Anton 12:46): the arrow that
@@ -381,7 +396,7 @@ private struct TodayColumn: View {
             // would reach it. Build 6K.2 (screenshots 13:06): centred on the
             // date's row; on its bottom it hung up to 6 pt below the "29".
             HStack(alignment: .center, spacing: 4) {
-                DateMark(date: now)
+                DateMark(date: now, places: WorkPlace.on(now, places))
                     .layoutPriority(1)
                 Spacer(minLength: 0)
                 if inMedium {
@@ -396,6 +411,9 @@ private struct TodayColumn: View {
             }
             .frame(height: 32)
             VStack(alignment: .leading, spacing: 6) {
+                if !chips.isEmpty {
+                    WidgetChips(items: chips, fit: 1, links: inMedium)
+                }
                 if !small.shown.isEmpty {
                     ShortList(rows: small, links: inMedium, now: now)
                     if small.hidden.isEmpty, small.shown.count == 1 {
@@ -474,6 +492,10 @@ private struct NothingElseLine: View {
 private struct DateMark: View {
     let date: Date
     var size: CGFloat = 28
+    /// Where the person works today: its icon after the weekday, on the
+    /// line where Medium's "Tomorrow · Wed" stands with its own, so the two
+    /// icons are level. The mark keeps its height. Dropped when it won't fit.
+    var places: [WorkPlace] = []
 
     var body: some View {
         HStack(alignment: .top, spacing: 2) {
@@ -493,6 +515,7 @@ private struct DateMark: View {
                 words(.wide, .wide)
                 words(.abbreviated, .wide)
                 words(.abbreviated, .abbreviated)
+                words(.abbreviated, .abbreviated, withPlace: false)
             }
             .frame(height: size + 4, alignment: .bottom)
         }
@@ -500,17 +523,27 @@ private struct DateMark: View {
     }
 
     private func words(_ weekday: Date.FormatStyle.Symbol.Weekday,
-                       _ month: Date.FormatStyle.Symbol.Month) -> some View {
+                       _ month: Date.FormatStyle.Symbol.Month,
+                       withPlace: Bool = true) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             Text(date.formatted(.dateTime.month(month)))
                 .font(.system(size: 11.5, weight: .semibold))
                 .foregroundStyle(Ink.secondary)
                 .lineLimit(1)
                 .fixedSize()
-            Text(date.formatted(.dateTime.weekday(weekday)))
-                .font(.system(size: 13, weight: .bold))
-                .lineLimit(1)
-                .fixedSize()
+            HStack(spacing: 4) {
+                Text(date.formatted(.dateTime.weekday(weekday)))
+                    .font(.system(size: 13, weight: .bold))
+                    .lineLimit(1)
+                    .fixedSize()
+                if withPlace, !places.isEmpty {
+                    Text("·")
+                        .font(.system(size: 12))
+                        .foregroundStyle(Ink.secondary)
+                    PlaceLine(places: places, day: date, iconsOnly: true, size: 12)
+                        .fixedSize()
+                }
+            }
         }
         .padding(.bottom, 2)
     }
@@ -681,12 +714,13 @@ private struct HiddenLine: View {
 private struct MediumView: View {
     let snapshot: WidgetSnapshot
     let now: Date
+    var places: [WorkPlace] = []
 
     var body: some View {
         HStack(alignment: .top, spacing: 14) {
-            TodayColumn(snapshot: snapshot, now: now, inMedium: true)
+            TodayColumn(snapshot: snapshot, now: now, inMedium: true, places: places)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            TomorrowColumn(snapshot: snapshot, now: now)
+            TomorrowColumn(snapshot: snapshot, now: now, places: places)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
         .foregroundStyle(Ink.primary)
@@ -699,17 +733,16 @@ private struct MediumView: View {
 private struct TomorrowColumn: View {
     let snapshot: WidgetSnapshot
     let now: Date
+    var places: [WorkPlace] = []
 
     var body: some View {
         let calendar = Calendar.current
         let day = calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: now)) ?? now
-        let rows = snapshot.tomorrowRows(at: now)
+        let chips = snapshot.allDay(on: day)
+        let rows = snapshot.tomorrowRows(at: now, limit: chips.isEmpty ? WidgetSnapshot.smallRowLimit : 1)
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .bottom, spacing: 6) {
-                Text("Tomorrow · \(day.formatted(.dateTime.weekday(.abbreviated)))")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(Ink.secondary)
-                    .lineLimit(1)
+                TomorrowHeading(day: day, places: WorkPlace.on(day, places))
                     .padding(.bottom, 2)
                 Spacer(minLength: 0)
                 // Build 6K.2: "+" centred in the 32 pt row, as the arrow on
@@ -718,16 +751,69 @@ private struct TomorrowColumn: View {
                     .frame(height: 32)
             }
             .frame(height: 32, alignment: .bottom)
-            Group {
-                if rows.shown.isEmpty {
-                    FreeDay(day: day)
-                } else {
+            VStack(alignment: .leading, spacing: 6) {
+                if !chips.isEmpty {
+                    WidgetChips(items: chips, fit: 1, links: true)
+                }
+                if !rows.shown.isEmpty {
                     ShortList(rows: rows, links: true)
+                } else if chips.isEmpty {
+                    FreeDay(day: day)
                 }
             }
             .padding(.top, 8)
             Spacer(minLength: 0)
         }
+    }
+}
+
+/// "Tomorrow · Tue", then the icon of where the person works tomorrow, as
+/// today's stands after its weekday.
+private struct TomorrowHeading: View {
+    let day: Date
+    let places: [WorkPlace]
+
+    var body: some View {
+        HStack(spacing: 5) {
+            Text("Tomorrow · \(day.formatted(.dateTime.weekday(.abbreviated)))")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(Ink.secondary)
+                .fixedSize()
+            if !places.isEmpty {
+                Text("·")
+                    .font(.system(size: 12))
+                    .foregroundStyle(Ink.secondary)
+                PlaceLine(places: places, day: day, iconsOnly: true, size: 12)
+                    .fixedSize()
+            }
+        }
+        .lineLimit(1)
+    }
+}
+
+/// The day's all-day events as chips in one line, the rest as "+N"
+/// (mockup S10nStripViews). In Medium and Large a chip opens its event.
+private struct WidgetChips: View {
+    let items: [WidgetSnapshot.Item]
+    let fit: Int
+    var links = false
+
+    var body: some View {
+        let shown = Array(items.prefix(fit))
+        HStack(spacing: 4) {
+            ForEach(Array(shown.enumerated()), id: \.offset) { _, item in
+                let chip = AllDayChip(title: item.title, isWork: item.status == .work, size: 11)
+                if links {
+                    Link(destination: WidgetText.link(item)) { chip }
+                } else {
+                    chip
+                }
+            }
+            if items.count > shown.count {
+                MoreChip(count: items.count - shown.count, size: 11)
+            }
+        }
+        .lineLimit(1)
     }
 }
 
@@ -741,6 +827,7 @@ private struct TomorrowColumn: View {
 private struct LargeView: View {
     let snapshot: WidgetSnapshot
     let now: Date
+    var places: [WorkPlace] = []
 
     /// The height of `lines` rows and the gaps between them.
     private static func height(_ lines: Int) -> CGFloat {
@@ -755,7 +842,7 @@ private struct LargeView: View {
         let day = calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: now)) ?? now
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .top) {
-                DateMark(date: now, size: 34)
+                DateMark(date: now, size: 34, places: WorkPlace.on(now, places))
                 Spacer(minLength: 0)
                 // Build 6K: the arrow and "+" the same size, 30 pt (Anton 12:42).
                 HStack(spacing: 8) {
@@ -764,6 +851,9 @@ private struct LargeView: View {
                 }
             }
             VStack(alignment: .leading, spacing: 6) {
+                if split.todayChips {
+                    WidgetChips(items: snapshot.allDay(on: now), fit: 2, links: true)
+                }
                 if !today.shown.isEmpty {
                     ShortList(rows: today, links: true, now: now)
                 } else if let on {
@@ -780,16 +870,16 @@ private struct LargeView: View {
                 Group {
                     Rectangle().fill(Ink.hairline).frame(height: 0.5)
                         .padding(.top, 8)
-                    Text("Tomorrow · \(day.formatted(.dateTime.weekday(.abbreviated)))")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(Ink.secondary)
-                        .lineLimit(1)
+                    TomorrowHeading(day: day, places: WorkPlace.on(day, places))
                         .padding(.top, 7)
-                    Group {
-                        if tomorrow.shown.isEmpty {
-                            FreeDay(day: day)
-                        } else {
+                    VStack(alignment: .leading, spacing: 6) {
+                        if split.tomorrowChips {
+                            WidgetChips(items: snapshot.allDay(on: day), fit: 2, links: true)
+                        }
+                        if !tomorrow.shown.isEmpty {
                             ShortList(rows: tomorrow, links: true)
+                        } else if !split.tomorrowChips {
+                            FreeDay(day: day)
                         }
                     }
                     .padding(.top, 4)

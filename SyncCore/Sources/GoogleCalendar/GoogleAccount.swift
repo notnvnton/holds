@@ -684,6 +684,17 @@ public final class GoogleAccount {
     @ObservationIgnored var showsMeetings = GoogleMeetingsInGrid.enabled
     @ObservationIgnored private var meetingsShown: (events: [WindowEvent], from: Date, to: Date)?
 
+    /// Working locations before today, read on their own once a day: the
+    /// window starts today, and a past day's row would be empty without them.
+    @ObservationIgnored private var pastPlaces: [WorkPlace] = []
+    /// The day the past read reached; another day reads again.
+    @ObservationIgnored private var pastPlacesUntil: Date?
+    @ObservationIgnored private var pastPlacesTried: Date?
+    static let pastPlaceDays = 30
+    /// After a failed past read: Google is asked again in an hour, not on
+    /// every pass.
+    static let pastPlacesRetry: TimeInterval = 3600
+
     /// The work calendar from Google for one pass. Uses the device's calendar
     /// when not signed in, when the account is another calendar than the
     /// device's work calendar, or when Google has not answered several times
@@ -744,7 +755,7 @@ public final class GoogleAccount {
         let same = WorkWindow.sameCalendar(device: deviceExternalIDs, google: Set(inPass.compactMap(\.iCalUID)))
         let targets = WorkWindow.targets(inPass)
         let line = "read: \(inPass.count) events, blocks \(PlanShape.blockCount(targets)), \(same.rawValue), "
-            + "kinds: \(WorkWindow.typeCounts(events))"
+            + "kinds: \(WorkWindow.typeCounts(events)), places: \(WorkWindow.placeCounts(events))"
         if line != lastReadLine {
             lastReadLine = line
             note(line)
@@ -752,6 +763,7 @@ public final class GoogleAccount {
         switch same {
         case .same:
             setPath(willWrite ? .google : .device)
+            await readPastPlaces(client: client, today: windowFrom)
             showMeetings(events, from: windowFrom, to: to, at: readAt)
             return .target(targets)
         case .different:
@@ -879,6 +891,27 @@ public final class GoogleAccount {
         }
     }
 
+    /// The month before today, at most once a day, and only while the screens
+    /// show Google's meetings. A failure leaves the old places and waits an hour.
+    private func readPastPlaces(client: GoogleClient, today: Date) async {
+        guard showsMeetings, pastPlacesUntil != today else { return }
+        if let tried = pastPlacesTried, now().timeIntervalSince(tried) < Self.pastPlacesRetry { return }
+        pastPlacesTried = now()
+        guard let from = Calendar.current.date(byAdding: .day, value: -Self.pastPlaceDays, to: today) else { return }
+        let started = generation
+        do {
+            let events = try await withToken { token in
+                try await client.workingLocations(accessToken: token, from: from, to: today)
+            }
+            guard generation == started else { return }
+            pastPlaces = WorkWindow.places(events).filter { $0.start < today }
+            pastPlacesUntil = today
+            note("past places: \(pastPlaces.count)")
+        } catch {
+            note("past places not read (\((error as? GoogleError ?? .network).logText))")
+        }
+    }
+
     /// Hands the screens a new read, or none. The screens are told only
     /// when the meetings or the start change: the end moves with the clock
     /// on every pass, and the read's time only keeps it from going stale.
@@ -894,9 +927,12 @@ public final class GoogleAccount {
         // A stale read was not on screen: the fresh one is news even if the
         // meetings are the same.
         let wasStale = meetings.map { now().timeIntervalSince($0.readAt) > WorkMeetings.maxAge } ?? true
+        let places = pastPlaces.filter { $0.start < from } + WorkWindow.places(events)
         let changed = wasStale || (meetingsShown.map { $0.events != events || $0.from != from } ?? true)
+            || meetings?.places != places
         meetingsShown = (events, from, to)
-        meetings = WorkMeetings.Read(start: from, end: to, readAt: at, events: WorkWindow.meetings(events))
+        meetings = WorkMeetings.Read(start: from, end: to, readAt: at, events: WorkWindow.meetings(events),
+                                     places: places)
         if changed { onMeetings?() }
     }
 
@@ -909,6 +945,9 @@ public final class GoogleAccount {
     /// Back to the device's calendar after a sign-out or an ended sign-in.
     private func forgetWorkCalendar() {
         lastWindow = nil
+        pastPlaces = []
+        pastPlacesUntil = nil
+        pastPlacesTried = nil
         readFailures = 0
         silenced = []
         lastReadLine = nil

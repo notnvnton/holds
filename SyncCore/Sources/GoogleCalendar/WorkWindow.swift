@@ -27,6 +27,9 @@ public struct WindowEvent: Equatable, Sendable {
     public var seriesID: String? = nil
     /// This account's answer, in Google's words ("accepted", "declined"...).
     public var myResponse: String? = nil
+    /// For a working location: home, an office or elsewhere, and its name.
+    public var placeKind: WorkPlace.Kind? = nil
+    public var placeName: String? = nil
 }
 
 /// A read of the window: the events and how many bytes it took.
@@ -45,7 +48,10 @@ public enum SameCalendar: String, Sendable {
 
 public enum WorkWindow {
     static let pageLimit = 4
-    static let fields = "nextPageToken,items(id,etag,eventType,iCalUID,status,summary,description,start,end,recurringEventId,organizer(self),attendees(self,responseStatus),attendeesOmitted,reminders(useDefault))"
+    static let fields = "nextPageToken,items(id,etag,eventType,iCalUID,status,summary,description,start,end,recurringEventId,organizer(self),attendees(self,responseStatus),attendeesOmitted,reminders(useDefault),workingLocationProperties(type,officeLocation(label),customLocation(label)))"
+    static let workingLocation = "workingLocation"
+    /// The past read asks for working locations only: no titles of meetings.
+    static let placeFields = "items(id,eventType,status,summary,start,end,workingLocationProperties(type,officeLocation(label),customLocation(label)))"
 
     struct Page {
         let events: [WindowEvent]
@@ -71,6 +77,14 @@ public enum WorkWindow {
     private struct Reminders: Decodable {
         let useDefault: Bool?
     }
+    private struct Label: Decodable {
+        let label: String?
+    }
+    private struct WorkingLocation: Decodable {
+        let type: String?
+        let officeLocation: Label?
+        let customLocation: Label?
+    }
     private struct Item: Decodable {
         let id: String?
         let etag: String?
@@ -86,6 +100,7 @@ public enum WorkWindow {
         let attendeesOmitted: Bool?
         let reminders: Reminders?
         let eventType: String?
+        let workingLocationProperties: WorkingLocation?
     }
     private struct Answer: Decodable {
         let items: [Item]?
@@ -106,6 +121,8 @@ public enum WorkWindow {
             guard let from = time(start), let to = time(end) else { continue }
             let attendees = item.attendees ?? []
             let me = attendees.first { $0.isSelf == true }
+            let spot = item.eventType == workingLocation
+                ? place(item.workingLocationProperties, title: item.summary) : nil
             events.append(WindowEvent(
                 id: id,
                 iCalUID: item.iCalUID,
@@ -122,10 +139,33 @@ public enum WorkWindow {
                 defaultReminders: item.reminders?.useDefault == true,
                 eventType: item.eventType ?? "default",
                 seriesID: item.recurringEventId,
-                myResponse: me?.responseStatus
+                myResponse: me?.responseStatus,
+                placeKind: spot?.kind,
+                placeName: spot?.name
             ))
         }
         return Page(events: events, nextPageToken: answer.nextPageToken)
+    }
+
+    /// Google names the kind in `type`; the details sit under the field of
+    /// the same name. A place with no kind Google knows is "elsewhere", by
+    /// the event's title.
+    private static func place(_ properties: WorkingLocation?, title: String?) -> (kind: WorkPlace.Kind, name: String) {
+        switch properties?.type {
+        case "homeOffice": return (.home, "")
+        case "officeLocation": return (.office, cleanName(properties?.officeLocation?.label))
+        case "customLocation": return (.other, cleanName(properties?.customLocation?.label ?? title))
+        default:
+            if let office = properties?.officeLocation { return (.office, cleanName(office.label)) }
+            return (.other, cleanName(properties?.customLocation?.label ?? title))
+        }
+    }
+
+    /// One short line: a name is shown in a row a few words wide.
+    private static func cleanName(_ text: String?) -> String {
+        let line = (text ?? "").components(separatedBy: .newlines).joined(separator: " ")
+            .trimmingCharacters(in: .whitespaces)
+        return String(line.prefix(80))
     }
 
     private static func time(_ when: When) -> Date? {
@@ -139,9 +179,12 @@ public enum WorkWindow {
     /// block is an event this account organizes. Every other event keeps no
     /// notes, so nothing downstream reads a copied marker. A meeting this
     /// account declined does not hold the time (Anton 2026-12-01 22:41).
+    /// Nor does a working location: Google keeps it free, and a place set
+    /// for part of the day would stop a plan at the same hours from getting
+    /// its block.
     public static func targets(_ events: [WindowEvent]) -> [TargetEvent] {
         events.compactMap { event in
-            guard !event.declinedByMe else { return nil }
+            guard !event.declinedByMe, event.eventType != workingLocation else { return nil }
             let isBlock = event.organizerIsSelf
                 && Marker.ofBlock(notes: event.notes, hasAttendees: event.hasAttendees, isRecurring: event.isRecurring) != nil
             return TargetEvent(
@@ -154,10 +197,26 @@ public enum WorkWindow {
         }
     }
 
-    /// Kinds of event the grid leaves out for now: the working location
-    /// ("Office", "Home") Google shows as a strip above the day. It needs its
-    /// own place in every layout before it is drawn.
-    static let hiddenTypes: Set<String> = ["workingLocation"]
+    /// Kinds of event the grid leaves out: the working location ("Office",
+    /// "Home") is drawn in the row above the day, from `places`.
+    static let hiddenTypes: Set<String> = [workingLocation]
+
+    /// The working locations, on the screens' clock like the meetings.
+    public static func places(_ events: [WindowEvent]) -> [WorkPlace] {
+        events.compactMap { event in
+            guard event.eventType == workingLocation, let kind = event.placeKind else { return nil }
+            let shown = shownInterval(event)
+            return WorkPlace(kind: kind, name: event.placeName ?? "", start: shown.start, end: shown.end,
+                             isAllDay: event.isAllDay)
+        }
+    }
+
+    /// "all-day 22, timed 0": numbers only, for the log.
+    static func placeCounts(_ events: [WindowEvent]) -> String {
+        let places = events.filter { $0.eventType == workingLocation }
+        let allDay = places.filter(\.isAllDay).count
+        return "all-day \(allDay), timed \(places.count - allDay)"
+    }
 
     /// The work calendar as the screens draw it: the blocks as the planner
     /// sees them, every other event without its notes, plus the person's

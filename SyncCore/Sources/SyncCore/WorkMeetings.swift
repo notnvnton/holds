@@ -19,6 +19,11 @@ public enum WorkMeetings {
     /// an hour apart, the device is the fresher of the two.
     public static let maxAge: TimeInterval = 20 * 60
 
+    /// How long a read's working locations stay on screen. The device has
+    /// none of its own to fall back on, and a day's place rarely changes:
+    /// the worst case is yesterday's word until Holds reads Google again.
+    public static let placesMaxAge: TimeInterval = 24 * 3600
+
     /// One read of the work calendar from Google, as the screens draw it.
     public struct Read: Sendable {
         public let start: Date
@@ -26,12 +31,20 @@ public enum WorkMeetings {
         /// When Google answered, not when the screens were last told.
         public let readAt: Date
         public let events: [TargetEvent]
+        /// Where the person works, for the row above each day.
+        public let places: [WorkPlace]
 
-        public init(start: Date, end: Date, readAt: Date = Date(), events: [TargetEvent]) {
+        public init(start: Date, end: Date, readAt: Date = Date(), events: [TargetEvent], places: [WorkPlace] = []) {
             self.start = start
             self.end = end
             self.readAt = readAt
             self.events = events
+            self.places = places
+        }
+
+        /// The places, for a day after the read; none after that.
+        public func freshPlaces(now: Date = Date()) -> [WorkPlace] {
+            now.timeIntervalSince(readAt) <= WorkMeetings.placesMaxAge ? places : []
         }
     }
 
@@ -90,6 +103,8 @@ public struct StoredMeetings: Codable, Equatable, Sendable {
     public let start: Date
     public let end: Date
     let meetings: [Meeting]
+    /// Missing in a file left by an older Holds.
+    let places: [WorkPlace]?
 
     /// The part of a read inside `from`..`to`; nil when they don't overlap.
     public init?(_ read: WorkMeetings.Read, from: Date, to: Date) {
@@ -103,6 +118,7 @@ public struct StoredMeetings: Codable, Equatable, Sendable {
             Meeting(id: $0.id, start: $0.interval.start, end: $0.interval.end, title: $0.title, notes: $0.notes,
                     isAllDay: $0.isAllDay, answer: $0.myAnswer?.rawValue, externalID: $0.externalID)
         }
+        places = read.places.filter { $0.end > start && $0.start < end }
     }
 
     public var read: WorkMeetings.Read {
@@ -110,7 +126,7 @@ public struct StoredMeetings: Codable, Equatable, Sendable {
             TargetEvent(id: $0.id, interval: Interval(start: $0.start, end: $0.end), title: $0.title,
                         notes: $0.notes, isAllDay: $0.isAllDay, myAnswer: $0.answer.flatMap(MyAnswer.init(rawValue:)),
                         externalID: $0.externalID)
-        })
+        }, places: places ?? [])
     }
 }
 
