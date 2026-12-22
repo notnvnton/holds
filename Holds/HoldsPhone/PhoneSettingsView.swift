@@ -166,7 +166,8 @@ struct PhoneSettingsView: View {
                         note: "Holds updates when you open it, and in the background when iOS allows. iOS sets that pace. The shortcut updates blocks each time you close Calendar."
                     ) {
                         ValueRow(title: "Last updated",
-                                 value: model.engine?.lastPassAt.map { ClockText.time($0) } ?? "Not yet")
+                                 value: model.connection.isOffline ? OfflineText.label
+                                     : model.engine?.lastPassAt.map { ClockText.time($0) } ?? "Not yet")
                             .padding(.horizontal, Space.card)
                         RowDivider()
                         Button {

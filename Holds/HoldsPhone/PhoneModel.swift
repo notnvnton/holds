@@ -136,6 +136,10 @@ final class PhoneModel {
     @ObservationIgnored private let cloud = SetupCloud()
     /// The work calendar by name, as shared. Kept when it is not on this iPhone.
     @ObservationIgnored private var sharedTarget: String?
+    @ObservationIgnored private var targetMark: WorkCalendarMark?
+    @ObservationIgnored private var targetCameBack = false
+    /// Is there a network at all.
+    let connection = Connection()
     /// "Use Mac setup" before the calendars could be read.
     @ObservationIgnored private var pendingSetup: SharedSetup?
     /// True while a setup from iCloud is put in place: nothing is sent back then.
@@ -221,6 +225,7 @@ final class PhoneModel {
         static let setupSynced = "setupSyncedAt"
         /// The work calendar's name here when last read, to notice a rename.
         static let targetSeen = "targetTitleSeen"
+        static let targetMark = "workCalendarMark"
         /// The work calendar here was picked by hand: no calendar here has the shared name.
         static let targetPicked = "targetPicked"
     }
@@ -246,6 +251,7 @@ final class PhoneModel {
         weekStart = WeekPrefs.start(in: defaults)
         sharedTarget = defaults.string(forKey: Keys.sharedTarget)
         settingsSyncedAt = defaults.object(forKey: Keys.setupSynced) as? Date
+        targetMark = defaults.data(forKey: Keys.targetMark).flatMap { try? JSONDecoder().decode(WorkCalendarMark.self, from: $0) }
         engineEnabled = onboarded
         // Build 6G: the shared setup, also before calendar access, so
         // "Use your Mac setup?" can be the first screen on a new iPhone.
@@ -270,6 +276,7 @@ final class PhoneModel {
             self?.moveReminder(reminder, to: due)
         }
         isLaunched = true
+        startConnection()
     }
 
     // MARK: Access
@@ -595,6 +602,7 @@ final class PhoneModel {
             bookReady = true
             saveBook()
         }
+        findReturnedTarget()
         let states = book.states(calendars: localCalendars, targetID: targetID)
         if book.adopt(states, calendars: localCalendars, device: Self.deviceName) { saveBook() }
         let changed = states != sourceStates
@@ -755,6 +763,7 @@ final class PhoneModel {
 
     func syncNow() {
         message = nil
+        noteOffline()
         engine?.syncNow()
     }
 
@@ -1520,11 +1529,18 @@ final class PhoneModel {
         guard writesBlocks, let targetID else { return }
         setPaused(true)
         let range = removeRange
-        do {
-            let removed = try bridge.removeAllBlocks(targetID: targetID, from: range.from, to: range.to)
-            message = "Removed \(removed) block\(removed == 1 ? "" : "s"). Holds is paused, so it won't add them back until you resume."
-        } catch {
-            message = "Couldn't remove blocks: \(error)"
+        Task { [weak self] in
+            // A pass already writing would add blocks behind the removal.
+            while self?.engine?.isPassing == true {
+                try? await Task.sleep(nanoseconds: 200_000_000)
+            }
+            guard let self else { return }
+            do {
+                let removed = try bridge.removeAllBlocks(targetID: targetID, from: range.from, to: range.to)
+                message = "Removed \(removed) block\(removed == 1 ? "" : "s"). Holds is paused, so it won't add them back until you resume."
+            } catch {
+                message = "Couldn't remove blocks: \(error)"
+            }
         }
     }
 
@@ -1706,13 +1722,70 @@ final class PhoneModel {
 
     // MARK: Engine
 
+    // MARK: Offline
+
+    /// "You’re offline…" after Sync now, for a few seconds.
+    private(set) var showsOfflineNote = false
+    @ObservationIgnored private var offlineNoteTask: Task<Void, Never>?
+
+    private func startConnection() {
+        connection.onReturn = { [weak self] in
+            self?.hideOfflineNote()
+            self?.engine?.syncNow()
+        }
+        connection.start()
+    }
+
+    private func noteOffline() {
+        guard connection.isOffline else { return }
+        showsOfflineNote = true
+        offlineNoteTask?.cancel()
+        offlineNoteTask = Task { [weak self] in
+            try? await Task.sleep(for: OfflineText.shownFor)
+            guard !Task.isCancelled else { return }
+            self?.hideOfflineNote()
+        }
+    }
+
+    private func hideOfflineNote() {
+        offlineNoteTask?.cancel()
+        offlineNoteTask = nil
+        if showsOfflineNote { showsOfflineNote = false }
+    }
+
+    // MARK: The work calendar comes back
+
+    /// Keeps what the chosen work calendar looks like, and takes it again
+    /// when the system brings it back under a new id.
+    private func findReturnedTarget() {
+        if let here = targetCalendar {
+            let mark = WorkCalendarMark(id: here.id, title: here.title, account: here.account)
+            guard mark != targetMark else { return }
+            targetMark = mark
+            defaults.set(try? JSONEncoder().encode(mark), forKey: Keys.targetMark)
+            return
+        }
+        let candidates = calendars.map {
+            WorkCalendarMark.Candidate(id: $0.id, title: $0.title, account: $0.account, isWritable: $0.isWritable)
+        }
+        guard let back = targetMark?.returned(chosenID: targetID, calendars: candidates, personal: sourceIDs) else { return }
+        targetID = back
+        defaults.set(back, forKey: Keys.target)
+        DeviceReturn.markReturned(targetID: back, defaults: defaults)
+        targetCameBack = true
+        findReturnedTarget()
+    }
+
     /// Which way the running engine was built for.
     @ObservationIgnored private var engineOnlyInGoogle = false
 
     /// The work calendar came to this iPhone or left it: the engine must not
     /// go on with the other way.
     private func followWorkCalendar() {
-        if engine != nil, engineOnlyInGoogle != worksOnlyInGoogle { restartEngine() }
+        // Without an engine one starts when Holds comes onto the screen: a
+        // background launch must not begin a normal pass.
+        if engine != nil, targetCameBack || engineOnlyInGoogle != worksOnlyInGoogle { restartEngine() }
+        targetCameBack = false
     }
 
     private func restartEngine() {

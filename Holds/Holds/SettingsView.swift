@@ -9,6 +9,16 @@ struct SettingsView: View {
     /// "Copied" on the log button for two seconds (build D1).
     @State private var logCopied = false
 
+    private var workTitle: String {
+        model.targetCalendar?.title ?? "your work calendar"
+    }
+
+    private var removeTitle: String {
+        let count = model.removeCount ?? 0
+        if count == 0 { return "No Holds blocks in \(workTitle)" }
+        return "Remove \(count) block\(count == 1 ? "" : "s") from \(workTitle)?"
+    }
+
     var body: some View {
         Form {
             // Build 10A.1, mockup S10Login4 (10): accounts first, as on iPhone.
@@ -86,6 +96,30 @@ struct SettingsView: View {
                     Text("Colleagues see this name and the time, nothing else from your calendar. Press Return to apply.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                }
+
+                // The same button and question as on iPhone.
+                Section {
+                    HStack {
+                        VStack(alignment: .leading) {
+                            Text("Remove all blocks")
+                            Text("Takes every Holds block out of \(workTitle), also the ones from your other devices. Your own events stay.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        Spacer()
+                        if model.isRemoving { ProgressView().controlSize(.small) }
+                        Button("Remove All…", role: .destructive) { model.prepareRemoveAll() }
+                            .foregroundStyle(HoldsPalette.deleteRed)
+                            .disabled(!model.hasWorkCalendar || model.isRemoving)
+                    }
+                    if let message = model.removeMessage {
+                        Text(message)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
 
                 Section("Updates") {
@@ -196,6 +230,21 @@ struct SettingsView: View {
         .onAppear { titleDraft = model.blockTitle }
         // A new name can come from the iPhone (build 6G).
         .onChange(of: model.blockTitle) { _, title in titleDraft = title }
+        .alert(removeTitle, isPresented: Binding(
+            get: { model.removeCount != nil },
+            set: { if !$0 { model.cancelRemoveAll() } }
+        )) {
+            if (model.removeCount ?? 0) > 0 {
+                Button("Remove", role: .destructive) { model.removeAll() }
+                Button("Cancel", role: .cancel) { model.cancelRemoveAll() }
+            } else {
+                Button("OK", role: .cancel) { model.cancelRemoveAll() }
+            }
+        } message: {
+            if (model.removeCount ?? 0) > 0 {
+                Text("Your own events stay untouched. If Holds still runs on another device, that device adds its blocks back.")
+            }
+        }
         // Closed only by its own buttons, so a new question is never lost.
         .sheet(item: Binding(get: { model.sourceQuestion }, set: { _ in })) { question in
             SourceQuestionSheet(model: model, question: question)

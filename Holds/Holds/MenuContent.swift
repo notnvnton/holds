@@ -72,9 +72,16 @@ struct MenuContent: View {
             if model.google.showsSignedOutCard {
                 GoogleSignedOutCard { model.signInToGoogle() }
             }
+            if model.showsOfflineNote {
+                OfflineNote()
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.07)))
+                    .transition(.opacity)
+            }
             Divider()
             footer
         }
+        .animation(.easeInOut(duration: 0.28), value: model.showsOfflineNote)
         .padding(14)
         .frame(width: 340)
         // Stage 6, first build: the details card opens inside the panel, over
@@ -190,7 +197,17 @@ struct MenuContent: View {
             CircleIconButton(systemImage: "macwindow", label: "Open in full window") {
                 openFullWindow(on: model.selectedDay)
             }
-            StatusIcon(state: model.statusKind)
+            HStack(spacing: 6) {
+                if model.statusKind == .offline {
+                    Text(OfflineText.label)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
+                        .transition(.opacity)
+                }
+                StatusIcon(state: model.statusKind)
+            }
+            .animation(.easeInOut(duration: 0.28), value: model.statusKind == .offline)
         }
     }
 
@@ -334,7 +351,7 @@ struct MenuContent: View {
 
     private var footer: some View {
         HStack(spacing: 6) {
-            Button("Sync now") { model.engine?.syncNow() }
+            Button("Sync now") { model.syncNow() }
                 .disabled(model.engine == nil || model.isPaused)
             Button(model.isPaused ? "Resume" : "Pause") { model.setPaused(!model.isPaused) }
                 .disabled(model.engine == nil)

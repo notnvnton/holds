@@ -114,6 +114,16 @@ struct CalendarWindow: View {
             }
         }
         .animation(.easeOut(duration: 0.18), value: model.quitPlace)
+        .overlay(alignment: .bottom) {
+            if model.showsOfflineNote {
+                OfflineNote()
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
+                    .shadow(color: .black.opacity(0.2), radius: 8, y: 3)
+                    .padding(.bottom, 44)
+                    .transition(.opacity.combined(with: .move(edge: .bottom)))
+            }
+        }
+        .animation(.easeInOut(duration: 0.28), value: model.showsOfflineNote)
         // The system's own right panel, like Calendar's: only in Day, where
         // there is room. 3 Days and Week need the full width.
         .inspector(isPresented: Binding(
@@ -181,10 +191,16 @@ struct CalendarWindow: View {
                     NSApp.activate()
                     openSettings()
                 } else {
-                    model.engine?.syncNow()
+                    model.syncNow()
                 }
             } label: {
-                StatusIcon(state: model.statusKind, customTooltip: false)
+                HStack(spacing: 6) {
+                    if model.statusKind == .offline {
+                        Text(OfflineText.label)
+                            .foregroundStyle(.secondary)
+                    }
+                    StatusIcon(state: model.statusKind, customTooltip: false)
+                }
             }
             .help(StatusIcon.text(for: model.statusKind)
                   + (model.statusKind == .setUp ? ". Click to open Settings." : " Click to sync now."))

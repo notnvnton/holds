@@ -25,6 +25,11 @@ public enum DeviceReturn {
         }
     }
 
+    /// The calendar came back under a new id: the same wait.
+    public static func markReturned(targetID: String, defaults: UserDefaults, now: Date = Date()) {
+        defaults.set(now, forKey: returnedKey(targetID))
+    }
+
     public static func isSettling(targetID: String, defaults: UserDefaults, now: Date = Date()) -> Bool {
         guard let returned = defaults.object(forKey: returnedKey(targetID)) as? Date else { return false }
         let since = now.timeIntervalSince(returned)

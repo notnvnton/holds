@@ -28,7 +28,17 @@ struct HomeView: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel("Settings")
                 Spacer()
-                StatusButton(model: model) { showsSettings = true }
+                HStack(spacing: 0) {
+                    if showsOffline {
+                        Text(OfflineText.label)
+                            .font(.system(size: 14))
+                            .foregroundStyle(Ink.secondary)
+                            .accessibilityHidden(true)
+                            .transition(.opacity)
+                    }
+                    StatusButton(model: model) { showsSettings = true }
+                }
+                .animation(.easeInOut(duration: 0.28), value: showsOffline)
             }
             .padding(.horizontal, -8)
 
@@ -82,6 +92,16 @@ struct HomeView: View {
                 .frame(maxWidth: .infinity)
         }
         .padding(.horizontal, 20)
+        .overlay(alignment: .bottom) {
+            if model.showsOfflineNote {
+                OfflineCard()
+                    .padding(.horizontal, 16)
+                    // The undo ring keeps its corner.
+                    .padding(.bottom, model.pendingChange == nil ? 30 : 104)
+                    .transition(.opacity.combined(with: .move(edge: .bottom)))
+            }
+        }
+        .animation(.easeInOut(duration: 0.28), value: model.showsOfflineNote)
         .confirmationDialog(
             model.seriesQuestion.map { RepeatText.title($0.title, $0.repeats) } ?? "",
             // Closing the dialog may come before the tapped button's action;
@@ -144,6 +164,11 @@ struct HomeView: View {
         }
     }
 
+    /// Not while paused or before the setup: those come first, as in the icon.
+    private var showsOffline: Bool {
+        model.connection.isOffline && model.isConfigured && !model.isPaused
+    }
+
     // MARK: Header text
 
     private var subtitle: String {
@@ -197,6 +222,33 @@ struct HomeView: View {
     }
 }
 
+/// "You’re offline" after a tap on Sync, over the day.
+private struct OfflineCard: View {
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "wifi.slash")
+                .font(.system(size: 18, weight: .medium))
+                .foregroundStyle(Ink.secondary)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(OfflineText.title)
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(Ink.primary)
+                Text(OfflineText.detail)
+                    .font(.system(size: 13))
+                    .foregroundStyle(Ink.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 13)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .shadow(color: .black.opacity(0.22), radius: 12, y: 6)
+        .accessibilityElement(children: .combine)
+    }
+}
+
 /// The sync status as a small circle. A tap syncs now, or opens Settings
 /// when there is nothing to sync yet.
 private struct StatusButton: View {
@@ -207,12 +259,13 @@ private struct StatusButton: View {
     @State private var tapped = false
 
     private enum Look {
-        case ok, updating, paused, setup, test, error(String)
+        case ok, updating, paused, setup, test, offline, error(String)
     }
 
     private var look: Look {
         guard model.isConfigured, let engine = model.engine else { return .setup }
         if model.isPaused { return .paused }
+        if model.connection.isOffline { return .offline }
         if engine.isPassing || tapped { return .updating }
         if let error = engine.lastError { return .error(error) }
         if !model.writesBlocks { return .test }
@@ -257,7 +310,7 @@ private struct StatusButton: View {
         let colors: [Color]
         switch look {
         case .ok, .updating: colors = [HoldsPalette.rgb(111, 191, 142), HoldsPalette.rgb(78, 158, 110)]
-        case .paused: colors = [HoldsPalette.rgb(150, 150, 158), HoldsPalette.rgb(120, 120, 128)]
+        case .paused, .offline: colors = [HoldsPalette.rgb(150, 150, 158), HoldsPalette.rgb(120, 120, 128)]
         case .setup, .test: colors = [HoldsPalette.amber, HoldsPalette.amber.opacity(0.8)]
         case .error: colors = [HoldsPalette.deleteRed, HoldsPalette.deleteRed.opacity(0.8)]
         }
@@ -271,6 +324,7 @@ private struct StatusButton: View {
         case .updating: Spinner()
         case .paused: Image(systemName: "pause.fill").font(.system(size: 10, weight: .bold))
         case .setup: Image(systemName: "gearshape.fill").font(.system(size: 13, weight: .semibold))
+        case .offline: Image(systemName: "wifi.slash").font(.system(size: 12, weight: .bold))
         case .test: Image(systemName: "eye.fill").font(.system(size: 11, weight: .semibold))
         case .error: Image(systemName: "exclamationmark").font(.system(size: 13, weight: .bold))
         }
@@ -284,6 +338,7 @@ private struct StatusButton: View {
         case .updating: return "Updating"
         case .paused: return "Paused. Tap to open Settings"
         case .setup: return "Finish setup. Tap to open Settings"
+        case .offline: return OfflineText.line
         case .test: return "Test mode: nothing is written. Tap to sync now"
         case .error(let text): return "Couldn't sync: \(text). Tap to try again"
         }

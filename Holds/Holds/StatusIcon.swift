@@ -11,6 +11,7 @@ struct StatusIcon: View {
         case problem(String)
         case paused
         case setUp
+        case offline
     }
 
     let state: Kind
@@ -40,6 +41,17 @@ struct StatusIcon: View {
                     .symbolRenderingMode(.palette)
                     .foregroundStyle(.white, HoldsPalette.rgb(229, 90, 82))
                     .font(.system(size: 15))
+            case .offline:
+                ZStack {
+                    Circle().fill(
+                        LinearGradient(
+                            colors: [HoldsPalette.rgb(142, 142, 152), HoldsPalette.rgb(110, 110, 120)],
+                            startPoint: .top, endPoint: .bottom))
+                    Image(systemName: "wifi.slash")
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundStyle(.white)
+                }
+                .frame(width: 18, height: 18)
             case .paused:
                 Image(systemName: "pause.circle.fill")
                     .foregroundStyle(.secondary)
@@ -64,7 +76,25 @@ struct StatusIcon: View {
         case .problem(let message): return message
         case .paused: return "Paused"
         case .setUp: return "Set up in Settings"
+        case .offline: return OfflineText.line
         }
+    }
+}
+
+/// "You’re offline…" after Sync now, in the menu bar window and over the big one.
+struct OfflineNote: View {
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "wifi.slash")
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+            Text(OfflineText.line)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .font(.callout)
+        .padding(.horizontal, 11)
+        .padding(.vertical, 8)
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -158,6 +188,7 @@ extension AppModel {
         // Still "set up" while the sync only clears a removed calendar (6V.1).
         guard isConfigured, let engine else { return .setUp }
         if engine.isPaused { return .paused }
+        if connection.isOffline { return .offline }
         if engine.isPassing { return .updating }
         if let error = engine.lastError { return .problem(error) }
         if let count = engine.heldBackDeletes {
