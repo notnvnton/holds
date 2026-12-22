@@ -21,15 +21,38 @@ final class CalendarWindowController: NSObject, NSWindowDelegate {
     private var window: NSWindow?
     private weak var model: AppModel?
 
+    private static let frameName = "HoldsCalendarWindow"
+    /// The window is on screen at its size. Before that, and while it is
+    /// taken apart, AppKit and SwiftUI resize it themselves, and those sizes
+    /// must not replace the one the person chose.
+    private var keepsFrame = false
+
+    override init() {
+        super.init()
+        // Quitting does not close the window first.
+        NotificationCenter.default.addObserver(
+            forName: NSApplication.willTerminateNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.saveFrame() }
+        }
+    }
+
     var isVisible: Bool { window?.isVisible ?? false }
 
     func show(model: AppModel) {
         self.model = model
+        let isNew = self.window == nil
         let window = self.window ?? makeWindow(model: model)
         self.window = window
         if !window.isVisible { model.windowDidOpen() }
         model.applyDockPolicy()
         window.makeKeyAndOrderFront(nil)
+        if isNew {
+            // The toolbar and the side panel join the window as it appears
+            // and can change its size once more.
+            window.setFrameUsingName(Self.frameName)
+            keepsFrame = true
+        }
         NSApp.activate()
         // The Dock icon and the menu take a moment after the switch to a
         // regular app; bring the window forward once more after that.
@@ -55,14 +78,27 @@ final class CalendarWindowController: NSObject, NSWindowDelegate {
         window.isReleasedWhenClosed = false
         window.minSize = NSSize(width: 760, height: 520)
         window.setContentSize(NSSize(width: 1180, height: 760))
-        window.delegate = self
         window.center()
         // Opens where it was last time, also after the window was let go.
-        window.setFrameAutosaveName("HoldsCalendarWindow")
+        // Saved by hand and not by autosave, which also keeps the sizes the
+        // window passes through while it is built and taken apart.
+        window.setFrameUsingName(Self.frameName)
+        window.delegate = self
         return window
     }
 
+    private func saveFrame() {
+        guard keepsFrame, let window, !window.styleMask.contains(.fullScreen) else { return }
+        window.saveFrame(usingName: Self.frameName)
+    }
+
+    func windowDidEndLiveResize(_ notification: Notification) { saveFrame() }
+
+    func windowDidMove(_ notification: Notification) { saveFrame() }
+
     func windowWillClose(_ notification: Notification) {
+        saveFrame()
+        keepsFrame = false
         // Leaves the Dock unless the person keeps Holds there.
         model?.windowDidClose()
         model?.applyDockPolicy()
@@ -72,7 +108,12 @@ final class CalendarWindowController: NSObject, NSWindowDelegate {
         // again in between, it stays.
         guard let closing = notification.object as? NSWindow, closing === window else { return }
         DispatchQueue.main.async { [weak self] in
-            guard let self, self.window === closing, !closing.isVisible else { return }
+            guard let self, self.window === closing else { return }
+            // Opened again in between: its size counts again.
+            guard !closing.isVisible else {
+                self.keepsFrame = true
+                return
+            }
             closing.delegate = nil
             closing.contentViewController = nil
             self.window = nil

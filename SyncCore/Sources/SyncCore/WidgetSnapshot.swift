@@ -364,14 +364,16 @@ public struct WidgetSetup: Codable, Equatable, Sendable {
     public var keys: [String: String]
     /// The keys of `sourceIDs`: whose blocks count as this person's.
     public var visibleKeys: [String]
-    public var targetID: String
+    /// nil: this device has the work calendar only through the sign-in, and
+    /// the widget knows its meetings from what the app leaves.
+    public var targetID: String?
     public var blockTitle: String
     public var skipAllDay: Bool
     public var skipFree: Bool
     public var skipDeclined: Bool
     public var showReminders: Bool
 
-    public init(sourceIDs: [String], keys: [String: String], visibleKeys: [String], targetID: String,
+    public init(sourceIDs: [String], keys: [String: String], visibleKeys: [String], targetID: String?,
                 blockTitle: String, skipAllDay: Bool, skipFree: Bool, skipDeclined: Bool, showReminders: Bool) {
         self.sourceIDs = sourceIDs
         self.keys = keys

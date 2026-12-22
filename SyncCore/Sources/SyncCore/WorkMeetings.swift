@@ -19,6 +19,11 @@ public enum WorkMeetings {
     /// an hour apart, the device is the fresher of the two.
     public static let maxAge: TimeInterval = 20 * 60
 
+    /// How long a read stays on screen when the device has no copy of the
+    /// work calendar: nothing fresher can take its place, so the last known
+    /// day is better than an empty one.
+    public static let aloneMaxAge: TimeInterval = 24 * 3600
+
     /// How long a read's working locations stay on screen. The device has
     /// none of its own to fall back on, and a day's place rarely changes:
     /// the worst case is yesterday's word until Holds reads Google again.
@@ -51,7 +56,8 @@ public enum WorkMeetings {
     /// A meeting from Google that the device already has keeps the device's
     /// id and handle, so its card, its answers and "Edit in work calendar"
     /// work as before. Found by the iCalendar UID and the start.
-    public static func merge(device: [TargetEvent], google: Read?, now: Date = Date()) -> [TargetEvent] {
+    public static func merge(device: [TargetEvent], google: Read?, now: Date = Date(),
+                             maxAge: TimeInterval = WorkMeetings.maxAge) -> [TargetEvent] {
         guard let google, now.timeIntervalSince(google.readAt) <= maxAge else { return device }
         let atGoogle = Set(google.events.compactMap(\.externalID).filter { !$0.isEmpty })
         let kept = device.filter { event in
@@ -75,6 +81,14 @@ public enum WorkMeetings {
             return joined
         }
         return kept + fresh
+    }
+
+    /// When the blocks of a read are. A device without the work calendar
+    /// uses them to keep showing a plan as blocked after the read itself is
+    /// too old for its meetings.
+    public static func blockIntervals(_ read: Read?, now: Date = Date()) -> Set<Interval> {
+        guard let read, now.timeIntervalSince(read.readAt) <= aloneMaxAge else { return [] }
+        return Set(read.events.filter { Marker(notes: $0.notes) != nil }.map(\.interval))
     }
 
     private struct Key: Hashable {

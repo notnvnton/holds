@@ -27,6 +27,9 @@ public struct RemoteApplied: Equatable, Sendable {
     public var deletedIntervals: [Interval] = []
     /// Why the write stopped before the end, in plain words for the log.
     public var stopped: String?
+    /// It stopped only at Holds' own limit for one pass: the account would
+    /// take more right away.
+    public var hasMore = false
 
     public init() {}
 
@@ -42,8 +45,11 @@ public protocol WorkCalendarRemote: AnyObject {
     /// and the account must not say that blocks go through it.
     /// `fresh`: right before a write. A read kept from earlier passes may miss
     /// a block another device just put in, and planning on it would add a second.
+    /// `only`: this device has no copy of the work calendar. There is nothing
+    /// to compare the account with, so the person's own choice of account
+    /// decides, and the answer is never `useDevice`.
     func readWorkCalendar(from: Date, to: Date, deviceExternalIDs: Set<String>, willWrite: Bool,
-                          fresh: Bool) async -> RemoteRead
+                          fresh: Bool, only: Bool) async -> RemoteRead
     /// Carries out `plan` on the events of the last read, one write at a time.
     func applyBlocks(_ plan: SyncPlan, blockTitle: String) async -> RemoteApplied
 }

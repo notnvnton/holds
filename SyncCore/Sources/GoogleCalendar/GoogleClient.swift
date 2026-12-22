@@ -289,6 +289,37 @@ public actor GoogleClient {
 
     // MARK: Blocks
 
+    /// Every event that may be a block between two dates, for Remove all
+    /// blocks. Series come back as one entry each: a block is always a single
+    /// event, so unfolding a year of meetings would only cost traffic. Google's
+    /// text search is not used: how it splits the marker is not documented,
+    /// and a block it missed would stay behind.
+    func blockCandidates(accessToken: String, from: Date, to: Date) async throws -> [WindowEvent] {
+        var events: [WindowEvent] = []
+        var pageToken: String?
+        for _ in 0..<WorkWindow.pageLimit {
+            var query: [(String, String)] = [
+                ("timeMin", Invitation.rfc3339(from)),
+                ("timeMax", Invitation.rfc3339(to)),
+                ("singleEvents", "false"),
+                ("maxResults", "2500"),
+                ("maxAttendees", "1"),
+                ("fields", WorkWindow.blockFields),
+            ]
+            if let pageToken { query.append(("pageToken", pageToken)) }
+            let url = try GoogleURL.make("https://www.googleapis.com/calendar/v3/calendars/primary/events", query: query)
+            var request = URLRequest(url: url)
+            request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
+            let (data, response) = try await send(request)
+            guard response.statusCode == 200 else { throw GoogleError.badResponse(status: response.statusCode) }
+            let page = try WorkWindow.page(from: data)
+            events += page.events
+            guard let next = page.nextPageToken else { return events }
+            pageToken = next
+        }
+        throw GoogleError.tooManyEvents
+    }
+
     /// A new block in the main calendar: the title, the Holds marker as plain
     /// text, no guests and no reminders (reminders.useDefault false without
     /// overrides: "no reminders are set", Events reference). Returns Google's id.

@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Observation
 import SyncCore
@@ -19,6 +20,22 @@ public enum GoogleStatus: Equatable, Sendable {
 /// real work calendar before it writes there.
 public enum GoogleBlockWrites {
     public static let enabled = true
+    /// The same switch for a device that has the work calendar only in
+    /// Google. Off: such a device plans and logs, and writes nothing.
+    public static let enabledWithoutDevice = false
+}
+
+/// What Remove all blocks did at Google.
+public struct BlocksRemoval: Equatable, Sendable {
+    public var removed = 0
+    /// Blocks still there; nil when Google could not be read.
+    public var left: Int?
+    /// Why it stopped, in plain words for the log.
+    public var stopped: String?
+
+    public init() {}
+
+    public var isComplete: Bool { left == 0 && stopped == nil }
 }
 
 /// Work meetings from Google in the grid. Kept as a switch: turned off,
@@ -44,6 +61,16 @@ public enum BlockPath: Equatable, Sendable {
         case .google: return "straight into Google"
         case .notAnswering: return "through this device, Google isn't answering"
         case .otherAccount: return "through this device, this account is another calendar"
+        }
+    }
+
+    /// The same without a work calendar on this device: nothing takes over.
+    var logTextWithoutDevice: String {
+        switch self {
+        case .device: return "nowhere for now"
+        case .google: return "straight into Google"
+        case .notAnswering: return "nowhere for now, Google isn't answering"
+        case .otherAccount: return "nowhere, this is not the account chosen for work"
         }
     }
 }
@@ -95,6 +122,21 @@ public final class GoogleAccount {
     public private(set) var log: [GoogleLogEntry] = []
     /// Which way blocks go right now, for the words under Accounts.
     public private(set) var blockPath: BlockPath = .device
+    /// The account whose main calendar is the work calendar of this device,
+    /// chosen by the person for a device without a copy of its own. Stays
+    /// through a sign-out, so Holds knows blocks have nowhere to go. Never
+    /// shared with other devices and never logged. Only a salted fingerprint:
+    /// the address itself stays in the Keychain.
+    private var workAccount: String?
+
+    /// The person chose an account to be this device's work calendar.
+    public var hasWorkAccount: Bool { workAccount != nil }
+
+    /// The signed-in address, for the screens.
+    public var signedInAddress: String? {
+        if case .signedIn(let account) = status { return account }
+        return nil
+    }
 
     private let config: GoogleClientConfig?
     private let client: GoogleClient?
@@ -132,6 +174,7 @@ public final class GoogleAccount {
 
     enum Keys {
         static let cardDismissed = "holds.google.cardDismissed"
+        static let workAccount = "holds.google.workAccount"
         /// Kept by the first 10A.1 builds; now in memory only (review, 1).
         static let oldDPoPRefused = "holds.google.dpopRefused"
     }
@@ -153,6 +196,7 @@ public final class GoogleAccount {
         self.now = now
         client = config.map { GoogleClient(config: $0, transport: transport, now: now) }
         cardDismissed = defaults.bool(forKey: Keys.cardDismissed)
+        workAccount = defaults.string(forKey: Keys.workAccount)
         defaults.removeObject(forKey: Keys.oldDPoPRefused)
         status = config == nil ? .unavailable : .signedOut
         if config != nil { reload() }
@@ -656,6 +700,41 @@ public final class GoogleAccount {
 
     // MARK: Work calendar
 
+    /// "This account is my work calendar", from a button only. False when
+    /// nobody is signed in or the address is not known yet: without it Holds
+    /// could not tell this account from another one later.
+    @discardableResult
+    public func useAsWorkCalendar() -> Bool {
+        guard case .signedIn(let account) = status, AccountAddress.isAddress(account) else { return false }
+        let mark = Self.fingerprint(account, salt: UUID().uuidString)
+        workAccount = mark
+        defaults.set(mark, forKey: Keys.workAccount)
+        lastWindow = nil
+        note("this account is the work calendar of this device")
+        return true
+    }
+
+    public func stopUsingAsWorkCalendar() {
+        guard workAccount != nil else { return }
+        workAccount = nil
+        defaults.removeObject(forKey: Keys.workAccount)
+        lastWindow = nil
+        note("this account is no longer the work calendar of this device")
+    }
+
+    /// Signed in with the very account the person chose for work.
+    public var isWorkAccountSignedIn: Bool {
+        guard case .signedIn(let account) = status, let workAccount,
+              let salt = workAccount.split(separator: ":").first else { return false }
+        return Self.fingerprint(account, salt: String(salt)) == workAccount
+    }
+
+    /// "<salt>:<SHA-256 of salt and the address in lower case, in hex>".
+    static func fingerprint(_ address: String, salt: String) -> String {
+        let digest = SHA256.hash(data: Data((salt + address.lowercased()).utf8))
+        return salt + ":" + digest.map { String(format: "%02x", $0) }.joined()
+    }
+
     /// Reads Google this many times without an answer before Holds blocks
     /// through the device instead: about 15 minutes on the Mac's timer.
     /// Before that a failed read means "no pass".
@@ -671,6 +750,13 @@ public final class GoogleAccount {
     /// instead of reading Google again; any write of Holds drops it.
     @ObservationIgnored private var lastWindow: (events: [WindowEvent], at: Date, from: Date)?
     @ObservationIgnored private var readFailures = 0
+    /// The last read was for a device without its own work calendar.
+    @ObservationIgnored private var windowIsOnly = false
+    @ObservationIgnored private var pathIsOnly = false
+    /// Why the last read failed, so a long silence fills one line of the log
+    /// and not all of it.
+    @ObservationIgnored private var lastReadFailure: String?
+    @ObservationIgnored var writesWithoutDevice = GoogleBlockWrites.enabledWithoutDevice
     /// Own blocks already asked to drop the calendar's reminder in this
     /// launch: asked once each, so nothing can rewrite them in a loop.
     @ObservationIgnored private var silenced: Set<String> = []
@@ -700,13 +786,19 @@ public final class GoogleAccount {
     /// device's work calendar, or when Google has not answered several times
     /// in a row. Writes one line to the log only when the numbers change.
     public func readWorkCalendar(from: Date, to: Date, deviceExternalIDs: Set<String>,
-                                 willWrite: Bool, fresh: Bool = false) async -> RemoteRead {
+                                 willWrite: Bool, fresh: Bool = false, only: Bool = false) async -> RemoteRead {
         reloadIfNeeded()
         guard let client, case .signedIn = status else {
             readFailures = 0
-            setPath(.device)
+            setPath(.device, only: only)
             showMeetings(nil)
-            return .useDevice
+            return only ? .skip(reason: "not signed in to Google") : .useDevice
+        }
+        // Another account must not get the blocks: it may be a private one.
+        if only, !isWorkAccountSignedIn {
+            setPath(.otherAccount, only: true)
+            showMeetings(nil)
+            return .skip(reason: "signed in with another account than the one chosen for work")
         }
         // From the start of today, so the day on screen comes from one place.
         // The planner still gets only what overlaps its own window, as the
@@ -733,15 +825,25 @@ public final class GoogleAccount {
                 readAt = now()
                 lastWindow = (read.events, readAt, readFrom)
                 readFailures = 0
+                lastReadFailure = nil
             } catch GoogleError.signedOut {
-                setPath(.device)
+                setPath(.device, only: only)
                 showMeetings(nil)
-                return .useDevice
+                return only ? .skip(reason: "Google ended the sign-in") : .useDevice
             } catch GoogleError.cancelled {
                 return .skip(reason: "signed in or out meanwhile")
             } catch {
                 let failure = error as? GoogleError ?? .network
                 readFailures += 1
+                if only {
+                    // The last meetings stay: this device has nothing fresher.
+                    if readFailures >= Self.failuresBeforeDevice { setPath(.notAnswering, only: true) }
+                    if lastReadFailure != failure.logText {
+                        lastReadFailure = failure.logText
+                        note("read failed (\(failure.logText)), blocks stay as they are")
+                    }
+                    return .skip(reason: "Google didn't answer")
+                }
                 if readFailures >= Self.failuresBeforeDevice {
                     setPath(willWrite ? .notAnswering : .device)
                     showMeetings(nil)
@@ -754,11 +856,18 @@ public final class GoogleAccount {
         let inPass = events.filter { $0.interval.overlaps(start: from, end: to) }
         let same = WorkWindow.sameCalendar(device: deviceExternalIDs, google: Set(inPass.compactMap(\.iCalUID)))
         let targets = WorkWindow.targets(inPass)
-        let line = "read: \(inPass.count) events, blocks \(PlanShape.blockCount(targets)), \(same.rawValue), "
+        let line = "read: \(inPass.count) events, blocks \(PlanShape.blockCount(targets)), \(only ? "no copy on this device" : same.rawValue), "
             + "kinds: \(WorkWindow.typeCounts(events)), places: \(WorkWindow.placeCounts(events))"
         if line != lastReadLine {
             lastReadLine = line
             note(line)
+        }
+        windowIsOnly = only
+        if only {
+            setPath(willWrite ? .google : .device, only: true)
+            await readPastPlaces(client: client, today: windowFrom)
+            showMeetings(events, from: windowFrom, to: to, at: readAt)
+            return .target(targets)
         }
         switch same {
         case .same:
@@ -786,6 +895,10 @@ public final class GoogleAccount {
         var done = RemoteApplied()
         guard let client, case .signedIn = status, let window = lastWindow else {
             done.stopped = "no fresh read of Google"
+            return done
+        }
+        if windowIsOnly, !(writesWithoutDevice && isWorkAccountSignedIn) {
+            done.stopped = "writing without a work calendar on this device is off"
             return done
         }
         let byID = Dictionary(window.events.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
@@ -864,10 +977,86 @@ public final class GoogleAccount {
         }
 
         done.stopped = stop
+        done.hasMore = stop == limit
         if done.wroteSomething || done.skipped > 0 || stop != nil { lastWindow = nil }
         if done.skipped > 0 { note("\(done.skipped) block(s) left for the next pass: changed meanwhile or not Holds' own") }
         if let stop { note("writing stopped: \(stop)") }
         return done
+    }
+
+    // MARK: Remove all blocks
+
+    /// How many blocks Holds has in the chosen work account between two
+    /// dates; nil when Google can't be read.
+    public func countOwnBlocks(from: Date, to: Date) async -> Int? {
+        do {
+            return try await ownBlocks(from: from, to: to).count
+        } catch {
+            note("blocks not counted (\((error as? GoogleError ?? .network).logText))")
+            return nil
+        }
+    }
+
+    /// Deletes Holds' own blocks from the chosen work account, by the same
+    /// rule as a pass (`WorkWindow.isOwnBlock`). A block changed since the
+    /// read is read again once. The answer says how many are left, so nobody
+    /// is signed out while blocks stay behind without a word.
+    public func removeOwnBlocks(from: Date, to: Date) async -> BlocksRemoval {
+        var result = BlocksRemoval()
+        guard writesWithoutDevice else {
+            result.stopped = "writing without a work calendar on this device is off"
+            return result
+        }
+        guard let client else {
+            result.stopped = "no Google sign-in"
+            return result
+        }
+        #if os(iOS)
+        // Leaving Holds half way must not leave half of the blocks behind.
+        let time = BackgroundTime()
+        defer { time.end() }
+        #endif
+        let started = generation
+        rounds: for _ in 0..<2 {
+            let blocks: [WindowEvent]
+            do {
+                blocks = try await ownBlocks(from: from, to: to)
+            } catch {
+                result.stopped = (error as? GoogleError ?? .network).logText
+                break rounds
+            }
+            var left = blocks.count
+            result.left = left
+            for event in blocks {
+                guard let etag = event.etag else { continue }
+                switch await attempt(started, { try await client.deleteBlock(accessToken: $0, eventID: event.id, etag: etag) }) {
+                case .done:
+                    result.removed += 1
+                    left -= 1
+                    result.left = left
+                case .skip:
+                    continue
+                case .stop(let reason):
+                    result.stopped = reason
+                    break rounds
+                }
+            }
+            if left == 0 { break rounds }
+        }
+        lastWindow = nil
+        if result.stopped == nil, let left = result.left, left > 0 { result.stopped = "some blocks changed meanwhile" }
+        var text = "remove all blocks: removed \(result.removed)"
+        if let left = result.left { text += ", left \(left)" }
+        if let stopped = result.stopped { text += ", stopped: \(stopped)" }
+        note(text)
+        return result
+    }
+
+    private func ownBlocks(from: Date, to: Date) async throws -> [WindowEvent] {
+        guard let client, isWorkAccountSignedIn else { throw GoogleError.signedOut }
+        return try await withToken { token in
+            try await client.blockCandidates(accessToken: token, from: from, to: to)
+        }.filter(WorkWindow.isOwnBlock)
     }
 
     private enum WriteOutcome {
@@ -936,10 +1125,11 @@ public final class GoogleAccount {
         if changed { onMeetings?() }
     }
 
-    private func setPath(_ path: BlockPath) {
-        guard path != blockPath else { return }
-        blockPath = path
-        note("blocks go \(path.logText)")
+    private func setPath(_ path: BlockPath, only: Bool = false) {
+        guard path != blockPath || only != pathIsOnly else { return }
+        if path != blockPath { blockPath = path }
+        pathIsOnly = only
+        note("blocks go \(only ? path.logTextWithoutDevice : path.logText)")
     }
 
     /// Back to the device's calendar after a sign-out or an ended sign-in.
@@ -949,6 +1139,7 @@ public final class GoogleAccount {
         pastPlacesUntil = nil
         pastPlacesTried = nil
         readFailures = 0
+        lastReadFailure = nil
         silenced = []
         lastReadLine = nil
         blockPath = .device

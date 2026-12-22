@@ -165,7 +165,8 @@ enum WidgetReader {
         let target = WorkMeetings.merge(device: read.target, google: google, now: now)
         let withGoogle = google.map { now.timeIntervalSince($0.readAt) <= WorkMeetings.maxAge } ?? false
         let items = DayModel.items(sources: read.sources, target: target,
-                                   settings: setup.settings(from: today, to: end), from: today, to: end)
+                                   settings: setup.settings(from: today, to: end), from: today, to: end,
+                                   extraBlocks: setup.targetID == nil ? WorkMeetings.blockIntervals(google, now: now) : [])
         // An empty answer is not "no events": the system can lose calendars
         // for a moment. The app's day stays while it still has rows to come.
         if items.isEmpty, let kept, kept.items.contains(where: { $0.status != .reminder && $0.end > now }) {

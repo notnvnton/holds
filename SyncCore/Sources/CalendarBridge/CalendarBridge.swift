@@ -141,10 +141,12 @@ public final class CalendarBridge {
     /// `keys` turns a calendar id into the key of its source, which goes into
     /// `SourceEvent.sourceID` and so into the marker (build 6V). A calendar
     /// without a key keeps its own id, as before.
-    public func snapshot(sourceIDs: [String], keys: [String: String] = [:], targetID: String, from: Date,
+    /// `targetID` nil: this device has no copy of the work calendar. The
+    /// target comes back empty and must not be planned against.
+    public func snapshot(sourceIDs: [String], keys: [String: String] = [:], targetID: String?, from: Date,
                          to: Date) throws -> Snapshot {
-        guard !sourceIDs.contains(targetID) else { throw BridgeError.targetIsAlsoSource }
-        let targetCalendar = try calendar(id: targetID)
+        if let targetID, sourceIDs.contains(targetID) { throw BridgeError.targetIsAlsoSource }
+        let work = try targetID.map { (id: $0, calendar: try calendar(id: $0)) }
 
         var sources: [SourceEvent] = []
         for sourceID in sourceIDs {
@@ -186,6 +188,11 @@ public final class CalendarBridge {
             }
         }
 
+        guard let work else {
+            return Snapshot(sources: sources, target: [], targetTitle: "", handles: [:])
+        }
+        let targetCalendar = work.calendar
+
         var target: [TargetEvent] = []
         var handles: [String: EKEvent] = [:]
         var externalIDs = Set<String>()
@@ -213,7 +220,7 @@ public final class CalendarBridge {
                 notes: Self.marker(of: event) != nil ? event.notes : nil,
                 isAllDay: event.isAllDay,
                 ref: event.eventIdentifier.map {
-                    EventRef(calendarID: targetID, eventID: $0, occurrenceStart: event.startDate)
+                    EventRef(calendarID: work.id, eventID: $0, occurrenceStart: event.startDate)
                 },
                 myAnswer: Self.myAnswer(event),
                 externalID: event.calendarItemExternalIdentifier.map { Self.baseUID($0) }

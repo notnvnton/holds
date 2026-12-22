@@ -367,6 +367,7 @@ final class PhoneModel {
             )
         }
         updateSources()
+        followWorkCalendar()
         // The widget follows every change while Holds is on screen: those
         // redraws cost the widget nothing (build 5B). In the background it
         // gets one snapshot after the pass instead.
@@ -505,8 +506,32 @@ final class PhoneModel {
     /// Stage 7, build 7A (Anton 2026-11-29 22:03): Holds writes blocks to
     /// the work calendar chosen, any name; Remove all blocks works there too.
     var writesBlocks: Bool {
-        targetCalendar != nil
+        hasWorkCalendar
     }
+
+    /// This iPhone has no copy of the work calendar, and the person chose the
+    /// Google account to be it. A calendar on the device always comes first.
+    var worksOnlyInGoogle: Bool {
+        targetCalendar == nil && google.hasWorkAccount
+    }
+
+    var hasWorkCalendar: Bool {
+        targetCalendar != nil || worksOnlyInGoogle
+    }
+
+    /// The device calendar to read work meetings from; nil with none.
+    private var readTargetID: String? {
+        targetCalendar?.id
+    }
+
+    /// Without a device copy the last read from Google stays on screen longer.
+    private var meetingsMaxAge: TimeInterval {
+        worksOnlyInGoogle ? WorkMeetings.aloneMaxAge : WorkMeetings.maxAge
+    }
+
+    /// What the engine keeps its own notes under when no device calendar
+    /// gives it a name.
+    private static let googleTargetID = "google-primary"
 
     /// Blocks can go only into a calendar Holds may write to.
     var targetChoices: [PhoneCalendar] {
@@ -660,13 +685,13 @@ final class PhoneModel {
     }
 
     var isConfigured: Bool {
-        access == .full && targetCalendar != nil && !activeSourceIDs.isEmpty
+        access == .full && hasWorkCalendar && !activeSourceIDs.isEmpty
     }
 
     /// Build 6V.1: the sync also runs with no personal calendar left, while
     /// the blocks of a removed one may still sit in the work calendar.
     var needsEngine: Bool {
-        access == .full && targetCalendar != nil && (!activeSourceIDs.isEmpty || !book.removedKeys.isEmpty)
+        access == .full && hasWorkCalendar && (!activeSourceIDs.isEmpty || !book.removedKeys.isEmpty)
     }
 
     // MARK: Choices, shared by onboarding and Settings
@@ -674,6 +699,8 @@ final class PhoneModel {
     func setTarget(_ id: String) {
         if let key = sourceKeys[id] { book.remove(key) }
         targetID = id
+        // A calendar on this iPhone takes over from the account.
+        google.stopUsingAsWorkCalendar()
         if let title = calendars.first(where: { $0.id == id })?.title { pickTarget(title) }
         commitSources()
     }
@@ -748,7 +775,7 @@ final class PhoneModel {
     /// that gets a block (shown as pairs, whether its block exists yet or
     /// not), and how many blocks adding will create.
     func preparePreview() {
-        guard isConfigured, let targetID else {
+        guard isConfigured else {
             previewPairs = []
             previewCount = 0
             previewNewCount = 0
@@ -757,16 +784,18 @@ final class PhoneModel {
         let now = Date()
         let end = now.addingTimeInterval(Double(Self.daysAhead) * 86_400)
         do {
-            let snapshot = try bridge.snapshot(sourceIDs: activeSourceIDs, keys: sourceKeys, targetID: targetID, from: now, to: end)
+            let snapshot = try bridge.snapshot(sourceIDs: activeSourceIDs, keys: sourceKeys, targetID: readTargetID, from: now, to: end)
             let window = settings(from: now, to: end)
+            let target = worksOnlyInGoogle
+                ? WorkMeetings.merge(device: [], google: google.meetings, maxAge: meetingsMaxAge) : snapshot.target
             // DayModel marks each personal plan blocked, pending or skipped by a rule.
-            let plans = DayModel.items(sources: snapshot.sources, target: snapshot.target, settings: window, from: now, to: end)
+            let plans = DayModel.items(sources: snapshot.sources, target: target, settings: window, from: now, to: end)
                 .filter { $0.kind == .personal(.blocked) || $0.kind == .personal(.pending) }
             previewCount = plans.count
             previewPairs = plans.prefix(3).map {
                 PreviewPair(title: $0.title.isEmpty ? "(No title)" : $0.title, interval: $0.interval)
             }
-            previewNewCount = SyncPlanner.plan(sources: snapshot.sources, target: snapshot.target, settings: window).create.count
+            previewNewCount = SyncPlanner.plan(sources: snapshot.sources, target: target, settings: window).create.count
             message = nil
         } catch {
             previewPairs = []
@@ -788,7 +817,9 @@ final class PhoneModel {
         if let engine {
             await engine.runOnce(.start, deferDeletes: false)
         }
-        if writesBlocks, let targetID {
+        if worksOnlyInGoogle {
+            addedCount = engine?.lastChanges.created ?? 0
+        } else if writesBlocks, let targetID {
             let after = (try? bridge.countBlocks(targetID: targetID, from: Date(), to: end)) ?? before
             addedCount = max(after - before, 0)
         } else {
@@ -858,10 +889,10 @@ final class PhoneModel {
     /// One stretch of My day, merged as on the Mac: each personal plan once,
     /// with its block as a status. nil when the calendars could not be read.
     func dayItems(from start: Date, to end: Date) -> [DayItem]? {
-        guard access == .full, let targetID, targetCalendar != nil else { return [] }
+        guard access == .full, hasWorkCalendar else { return [] }
         do {
-            let snapshot = try bridge.snapshot(sourceIDs: activeSourceIDs, keys: sourceKeys, targetID: targetID, from: start, to: end)
-            let target = WorkMeetings.merge(device: snapshot.target, google: google.meetings)
+            let snapshot = try bridge.snapshot(sourceIDs: activeSourceIDs, keys: sourceKeys, targetID: readTargetID, from: start, to: end)
+            let target = WorkMeetings.merge(device: snapshot.target, google: google.meetings, maxAge: meetingsMaxAge)
             answerOverrides.prune(target: target)
             return DayModel.items(sources: snapshot.sources, target: target,
                                   settings: settings(from: start, to: end), from: start, to: end,
@@ -1014,8 +1045,8 @@ final class PhoneModel {
     }
 
     private func meetingCard(_ item: DayItem, _ meeting: MeetingInfo) -> EventDetails {
-        EventDetails(item: item, meeting: meeting, calendarTitle: targetCalendar?.title ?? "",
-                     accountTitle: targetCalendar?.account ?? "")
+        EventDetails(item: item, meeting: meeting, calendarTitle: targetCalendar?.title ?? (worksOnlyInGoogle ? "Google" : ""),
+                     accountTitle: targetCalendar?.account ?? google.signedInAddress ?? "")
     }
 
     /// A line in the details: the sheet closes first, then the action runs
@@ -1228,11 +1259,11 @@ final class PhoneModel {
         case .background: state = "in background"
         @unknown default: state = "unknown"
         }
-        guard let targetID else { return "Phone \(lock), \(state), no work calendar" }
+        guard hasWorkCalendar else { return "Phone \(lock), \(state), no work calendar" }
         let now = Date()
         let end = now.addingTimeInterval(Double(Self.daysAhead) * 86_400)
         do {
-            let snapshot = try bridge.snapshot(sourceIDs: activeSourceIDs, keys: sourceKeys, targetID: targetID, from: now, to: end)
+            let snapshot = try bridge.snapshot(sourceIDs: activeSourceIDs, keys: sourceKeys, targetID: readTargetID, from: now, to: end)
             let perCalendar = activeSourceIDs.map { id in
                 let title = calendars.first { $0.id == id }?.title ?? "?"
                 let count = snapshot.sources.filter { $0.sourceID == sourceKeys[id] && !$0.hasHoldsMarker }.count
@@ -1387,10 +1418,10 @@ final class PhoneModel {
 
     /// Today and tomorrow for the My day widget, from the same rows My day shows.
     func publishWidget() {
-        guard isOnboarded, isConfigured, let targetID else { return }
+        guard isOnboarded, isConfigured else { return }
         // Build 6K: the widget reads the day itself, by the same setup.
         WidgetSnapshotStore.saveSetup(WidgetSetup(
-            sourceIDs: activeSourceIDs, keys: sourceKeys, visibleKeys: activeKeys, targetID: targetID,
+            sourceIDs: activeSourceIDs, keys: sourceKeys, visibleKeys: activeKeys, targetID: readTargetID,
             blockTitle: blockTitle, skipAllDay: skipAllDay, skipFree: skipFree, skipDeclined: skipDeclined,
             showReminders: showReminders))
         let calendar = Calendar.current
@@ -1458,6 +1489,18 @@ final class PhoneModel {
 
     /// Counts the blocks first, for the question.
     func prepareRemoveAll() {
+        if worksOnlyInGoogle {
+            let range = removeRange
+            Task { [weak self] in
+                guard let self else { return }
+                if let count = await google.countOwnBlocks(from: range.from, to: range.to) {
+                    removeCount = count
+                } else {
+                    message = "Couldn't reach Google to count the blocks. Try again."
+                }
+            }
+            return
+        }
         guard writesBlocks, let targetID else { return }
         let range = removeRange
         removeCount = (try? bridge.countBlocks(targetID: targetID, from: range.from, to: range.to)) ?? 0
@@ -1470,6 +1513,10 @@ final class PhoneModel {
     /// Pauses first: a running engine would put the blocks straight back.
     func removeAll() {
         removeCount = nil
+        if worksOnlyInGoogle {
+            removeAllAtGoogle()
+            return
+        }
         guard writesBlocks, let targetID else { return }
         setPaused(true)
         let range = removeRange
@@ -1478,6 +1525,27 @@ final class PhoneModel {
             message = "Removed \(removed) block\(removed == 1 ? "" : "s"). Holds is paused, so it won't add them back until you resume."
         } catch {
             message = "Couldn't remove blocks: \(error)"
+        }
+    }
+
+    private func removeAllAtGoogle() {
+        setPaused(true)
+        let range = removeRange
+        Task { [weak self] in
+            // A pass already writing would add blocks behind the removal.
+            while self?.engine?.isPassing == true {
+                try? await Task.sleep(nanoseconds: 200_000_000)
+            }
+            guard let self else { return }
+            let done = await google.removeOwnBlocks(from: range.from, to: range.to)
+            let removed = "Removed \(done.removed) block\(done.removed == 1 ? "" : "s")."
+            if done.isComplete {
+                message = removed + " Holds is paused, so it won't add them back until you resume."
+            } else if let left = done.left {
+                message = removed + " \(left) \(left == 1 ? "is" : "are") still there. Try again."
+            } else {
+                message = "Couldn't reach Google. No blocks were removed."
+            }
         }
     }
 
@@ -1638,24 +1706,38 @@ final class PhoneModel {
 
     // MARK: Engine
 
+    /// Which way the running engine was built for.
+    @ObservationIgnored private var engineOnlyInGoogle = false
+
+    /// The work calendar came to this iPhone or left it: the engine must not
+    /// go on with the other way.
+    private func followWorkCalendar() {
+        if engine != nil, engineOnlyInGoogle != worksOnlyInGoogle { restartEngine() }
+    }
+
     private func restartEngine() {
         // A new choice of calendars, block name or rules changes My day too.
         dayStore.reloadAll()
         stopEngine()
-        guard engineEnabled, needsEngine, let targetID else { return }
+        engineOnlyInGoogle = worksOnlyInGoogle
+        DeviceReturn.note(onlyThroughAccount: worksOnlyInGoogle, targetID: readTargetID, defaults: defaults)
+        guard engineEnabled, needsEngine,
+              let engineTarget = readTargetID ?? (worksOnlyInGoogle ? Self.googleTargetID : nil)
+        else { return }
         let config = EngineConfig(
             sourceIDs: activeSourceIDs,
             sourceKeys: sourceKeys,
             removedSourceIDs: book.removedKeys,
             visibleSourceIDs: Array(book.visibleSourceIDs(sourceStates, calendars: localCalendars, targetID: targetID)),
-            targetID: targetID,
+            targetID: engineTarget,
             blockTitle: blockTitle,
             days: Self.daysAhead,
             skipAllDay: skipAllDay,
             skipFree: skipFree,
             skipDeclined: skipDeclined,
             writes: writesBlocks,
-            remoteWrites: GoogleBlockWrites.enabled,
+            remoteWrites: worksOnlyInGoogle ? GoogleBlockWrites.enabledWithoutDevice : GoogleBlockWrites.enabled,
+            onlyRemote: worksOnlyInGoogle,
             schedulerIdentifier: "de.ahodge.holds.phone.sync"
         )
         let newEngine = SyncEngine(bridge: bridge, config: config)

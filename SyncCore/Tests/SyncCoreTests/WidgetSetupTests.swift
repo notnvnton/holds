@@ -34,6 +34,17 @@ final class WidgetSetupTests: XCTestCase {
         XCTAssertNil(item.reminderID)
     }
 
+    /// The setup an older Holds left names a work calendar; a device without
+    /// one leaves it out.
+    func testReadsAnOldSetupAndOneWithoutAWorkCalendar() throws {
+        let old = #"{"sourceIDs":["a"],"keys":{"a":"k"},"visibleKeys":["k"],"targetID":"cal-work","blockTitle":"Busy","skipAllDay":true,"skipFree":true,"skipDeclined":true,"showReminders":false}"#
+        XCTAssertEqual(try JSONDecoder().decode(WidgetSetup.self, from: Data(old.utf8)).targetID, "cal-work")
+        var alone = setup
+        alone.targetID = nil
+        let data = try JSONEncoder().encode(alone)
+        XCTAssertNil(try JSONDecoder().decode(WidgetSetup.self, from: data).targetID)
+    }
+
     func testSurvivesTheAppGroupRoundTrip() throws {
         let data = try JSONEncoder().encode(setup)
         XCTAssertEqual(try JSONDecoder().decode(WidgetSetup.self, from: data), setup)

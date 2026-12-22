@@ -401,11 +401,11 @@ public final class InvitationCard {
 /// Asks iOS for time to finish sending when Holds leaves the screen. Ends
 /// once the answers are sent, or when iOS says the time is up.
 @MainActor
-private final class BackgroundTime {
+final class BackgroundTime {
     private var id: UIBackgroundTaskIdentifier = .invalid
 
     init() {
-        id = UIApplication.shared.beginBackgroundTask(withName: "Holds answer") { [weak self] in
+        id = UIApplication.shared.beginBackgroundTask(withName: "Holds at Google") { [weak self] in
             MainActor.assumeIsolated { self?.end() }
         }
     }

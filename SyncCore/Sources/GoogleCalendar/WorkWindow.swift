@@ -53,6 +53,9 @@ public enum WorkWindow {
     /// The past read asks for working locations only: no titles of meetings.
     static let placeFields = "items(id,eventType,status,summary,start,end,workingLocationProperties(type,officeLocation(label),customLocation(label)))"
 
+    /// Remove all blocks: only what tells a block from a meeting. No titles.
+    static let blockFields = "nextPageToken,items(id,etag,status,description,start,end,recurringEventId,recurrence,organizer(self),attendees(self,responseStatus),attendeesOmitted)"
+
     struct Page {
         let events: [WindowEvent]
         let nextPageToken: String?
@@ -95,6 +98,8 @@ public enum WorkWindow {
         let start: When?
         let end: When?
         let recurringEventId: String?
+        /// Only on a series itself, when Google is asked not to unfold it.
+        let recurrence: [String]?
         let organizer: Organizer?
         let attendees: [Person]?
         let attendeesOmitted: Bool?
@@ -132,7 +137,7 @@ public enum WorkWindow {
                 title: item.summary ?? "",
                 notes: item.description,
                 hasAttendees: !attendees.isEmpty || item.attendeesOmitted == true,
-                isRecurring: item.recurringEventId != nil,
+                isRecurring: item.recurringEventId != nil || item.recurrence?.isEmpty == false,
                 organizerIsSelf: item.organizer?.isSelf == true,
                 declinedByMe: me?.responseStatus == "declined",
                 etag: item.etag,

@@ -326,8 +326,32 @@ final class AppModel {
     /// Stage 7, build 7A (Anton 2026-11-29 22:03): Holds writes blocks to
     /// the work calendar chosen, any name. Until then only "Holds Test".
     var writesBlocks: Bool {
-        targetCalendar != nil
+        hasWorkCalendar
     }
+
+    /// This Mac has no copy of the work calendar, and the person chose the
+    /// Google account to be it. A calendar on the device always comes first.
+    var worksOnlyInGoogle: Bool {
+        targetCalendar == nil && google.hasWorkAccount
+    }
+
+    var hasWorkCalendar: Bool {
+        targetCalendar != nil || worksOnlyInGoogle
+    }
+
+    /// The device calendar to read work meetings from; nil with none.
+    private var readTargetID: String? {
+        targetCalendar?.id
+    }
+
+    /// Without a device copy the last read from Google stays on screen longer.
+    private var meetingsMaxAge: TimeInterval {
+        worksOnlyInGoogle ? WorkMeetings.aloneMaxAge : WorkMeetings.maxAge
+    }
+
+    /// What the engine keeps its own notes under when no device calendar
+    /// gives it a name.
+    private static let googleTargetID = "google-primary"
 
     static let deviceName = "Mac"
 
@@ -471,13 +495,13 @@ final class AppModel {
     }
 
     var isConfigured: Bool {
-        access == .granted && targetCalendar != nil && !activeSourceIDs.isEmpty
+        access == .granted && hasWorkCalendar && !activeSourceIDs.isEmpty
     }
 
     /// Build 6V.1: the sync also runs with no personal calendar left, while
     /// the blocks of a removed one may still sit in the work calendar.
     var needsEngine: Bool {
-        access == .granted && targetCalendar != nil && (!activeSourceIDs.isEmpty || !book.removedKeys.isEmpty)
+        access == .granted && hasWorkCalendar && (!activeSourceIDs.isEmpty || !book.removedKeys.isEmpty)
     }
 
     /// A symbol for the menu bar when something needs attention; nil when all
@@ -553,6 +577,7 @@ final class AppModel {
             )
         }
         updateSources()
+        followWorkCalendar()
     }
 
     // MARK: Reminders (build 6D)
@@ -710,7 +735,7 @@ final class AppModel {
         defer { reloadWindow() }
         let fresh = google.meetings?.freshPlaces() ?? []
         if fresh != places { places = fresh }
-        guard access == .granted, let targetID, targetCalendar != nil else {
+        guard access == .granted, hasWorkCalendar else {
             dayItems = []
             return
         }
@@ -718,7 +743,7 @@ final class AppModel {
         let end = Calendar.current.date(byAdding: .day, value: 1, to: start) ?? start.addingTimeInterval(86_400)
         let sources = activeSourceIDs
         do {
-            let snapshot = try bridge.snapshot(sourceIDs: sources, keys: sourceKeys, targetID: targetID, from: start, to: end)
+            let snapshot = try bridge.snapshot(sourceIDs: sources, keys: sourceKeys, targetID: readTargetID, from: start, to: end)
             let settings = SyncSettings(
                 blockTitle: blockTitle,
                 visibleSourceIDs: Set(activeKeys),
@@ -728,7 +753,7 @@ final class AppModel {
                 skipFree: skipFree,
                 skipDeclined: skipDeclined
             )
-            let target = WorkMeetings.merge(device: snapshot.target, google: google.meetings)
+            let target = WorkMeetings.merge(device: snapshot.target, google: google.meetings, maxAge: meetingsMaxAge)
             answerOverrides.prune(target: target)
             dayItems = DayModel.items(
                 sources: snapshot.sources, target: target, settings: settings, from: start, to: end,
@@ -814,14 +839,14 @@ final class AppModel {
 
     /// Days around the side panel's month that have personal plans.
     func reloadMonthMarks() {
-        guard isWindowOpen, windowSpan == .day, access == .granted, let targetID, targetCalendar != nil else {
+        guard isWindowOpen, windowSpan == .day, access == .granted, hasWorkCalendar else {
             monthMarks = []
             return
         }
         let calendar = Calendar.current
         guard let from = calendar.date(byAdding: .day, value: -7, to: panelMonth),
               let to = calendar.date(byAdding: .day, value: 45, to: panelMonth),
-              let snapshot = try? bridge.snapshot(sourceIDs: activeSourceIDs, keys: sourceKeys, targetID: targetID, from: from, to: to)
+              let snapshot = try? bridge.snapshot(sourceIDs: activeSourceIDs, keys: sourceKeys, targetID: readTargetID, from: from, to: to)
         else { return }
         monthMarks = Set(snapshot.sources.filter { !$0.hasHoldsMarker }.map { calendar.startOfDay(for: $0.interval.start) })
     }
@@ -901,8 +926,8 @@ final class AppModel {
     }
 
     private func meetingCard(_ item: DayItem, _ meeting: MeetingInfo) -> EventDetails {
-        EventDetails(item: item, meeting: meeting, calendarTitle: targetCalendar?.title ?? "",
-                     accountTitle: targetCalendar?.account ?? "")
+        EventDetails(item: item, meeting: meeting, calendarTitle: targetCalendar?.title ?? (worksOnlyInGoogle ? "Google" : ""),
+                     accountTitle: targetCalendar?.account ?? google.signedInAddress ?? "")
     }
 
     /// Build 6D.2: a click on a reminder's row opens its card, as for a plan.
@@ -926,7 +951,7 @@ final class AppModel {
         guard isWindowOpen else { return }
         let calendar = Calendar.current
         let days = windowDays
-        guard access == .granted, let targetID, targetCalendar != nil,
+        guard access == .granted, hasWorkCalendar,
               let first = days.first, let last = days.last,
               let end = calendar.date(byAdding: .day, value: 1, to: last)
         else {
@@ -935,7 +960,7 @@ final class AppModel {
         }
         let sources = activeSourceIDs
         do {
-            let snapshot = try bridge.snapshot(sourceIDs: sources, keys: sourceKeys, targetID: targetID, from: first, to: end)
+            let snapshot = try bridge.snapshot(sourceIDs: sources, keys: sourceKeys, targetID: readTargetID, from: first, to: end)
             let settings = SyncSettings(
                 blockTitle: blockTitle,
                 visibleSourceIDs: Set(activeKeys),
@@ -945,7 +970,7 @@ final class AppModel {
                 skipFree: skipFree,
                 skipDeclined: skipDeclined
             )
-            let target = WorkMeetings.merge(device: snapshot.target, google: google.meetings)
+            let target = WorkMeetings.merge(device: snapshot.target, google: google.meetings, maxAge: meetingsMaxAge)
             answerOverrides.prune(target: target)
             let answers = answerOverrides.answers(for: target)
             var result: [Date: [DayItem]] = [:]
@@ -1251,6 +1276,8 @@ final class AppModel {
             startFresh()
         }
         targetID = id
+        // A calendar on this Mac takes over from the account.
+        if id != nil { google.stopUsingAsWorkCalendar() }
         pickTarget(id.flatMap { id in calendars.first { $0.id == id }?.title })
         commitSources()
     }
@@ -1546,16 +1573,28 @@ final class AppModel {
 
     // MARK: Engine
 
+    /// Which way the running engine was built for.
+    @ObservationIgnored private var engineOnlyInGoogle = false
+
+    /// The work calendar came to this Mac or left it: the engine must not go
+    /// on with the other way.
+    private func followWorkCalendar() {
+        if engine != nil, engineOnlyInGoogle != worksOnlyInGoogle { restartEngine() }
+    }
+
     private func restartEngine() {
         stopEngine()
-        guard needsEngine, let targetID else { return }
+        engineOnlyInGoogle = worksOnlyInGoogle
+        DeviceReturn.note(onlyThroughAccount: worksOnlyInGoogle, targetID: readTargetID, defaults: defaults)
+        guard needsEngine, let engineTarget = readTargetID ?? (worksOnlyInGoogle ? Self.googleTargetID : nil)
+        else { return }
 
         let config = EngineConfig(
             sourceIDs: activeSourceIDs,
             sourceKeys: sourceKeys,
             removedSourceIDs: book.removedKeys,
             visibleSourceIDs: Array(book.visibleSourceIDs(sourceStates, calendars: localCalendars, targetID: targetID)),
-            targetID: targetID,
+            targetID: engineTarget,
             blockTitle: blockTitle,
             days: Self.daysAhead,
             timerMinutes: timerMinutes,
@@ -1563,7 +1602,8 @@ final class AppModel {
             skipFree: skipFree,
             skipDeclined: skipDeclined,
             writes: writesBlocks,
-            remoteWrites: GoogleBlockWrites.enabled
+            remoteWrites: worksOnlyInGoogle ? GoogleBlockWrites.enabledWithoutDevice : GoogleBlockWrites.enabled,
+            onlyRemote: worksOnlyInGoogle
         )
         let newEngine = SyncEngine(bridge: bridge, config: config)
         // The work calendar goes through the Google sign-in when it shows the
