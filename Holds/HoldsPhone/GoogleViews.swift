@@ -17,17 +17,23 @@ extension PhoneModel {
                 .flatMap(\.windows)
             return windows.first(where: \.isKeyWindow) ?? windows.first ?? ASPresentationAnchor()
         }
-        Task { await google.signIn(window: web.run(url:callbackScheme:)) }
+        Task {
+            await google.signIn(window: web.run(url:callbackScheme:))
+            await signInFinished()
+        }
     }
 }
 
 /// The first card of Settings. Hidden in a build without a Google client.
 struct AccountsCard: View {
-    let google: GoogleAccount
-    let signIn: () -> Void
+    let model: PhoneModel
+
+    private var google: GoogleAccount { model.google }
+    private var problem: String? { google.message ?? model.signOutNote }
+    private func signIn() { model.signInToGoogle() }
 
     var body: some View {
-        GroupCard(label: "Accounts", note: google.message ?? note, noteColor: google.message == nil ? nil : .red) {
+        GroupCard(label: "Accounts", note: problem ?? note, noteColor: problem == nil ? nil : .red) {
             switch google.status {
             case .signedIn(let account):
                 // Mockup S10eAccounts: a matte sage card inside the group.
@@ -36,10 +42,12 @@ struct AccountsCard: View {
                     AccountLines(title: "Google", detail: account, isAddress: true, checked: true,
                                  warning: pathWarning)
                     Spacer(minLength: 8)
-                    Button("Sign Out") { google.signOut() }
+                    if model.isRemoving { ProgressView() }
+                    Button("Sign Out") { model.requestSignOut() }
                         .font(.system(size: 17))
                         .foregroundStyle(Tone.link)
                         .buttonStyle(.plain)
+                        .disabled(model.isRemoving)
                 }
                 .padding(.horizontal, Space.card - 6)
                 .padding(.vertical, Space.rowBand)
@@ -102,7 +110,18 @@ struct AccountsCard: View {
         }
     }
 
+    /// Without a work calendar on this device nothing takes over from Google.
+    private var aloneNote: String {
+        guard google.signedInAddress != nil else { return WorkAccountText.aloneSignedOut }
+        switch google.blockPath {
+        case .notAnswering: return WorkAccountText.aloneNotAnswering
+        case .otherAccount: return WorkAccountText.aloneOtherAccount
+        case .device, .google: return WorkAccountText.aloneWorking
+        }
+    }
+
     private var note: String {
+        if model.worksOnlyInGoogle { return aloneNote }
         switch google.status {
         case .signedIn:
             // Which way blocks go right now.
@@ -122,6 +141,100 @@ struct AccountsCard: View {
         default:
             return "Each account needs its own sign-in."
         }
+    }
+}
+
+/// The account as a choice of work calendar, also where blocks go.
+struct WorkAccountRow: View {
+    let address: String
+    var isOn: Bool? = nil
+
+    var body: some View {
+        HStack(spacing: 12) {
+            AccountBadge()
+            AccountLines(title: WorkAccountText.google, detail: address, isAddress: true)
+            Spacer(minLength: 8)
+            if let isOn {
+                Image(systemName: "checkmark")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(Tone.sage)
+                    .opacity(isOn ? 1 : 0)
+                    .scaleEffect(isOn ? 1 : 0.6)
+                    .animation(.spring(response: 0.3, dampingFraction: 0.7), value: isOn)
+            }
+        }
+        .padding(.horizontal, Space.card)
+        .padding(.vertical, Space.rowBand)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(isOn == true ? .isSelected : [])
+    }
+}
+
+/// "Your work account" above the calendars, in onboarding and in Settings.
+struct WorkAccountCard: View {
+    let model: PhoneModel
+
+    /// Another account than the chosen one is not ticked: a tap takes it.
+    private var isChosen: Bool {
+        model.worksOnlyInGoogle && (model.google.signedInAddress == nil || model.google.isWorkAccountSignedIn)
+    }
+
+    var body: some View {
+        GroupCard(label: WorkAccountText.accountLabel,
+                  note: isChosen ? WorkAccountText.onlyInGoogle(PhoneModel.deviceName) : nil) {
+            Button {
+                guard !isChosen else { return }
+                Task { await model.findWorkCalendar(byHand: true) }
+            } label: {
+                WorkAccountRow(address: model.google.signedInAddress ?? "Signed out", isOn: isChosen)
+            }
+            .buttonStyle(.plain)
+            .disabled(model.isFindingWorkCalendar)
+        }
+        .transition(.opacity)
+    }
+}
+
+/// The only way to the work calendar is gone. Stays until it is back.
+struct WorkCutOffCard: View {
+    let signIn: () -> Void
+    let pick: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .foregroundStyle(HoldsPalette.amber)
+                    .accessibilityHidden(true)
+                Text(WorkAccountText.cutOffTitle)
+                    .font(.system(size: 15, weight: .semibold))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Text(WorkAccountText.cutOffText)
+                .font(.system(size: 13))
+                .foregroundStyle(Ink.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: 0) {
+                Button(action: signIn) {
+                    Text(WorkAccountText.signIn)
+                        .font(.system(size: 15, weight: .semibold))
+                        .frame(minHeight: 40)
+                        .contentShape(Rectangle())
+                }
+                Button(action: pick) {
+                    Text(WorkAccountText.pickCalendar(PhoneModel.deviceName))
+                        .font(.system(size: 15))
+                        .frame(minHeight: 40)
+                        .contentShape(Rectangle())
+                }
+            }
+            .foregroundStyle(Tone.link)
+            .buttonStyle(.plain)
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .glassCard(radius: 18)
     }
 }
 

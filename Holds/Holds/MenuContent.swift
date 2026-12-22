@@ -69,7 +69,12 @@ struct MenuContent: View {
                 legend
             }
             // Build 10A.1, mockup S10Login3 (12): above the bottom row.
-            if model.google.showsSignedOutCard {
+            if model.isCutOff {
+                WorkCutOffCard(signIn: { model.signInToGoogle() }, pick: {
+                    NSApp.activate()
+                    openSettings()
+                })
+            } else if model.google.showsSignedOutCard {
                 GoogleSignedOutCard { model.signInToGoogle() }
             }
             if model.showsOfflineNote {
@@ -355,7 +360,6 @@ struct MenuContent: View {
                 .disabled(model.engine == nil || model.isPaused)
             Button(model.isPaused ? "Resume" : "Pause") { model.setPaused(!model.isPaused) }
                 .disabled(model.engine == nil)
-            Spacer()
             // D2.1 (Anton 2026-11-28 18:32): the menu closes when Settings
             // opens, as menu bar windows do, instead of staying over it.
             Button("Settings…") {
@@ -373,6 +377,7 @@ struct MenuContent: View {
                 withAnimation(.easeOut(duration: 0.18)) { model.askToQuit() }
             }
         }
-        .buttonStyle(HoldsButtonStyle(fill: false, compact: true))
+        // One width for all four, so the row stays even and "Resume" moves nothing.
+        .buttonStyle(HoldsButtonStyle(compact: true))
     }
 }

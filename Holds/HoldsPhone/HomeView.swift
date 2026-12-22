@@ -12,6 +12,7 @@ struct HomeView: View {
     @Bindable var model: PhoneModel
     @State private var state = MyDayState()
     @State private var showsSettings = false
+    @State private var picksCalendar = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -72,7 +73,9 @@ struct HomeView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             // Build 10A.1, mockup S10Login3 (8): until Sign In Again or Later.
-            if model.google.showsSignedOutCard {
+            if model.isCutOff {
+                WorkCutOffCard(signIn: { model.signInToGoogle() }, pick: { picksCalendar = true })
+            } else if model.google.showsSignedOutCard {
                 GoogleSignedOutCard(signIn: { model.signInToGoogle() }, later: { model.google.dismissCard() })
             }
 
@@ -129,6 +132,16 @@ struct HomeView: View {
         .sheet(isPresented: $showsSettings) {
             PhoneSettingsView(model: model)
         }
+        .sheet(isPresented: $picksCalendar) {
+            NavigationStack {
+                TargetPicker(model: model)
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("Done") { picksCalendar = false }.tint(Tone.link)
+                        }
+                    }
+            }
+        }
         // Details and Holds' own editor, one sheet for both (build E). What
         // waits for the sheet to go runs once it is gone.
         .sheet(isPresented: Binding(get: { model.sheet != nil },
@@ -143,7 +156,7 @@ struct HomeView: View {
         // Build 6V: "Which “Home” do you mean?", only while no other sheet is
         // open. Closed only by its own buttons.
         .sheet(item: Binding(
-            get: { showsSettings || model.sheet != nil || model.reminderSheet != nil ? nil : model.sourceQuestion },
+            get: { showsSettings || picksCalendar || model.sheet != nil || model.reminderSheet != nil ? nil : model.sourceQuestion },
             set: { _ in }
         )) { question in
             SourceQuestionView(model: model, question: question)
@@ -151,7 +164,7 @@ struct HomeView: View {
         // Build 6G: "Use your Mac setup?" on an iPhone set up before 6G,
         // after the source question. Closed only by its own buttons.
         .sheet(item: Binding(
-            get: { showsSettings || model.sheet != nil || model.reminderSheet != nil || model.sourceQuestion != nil
+            get: { showsSettings || picksCalendar || model.sheet != nil || model.reminderSheet != nil || model.sourceQuestion != nil
                 ? nil : model.setupOffer },
             set: { _ in }
         )) { offer in
@@ -166,7 +179,7 @@ struct HomeView: View {
 
     /// Not while paused or before the setup: those come first, as in the icon.
     private var showsOffline: Bool {
-        model.connection.isOffline && model.isConfigured && !model.isPaused
+        model.connection.isOffline && model.isConfigured && !model.isPaused && !model.blocksWait && !model.isCutOff
     }
 
     // MARK: Header text
@@ -264,7 +277,9 @@ private struct StatusButton: View {
 
     private var look: Look {
         guard model.isConfigured, let engine = model.engine else { return .setup }
+        if model.blocksWait { return .setup }
         if model.isPaused { return .paused }
+        if model.isCutOff { return .error(WorkAccountText.cutOffTitle) }
         if model.connection.isOffline { return .offline }
         if engine.isPassing || tapped { return .updating }
         if let error = engine.lastError { return .error(error) }

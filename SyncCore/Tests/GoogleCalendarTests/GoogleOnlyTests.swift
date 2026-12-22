@@ -67,6 +67,50 @@ final class GoogleOnlyTests: XCTestCase {
         return google
     }
 
+    // MARK: Finding the account's calendar on this device
+
+    private func copy(_ id: String, title: String = "Work", events: [String]) -> DeviceCalendar {
+        DeviceCalendar(id: id, title: title, externalIDs: Set(events))
+    }
+
+    func testFindsTheCopyByItsEvents() {
+        let google: Set<String> = ["a", "b", "c", "d"]
+        let work = copy("work", events: ["a", "b", "c", "d"])
+        let home = copy("home", title: "Home", events: ["x", "y", "z"])
+        XCTAssertEqual(WorkWindow.deviceCopy(among: [home, work], google: google, address: "work@example.com"), "work")
+        XCTAssertNil(WorkWindow.deviceCopy(among: [home], google: google, address: "work@example.com"))
+    }
+
+    func testTheNameDecidesOnlyWhenEventsCannot() {
+        let google: Set<String> = ["a", "b", "c", "d"]
+        let address = "work@example.com"
+        let empty = copy("empty", title: "Work@example.com", events: [])
+        XCTAssertEqual(WorkWindow.deviceCopy(among: [empty, copy("family", events: [])], google: google, address: address), "empty")
+        let other = copy("other", title: address, events: ["x", "y", "z"])
+        XCTAssertNil(WorkWindow.deviceCopy(among: [other], google: google, address: address), "other events, same name")
+        let first = copy("first", events: ["a", "b", "c"]), second = copy("second", title: address, events: ["a", "b", "c"])
+        XCTAssertEqual(WorkWindow.deviceCopy(among: [first, second], google: google, address: address), "second")
+        XCTAssertNil(WorkWindow.deviceCopy(among: [first, copy("third", events: ["a", "b", "c"])], google: google, address: address))
+    }
+
+    func testSearchReadsOnceWritesNothingAndLogsNoNames() async {
+        let transport = stub { (200, self.smallWindow()) }
+        let google = account(transport, chosen: false)
+        let found = await google.findWorkCalendar(among: [copy("home", title: "Private name", events: [])],
+                                                  from: start, to: start.addingTimeInterval(86_400))
+        XCTAssertEqual(found, .onlyInGoogle)
+        XCTAssertFalse(google.hasWorkAccount, "looking is not choosing")
+        XCTAssertTrue(writes(transport).isEmpty)
+        let log = google.log.map(\.text).joined(separator: "\n")
+        XCTAssertFalse(log.contains("Private name") || log.contains("work@example.com") || log.contains("Team sync"))
+    }
+
+    func testSearchWithoutAnAnswerDecidesNothing() async {
+        let google = account(stub { (500, "{}") }, chosen: false)
+        let found = await google.findWorkCalendar(among: [], from: start, to: start.addingTimeInterval(86_400))
+        XCTAssertEqual(found, .noAnswer)
+    }
+
     private func read(_ google: GoogleAccount, only: Bool = true) async -> RemoteRead {
         await google.readWorkCalendar(from: start, to: start.addingTimeInterval(30 * 86_400),
                                       deviceExternalIDs: [], willWrite: true, only: only)

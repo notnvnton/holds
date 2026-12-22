@@ -268,6 +268,10 @@ final class AppModel {
         /// The work calendar's name here when last read, to notice a rename.
         static let targetSeen = "targetTitleSeen"
         static let targetMark = "workCalendarMark"
+        static let blocksWait = "blocksWaitFor"
+        static let mainCalendar = "googleMainCalendarID"
+        /// The same key as on iPhone.
+        static let paused = "paused"
         /// The work calendar here was picked by hand: no calendar here has the shared name.
         static let targetPicked = "targetPicked"
     }
@@ -292,6 +296,11 @@ final class AppModel {
         sharedTarget = defaults.string(forKey: Keys.sharedTarget)
         settingsSyncedAt = defaults.object(forKey: Keys.setupSynced) as? Date
         targetMark = defaults.data(forKey: Keys.targetMark).flatMap { try? JSONDecoder().decode(WorkCalendarMark.self, from: $0) }
+        blocksWaitFor = defaults.string(forKey: Keys.blocksWait)
+        foundOnDeviceID = defaults.string(forKey: Keys.mainCalendar)
+        // Kept through a restart: after "Remove all blocks" a fresh start
+        // would put every block back.
+        isPaused = defaults.bool(forKey: Keys.paused)
         startConnection()
         // Quitting during the countdown means the person still wanted the move.
         terminateObserver = NotificationCenter.default.addObserver(
@@ -741,6 +750,7 @@ final class AppModel {
     func reloadDay() {
         // The big window follows every change the menu bar sees.
         defer { reloadWindow() }
+        if blocksWait { countPlansToBlock() }
         let fresh = google.meetings?.freshPlaces() ?? []
         if fresh != places { places = fresh }
         guard access == .granted, hasWorkCalendar else {
@@ -1277,6 +1287,11 @@ final class AppModel {
     // MARK: Settings
 
     func setTarget(_ id: String?) {
+        workCalendarNote = nil
+        chooseTarget(id, waits: false)
+    }
+
+    private func chooseTarget(_ id: String?, waits: Bool) {
         if let id, let key = sourceKeys[id] { book.remove(key) }
         // Build 6G: choosing a work calendar on a Mac with no setup yet sets
         // it up by hand, as "Start fresh" does.
@@ -1284,8 +1299,10 @@ final class AppModel {
             startFresh()
         }
         targetID = id
-        // A calendar on this Mac takes over from the account.
-        if id != nil { google.stopUsingAsWorkCalendar() }
+        // A calendar on this Mac takes over from the account; "Choose…"
+        // leaves neither.
+        google.stopUsingAsWorkCalendar()
+        setBlocksWait(waits)
         pickTarget(id.flatMap { id in calendars.first { $0.id == id }?.title })
         commitSources()
     }
@@ -1322,6 +1339,7 @@ final class AppModel {
 
     func setPaused(_ paused: Bool) {
         isPaused = paused
+        defaults.set(paused, forKey: Keys.paused)
         engine?.setPaused(paused)
     }
 
@@ -1329,6 +1347,26 @@ final class AppModel {
     func syncNow() {
         noteOffline()
         engine?.syncNow()
+    }
+
+    /// How many blocks the first pass would add; for the question before it.
+    private(set) var plansToBlock = 0
+
+    private func countPlansToBlock() {
+        guard access == .granted, hasWorkCalendar else {
+            plansToBlock = 0
+            return
+        }
+        let now = Date()
+        let end = now.addingTimeInterval(Double(Self.daysAhead) * 86_400)
+        guard let snapshot = try? bridge.snapshot(sourceIDs: activeSourceIDs, keys: sourceKeys, targetID: readTargetID,
+                                                  from: now, to: end) else { return }
+        let target = worksOnlyInGoogle
+            ? WorkMeetings.merge(device: [], google: google.meetings, maxAge: meetingsMaxAge) : snapshot.target
+        let settings = SyncSettings(blockTitle: blockTitle, visibleSourceIDs: Set(activeKeys), windowStart: now,
+                                    windowEnd: end, skipAllDay: skipAllDay, skipFree: skipFree, skipDeclined: skipDeclined)
+        let count = SyncPlanner.plan(sources: snapshot.sources, target: target, settings: settings).create.count
+        if count != plansToBlock { plansToBlock = count }
     }
 
     // MARK: Remove all blocks
@@ -1534,7 +1572,9 @@ final class AppModel {
     /// After every change here and every change in iCloud: sends, takes or
     /// offers the setup, by the rules in `SetupSync`.
     private func syncSetup(_ known: SharedSetup? = nil) {
-        guard !applyingSetup else { return }
+        // A calendar Holds picked itself is not passed on before the yes:
+        // another device would start writing there.
+        guard !applyingSetup, !blocksWait else { return }
         let local = SetupSync.Local(
             joined: defaults.bool(forKey: Keys.setupJoined),
             isSetUp: isSetUp,
@@ -1617,7 +1657,10 @@ final class AppModel {
         applyingSetup = true
         book.take(setup)
         setSharedTarget(setup.targetTitle)
-        targetID = SharedSetup.targetID(for: setup.targetTitle, calendars: targetCandidates(for: setup.targetTitle),
+        // The account chosen here stays: another device's calendar name must
+        // not move this one's blocks.
+        let staysInGoogle = targetID == nil && google.hasWorkAccount
+        targetID = staysInGoogle ? nil : SharedSetup.targetID(for: setup.targetTitle, calendars: targetCandidates(for: setup.targetTitle),
                                         current: targetID, currentIsPicked: defaults.bool(forKey: Keys.targetPicked))
         let picked = targetCalendar.map { SharedSetup.picking($0.title, shared: setup.targetTitle, calendars: localCalendars).picked }
         defaults.set(picked ?? false, forKey: Keys.targetPicked)
@@ -1668,6 +1711,200 @@ final class AppModel {
 
     // MARK: Engine
 
+    // MARK: The work calendar of the signed-in account
+
+    /// Reading Google to find the account's calendar here.
+    private(set) var isFindingWorkCalendar = false
+    /// What came of it, in words for the person.
+    private(set) var workCalendarNote: String?
+    /// The device's copy of the account's main calendar, once found.
+    private(set) var foundOnDeviceID: String?
+    /// The calendar's id, or the account's stand-in, that Holds picked itself
+    /// and the person has not said yes to yet.
+    private var blocksWaitFor: String?
+
+    /// Nothing is written until the person has seen which calendar Holds
+    /// picked. Only for that one: a calendar chosen earlier that comes back
+    /// owes no second yes.
+    var blocksWait: Bool {
+        guard let blocksWaitFor else { return false }
+        return blocksWaitFor == (worksOnlyInGoogle ? Self.googleTargetID : targetCalendar?.id)
+    }
+
+    /// The work calendar in a sentence.
+    var workTitle: String {
+        targetCalendar?.title ?? (worksOnlyInGoogle ? WorkAccountText.google : "your work calendar")
+    }
+
+    /// The account stands next to the calendars as a choice of its own,
+    /// except when its calendar is the one already chosen here.
+    var showsAccountChoice: Bool {
+        if worksOnlyInGoogle { return true }
+        guard google.signedInAddress != nil else { return false }
+        guard let here = targetCalendar else { return true }
+        return here.id != foundOnDeviceID && google.blockPath != .google
+    }
+
+    /// Blocks go into another calendar of the signed-in account than its main
+    /// one. Said only when Holds knows the main one is here too: a work
+    /// calendar of some other account is no mistake.
+    var targetWarning: String? {
+        guard google.signedInAddress != nil, let here = targetCalendar, let main = foundOnDeviceID, here.id != main,
+              calendars.first(where: { $0.id == main })?.account == here.account else { return nil }
+        return WorkAccountText.otherCalendar(here.title)
+    }
+
+    /// The account was the only way to the work calendar, and it is gone.
+    var isCutOff: Bool {
+        guard worksOnlyInGoogle else { return false }
+        switch google.status {
+        case .expired, .signedOut, .signingIn: return true
+        case .signedIn, .unavailable: return false
+        }
+    }
+
+    /// Signing in never changes a calendar already chosen.
+    func signInFinished() async {
+        guard google.signedInAddress != nil else { return }
+        signOutNote = nil
+        if targetCalendar == nil, !google.hasWorkAccount {
+            await findWorkCalendar(byHand: false)
+        } else {
+            engine?.syncNow()
+            // Only to know when blocks go to another calendar of this account.
+            let search = await searchMainCalendar()
+            if case .onDevice(let id) = search, google.signedInAddress != nil { setFound(id) }
+        }
+    }
+
+    /// One read of Google. Only calendars Holds could write to are compared.
+    private func searchMainCalendar() async -> WorkCalendarSearch {
+        let now = Date()
+        let start = now.addingTimeInterval(-30 * 86_400)
+        let end = now.addingTimeInterval(Double(Self.daysAhead) * 86_400)
+        let copies = calendars.filter(\.isWritable).map { calendar in
+            DeviceCalendar(id: calendar.id, title: calendar.title,
+                           externalIDs: (try? bridge.snapshot(sourceIDs: [], targetID: calendar.id, from: start, to: end))?
+                               .targetExternalIDs ?? [])
+        }
+        return await google.findWorkCalendar(among: copies, from: start, to: end)
+    }
+
+    private func setFound(_ id: String?) {
+        foundOnDeviceID = id
+        defaults.set(id, forKey: Keys.mainCalendar)
+    }
+
+    /// The account's own calendar becomes the work calendar: the copy on this
+    /// device when there is one, otherwise the account itself. `byHand`: a tap
+    /// on the account, which may replace another choice.
+    func findWorkCalendar(byHand: Bool) async {
+        guard !isFindingWorkCalendar, access == .granted, let address = google.signedInAddress else { return }
+        isFindingWorkCalendar = true
+        workCalendarNote = nil
+        defer { isFindingWorkCalendar = false }
+        let search = await searchMainCalendar()
+        // Signed out, or a calendar picked by hand, while Google answered.
+        guard google.signedInAddress == address, byHand || targetCalendar == nil else { return }
+        var here: String?
+        switch search {
+        case .noAnswer:
+            workCalendarNote = WorkAccountText.noAnswer
+            return
+        case .onDevice(let id): here = id
+        case .onlyInGoogle: break
+        }
+        setFound(here)
+        if let here, sourceIDs.contains(here), let title = calendars.first(where: { $0.id == here })?.title {
+            // Probably a private account: its plans must not turn into work.
+            workCalendarNote = WorkAccountText.isPersonal(title)
+            return
+        }
+        if let here, calendars.contains(where: { $0.id == here && $0.isWritable }) {
+            chooseTarget(here, waits: !byHand)
+            workCalendarNote = WorkAccountText.picked(address)
+        } else {
+            // Choosing on a Mac with no setup yet sets it up by hand.
+            if targetID == nil, book.entries.isEmpty, !defaults.bool(forKey: Keys.setupJoined) { startFresh() }
+            guard google.useAsWorkCalendar() else {
+                workCalendarNote = WorkAccountText.noAnswer
+                return
+            }
+            // Not by hand: a calendar that is only gone for now is kept, and
+            // takes over again when it is back.
+            if byHand { targetID = nil }
+            setBlocksWait(!byHand)
+            commitSources()
+        }
+    }
+
+    /// "Add N Blocks" after Holds picked the calendar.
+    func allowBlocks() {
+        setBlocksWait(false)
+        restartEngine()
+        syncSetup()
+    }
+
+    private func setBlocksWait(_ waits: Bool) {
+        blocksWaitFor = waits ? (worksOnlyInGoogle ? Self.googleTargetID : targetCalendar?.id) : nil
+        defaults.set(blocksWaitFor, forKey: Keys.blocksWait)
+        if blocksWait { countPlansToBlock() }
+    }
+
+    // MARK: Sign out
+
+    /// Asked only when this device loses its last way to the work calendar.
+    var asksToSignOut = false
+    private(set) var signOutNote: String?
+
+    func requestSignOut() {
+        signOutNote = nil
+        if worksOnlyInGoogle, google.isWorkAccountSignedIn, !blocksWait {
+            asksToSignOut = true
+        } else {
+            signOut()
+        }
+    }
+
+    /// Also "Sign Out, Keep Blocks".
+    func signOut() {
+        let wasOnly = worksOnlyInGoogle
+        google.signOut()
+        guard google.signedInAddress == nil else { return }
+        workCalendarNote = nil
+        setFound(nil)
+        google.stopUsingAsWorkCalendar()
+        guard wasOnly else { return }
+        setBlocksWait(false)
+        commitSources()
+    }
+
+    /// Nobody is signed out while blocks stay behind without a word.
+    func removeBlocksAndSignOut() {
+        guard !isRemoving else { return }
+        isRemoving = true
+        let wasPaused = isPaused
+        setPaused(true)
+        let range = removeRange
+        Task { [weak self] in
+            // A pass already writing would add blocks behind the removal.
+            while self?.engine?.isPassing == true {
+                try? await Task.sleep(nanoseconds: 200_000_000)
+            }
+            guard let self else { return }
+            defer { isRemoving = false }
+            let done = await google.removeOwnBlocks(from: range.from, to: range.to)
+            guard done.isComplete else {
+                // Running on would put the removed ones straight back.
+                if done.removed == 0 { setPaused(wasPaused) }
+                signOutNote = WorkAccountText.stillSignedIn(removed: done.removed, left: done.left)
+                return
+            }
+            signOut()
+            if google.signedInAddress == nil { setPaused(wasPaused) }
+        }
+    }
+
     // MARK: Offline
 
     /// "You’re offline…" after Sync now, for a few seconds.
@@ -1715,6 +1952,11 @@ final class AppModel {
             WorkCalendarMark.Candidate(id: $0.id, title: $0.title, account: $0.account, isWritable: $0.isWritable)
         }
         guard let back = targetMark?.returned(chosenID: targetID, calendars: candidates, personal: sourceIDs) else { return }
+        // The yes still owed goes with the calendar to its new id.
+        if blocksWaitFor != nil, blocksWaitFor == targetID {
+            blocksWaitFor = back
+            defaults.set(back, forKey: Keys.blocksWait)
+        }
         targetID = back
         defaults.set(back, forKey: Keys.target)
         DeviceReturn.markReturned(targetID: back, defaults: defaults)
@@ -1751,8 +1993,10 @@ final class AppModel {
             skipAllDay: skipAllDay,
             skipFree: skipFree,
             skipDeclined: skipDeclined,
-            writes: writesBlocks,
-            remoteWrites: worksOnlyInGoogle ? GoogleBlockWrites.enabledWithoutDevice : GoogleBlockWrites.enabled,
+            // While blocks wait for a yes, an account alone still shows its meetings.
+            writes: writesBlocks && (worksOnlyInGoogle || !blocksWait),
+            remoteWrites: !blocksWait
+                && (worksOnlyInGoogle ? GoogleBlockWrites.enabledWithoutDevice : GoogleBlockWrites.enabled),
             onlyRemote: worksOnlyInGoogle
         )
         let newEngine = SyncEngine(bridge: bridge, config: config)

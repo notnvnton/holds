@@ -187,7 +187,9 @@ extension AppModel {
         guard access == .granted else { return .problem("No access to calendars") }
         // Still "set up" while the sync only clears a removed calendar (6V.1).
         guard isConfigured, let engine else { return .setUp }
+        if blocksWait { return .setUp }
         if engine.isPaused { return .paused }
+        if isCutOff { return .problem(WorkAccountText.cutOffTitle) }
         if connection.isOffline { return .offline }
         if engine.isPassing { return .updating }
         if let error = engine.lastError { return .problem(error) }

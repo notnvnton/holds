@@ -1,4 +1,5 @@
 import CalendarBridge
+import GoogleCalendar
 import HoldsUI
 import SwiftUI
 import SyncCore
@@ -284,7 +285,7 @@ private struct WorkCalendarStep: View {
     let model: PhoneModel
 
     var body: some View {
-        OnboardingPage(button: "Continue", enabled: model.targetCalendar != nil, back: { model.goBack() }, action: {
+        OnboardingPage(button: "Continue", enabled: model.hasWorkCalendar && !model.isFindingWorkCalendar, back: { model.goBack() }, action: {
             model.go(to: .personal)
         }) {
             StepHeader(
@@ -292,10 +293,10 @@ private struct WorkCalendarStep: View {
                 title: "Where do colleagues check if you're free?",
                 text: "Pick the main calendar of your work account. It's the only one colleagues can see. Holds adds its blocks there and never touches anything else."
             )
+            if model.showsAccountChoice { WorkAccountCard(model: model) }
             GroupCard(
-                label: "Calendars on this iPhone",
-                note: nil,
-                noteColor: HoldsPalette.amber
+                label: "On this iPhone",
+                note: model.isFindingWorkCalendar ? WorkAccountText.finding : model.workCalendarNote
             ) {
                 CalendarChecklist(
                     calendars: model.targetChoices,
@@ -303,19 +304,54 @@ private struct WorkCalendarStep: View {
                     toggle: { model.setTarget($0.id) }
                 )
             }
-            VStack(alignment: .leading, spacing: 8) {
-                Text("Don't see your work calendar?")
-                    .font(.system(size: 16, weight: .medium))
-                Text("Holds can only use calendars this iPhone already shows. Add your work account in Settings, Apps, Calendar, Calendar Accounts, then come back.")
-                    .font(.system(size: 14))
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+            if model.google.signedInAddress == nil {
+                notHere.transition(.opacity)
             }
-            .padding(Space.card)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .glassCard()
         }
+        .animation(.easeInOut(duration: 0.28), value: model.google.status)
+        .animation(.easeInOut(duration: 0.28), value: model.showsAccountChoice)
+        .animation(.easeInOut(duration: 0.28), value: model.workCalendarNote)
         .onAppear { model.preselectTestTarget() }
+    }
+
+    private var notHere: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Don't see your work calendar?")
+                .font(.system(size: 16, weight: .medium))
+            if model.google.isAvailable {
+                line("Sign in to your work account. Holds finds the calendar for you.")
+                Button { model.signInToGoogle() } label: {
+                    HStack(spacing: 8) {
+                        if model.google.status == .signingIn { ProgressView() }
+                        Text(WorkAccountText.signIn)
+                            .font(.system(size: 16, weight: .medium))
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 46)
+                    .background(Capsule().fill(Ink.primary.opacity(0.08)))
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(Tone.link)
+                .disabled(model.google.status == .signingIn)
+                if let message = model.google.message {
+                    Text(message).font(.system(size: 13)).foregroundStyle(HoldsPalette.deleteRed)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                line("No Google at work? Add your account in Settings, Apps, Calendar, Calendar Accounts, then come back.")
+            } else {
+                line("Holds can only use calendars this iPhone already shows. Add your work account in Settings, Apps, Calendar, Calendar Accounts, then come back.")
+            }
+        }
+        .padding(Space.card)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .glassCard()
+    }
+
+    private func line(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 14))
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
     }
 }
 
@@ -510,8 +546,7 @@ private struct PreviewStep: View {
     private var buttonTitle: String {
         guard model.writesBlocks else { return "Continue" }
         let count = model.previewNewCount
-        let target = model.targetCalendar?.title ?? "Work"
-        return count == 0 ? "Continue" : "Add \(count) block\(count == 1 ? "" : "s") to \(target)"
+        return count == 0 ? "Continue" : WorkAccountText.addBlocks(count)
     }
 
     var body: some View {
@@ -581,6 +616,20 @@ private struct PreviewStep: View {
                     }
                 }
             }
+            if model.hasWorkCalendar {
+                GroupCard(label: "Blocks go to") {
+                    if let target = model.targetCalendar {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(target.title).font(.system(size: 17))
+                            Text(target.account).font(.system(size: 13)).foregroundStyle(.secondary)
+                        }
+                        .padding(.horizontal, Space.card)
+                        .padding(.vertical, Space.rowBand)
+                    } else if let address = model.google.signedInAddress {
+                        WorkAccountRow(address: address)
+                    }
+                }
+            }
             if let message = model.message {
                 Text(message).font(.system(size: 13)).foregroundStyle(HoldsPalette.deleteRed)
             }
@@ -597,9 +646,15 @@ private struct DoneStep: View {
     @State private var howTo: HowTo?
 
     private var result: String {
-        let target = model.targetCalendar?.title ?? "your work calendar"
+        let target = model.workTitle
         guard model.writesBlocks else {
             return "Choose a work calendar in Settings, and Holds starts blocking your plans there."
+        }
+        if model.worksOnlyInGoogle, model.addedCount == 0, model.previewNewCount > 0 {
+            return "Holds couldn’t add the blocks yet. It tries again by itself while Holds is open."
+        }
+        if model.worksOnlyInGoogle, model.addedCount >= GoogleAccount.writesPerPass {
+            return "\(model.addedCount) blocks added to \(target) so far. The rest follow while Holds is open."
         }
         guard model.addedCount > 0 else { return "Your plans are blocked in \(target). Colleagues now see that time as taken." }
         return "\(model.addedCount) block\(model.addedCount == 1 ? "" : "s") added to \(target). Colleagues now see that time as taken."

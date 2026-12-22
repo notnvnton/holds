@@ -4,19 +4,29 @@ import SwiftUI
 import SyncCore
 
 struct SettingsView: View {
-    let model: AppModel
+    @Bindable var model: AppModel
     @State private var titleDraft = ""
     /// "Copied" on the log button for two seconds (build D1).
     @State private var logCopied = false
 
     private var workTitle: String {
-        model.targetCalendar?.title ?? "your work calendar"
+        model.workTitle
     }
 
     private var removeTitle: String {
-        let count = model.removeCount ?? 0
-        if count == 0 { return "No Holds blocks in \(workTitle)" }
-        return "Remove \(count) block\(count == 1 ? "" : "s") from \(workTitle)?"
+        WorkAccountText.removeQuestion(model.removeCount ?? 0, from: workTitle)
+    }
+
+    /// The account in the list of work calendars: no calendar has this id.
+    private static let accountTag = "holds.google.account"
+
+    private func pickWorkCalendar(_ tag: String) {
+        if tag == Self.accountTag {
+            guard !model.worksOnlyInGoogle else { return }
+            Task { await model.findWorkCalendar(byHand: true) }
+        } else {
+            model.setTarget(tag.isEmpty ? nil : tag)
+        }
     }
 
     var body: some View {
@@ -24,7 +34,7 @@ struct SettingsView: View {
             // Build 10A.1, mockup S10Login4 (10): accounts first, as on iPhone.
             // A build without a Google client has no such section.
             if model.google.isAvailable {
-                AccountsSection(google: model.google) { model.signInToGoogle() }
+                AccountsSection(model: model)
             }
             if model.access != .granted {
                 Section {
@@ -35,12 +45,48 @@ struct SettingsView: View {
             } else {
                 Section("Work calendar") {
                     Picker("Add blocks to", selection: Binding(
-                        get: { model.targetID ?? "" },
-                        set: { model.setTarget($0.isEmpty ? nil : $0) }
+                        get: { model.worksOnlyInGoogle ? Self.accountTag : model.targetCalendar?.id ?? "" },
+                        set: { pickWorkCalendar($0) }
                     )) {
                         Text("Choose…").tag("")
+                        if model.showsAccountChoice {
+                            Text([WorkAccountText.google, model.google.signedInAddress].compactMap { $0 }.joined(separator: " · "))
+                                .tag(Self.accountTag)
+                        }
                         ForEach(model.calendars.filter(\.isWritable)) { calendar in
                             Text("\(calendar.title) (\(calendar.account))").tag(calendar.id)
+                        }
+                    }
+                    .disabled(model.isFindingWorkCalendar)
+                    if model.isFindingWorkCalendar {
+                        HStack(spacing: 8) {
+                            ProgressView().controlSize(.small)
+                            Text(WorkAccountText.finding)
+                        }
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    } else if let warning = model.targetWarning {
+                        Text(warning)
+                            .font(.caption)
+                            .foregroundStyle(HoldsPalette.amber)
+                            .fixedSize(horizontal: false, vertical: true)
+                    } else if let note = model.workCalendarNote {
+                        Text(note)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    if model.blocksWait {
+                        HStack {
+                            VStack(alignment: .leading) {
+                                Text(WorkAccountText.ready(model.plansToBlock))
+                                Text(WorkAccountText.colleaguesSee(model.blockTitle))
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Button(WorkAccountText.addBlocks(model.plansToBlock)) { model.allowBlocks() }
+                                .buttonStyle(HoldsButtonStyle(fill: false, compact: true))
                         }
                     }
                 }
@@ -230,6 +276,13 @@ struct SettingsView: View {
         .onAppear { titleDraft = model.blockTitle }
         // A new name can come from the iPhone (build 6G).
         .onChange(of: model.blockTitle) { _, title in titleDraft = title }
+        .alert(WorkAccountText.signOutTitle, isPresented: $model.asksToSignOut) {
+            Button(WorkAccountText.removeAndSignOut, role: .destructive) { model.removeBlocksAndSignOut() }
+            Button(WorkAccountText.keepAndSignOut) { model.signOut() }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text(WorkAccountText.signOutText(AppModel.deviceName))
+        }
         .alert(removeTitle, isPresented: Binding(
             get: { model.removeCount != nil },
             set: { if !$0 { model.cancelRemoveAll() } }

@@ -46,6 +46,26 @@ public enum SameCalendar: String, Sendable {
     case unknown = "can't tell if same calendar"
 }
 
+/// A calendar of this device, as far as finding the account's own needs it.
+public struct DeviceCalendar: Sendable {
+    public let id: String
+    public let title: String
+    public let externalIDs: Set<String>
+
+    public init(id: String, title: String, externalIDs: Set<String>) {
+        self.id = id
+        self.title = title
+        self.externalIDs = externalIDs
+    }
+}
+
+/// Where the main calendar of the signed-in account is.
+public enum WorkCalendarSearch: Equatable, Sendable {
+    case onDevice(id: String)
+    case onlyInGoogle
+    case noAnswer
+}
+
 public enum WorkWindow {
     static let pageLimit = 4
     static let fields = "nextPageToken,items(id,etag,eventType,iCalUID,status,summary,description,start,end,recurringEventId,organizer(self),attendees(self,responseStatus),attendeesOmitted,reminders(useDefault),workingLocationProperties(type,officeLocation(label),customLocation(label)))"
@@ -315,6 +335,19 @@ public enum WorkWindow {
         if shared >= 0.8 { return .same }
         if shared <= 0.2 { return .different }
         return .unknown
+    }
+
+    /// The device's copy of the account's main calendar, or nil when there is
+    /// none for certain. Google names a main calendar after its address, so
+    /// the name decides between two copies and for a calendar still too empty
+    /// to compare. The name never wins over events that differ.
+    static func deviceCopy(among calendars: [DeviceCalendar], google: Set<String>, address: String) -> String? {
+        let compared = calendars.map { ($0, sameCalendar(device: $0.externalIDs, google: google)) }
+        let same = compared.filter { $0.1 == .same }.map(\.0)
+        if same.count == 1 { return same[0].id }
+        let pool = same.isEmpty ? compared.filter { $0.1 == .unknown }.map(\.0) : same
+        let named = pool.filter { $0.title.lowercased() == address.lowercased() }
+        return named.count == 1 ? named[0].id : nil
     }
 }
 

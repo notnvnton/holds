@@ -722,6 +722,29 @@ public final class GoogleAccount {
         note("this account is no longer the work calendar of this device")
     }
 
+    /// Looks for the account's main calendar among the device's own. One read
+    /// of Google, only after a sign-in or a tap. The log gets numbers only.
+    public func findWorkCalendar(among calendars: [DeviceCalendar], from: Date, to: Date) async -> WorkCalendarSearch {
+        guard let client, let address = signedInAddress, AccountAddress.isAddress(address) else {
+            note("work calendar not looked for: no account address")
+            return .noAnswer
+        }
+        let started = generation
+        do {
+            let read = try await withToken { token in
+                try await client.windowEvents(accessToken: token, from: from, to: to)
+            }
+            guard generation == started else { return .noAnswer }
+            let found = WorkWindow.deviceCopy(among: calendars, google: Set(read.events.compactMap(\.iCalUID)),
+                                              address: address)
+            note("looked for the work calendar among \(calendars.count): \(found == nil ? "only in Google" : "on this device")")
+            return found.map { .onDevice(id: $0) } ?? .onlyInGoogle
+        } catch {
+            note("work calendar not looked for (\((error as? GoogleError ?? .network).logText))")
+            return .noAnswer
+        }
+    }
+
     /// Signed in with the very account the person chose for work.
     public var isWorkAccountSignedIn: Bool {
         guard case .signedIn(let account) = status, let workAccount,
@@ -741,7 +764,7 @@ public final class GoogleAccount {
     static let failuresBeforeDevice = 3
     /// At most this many writes in one pass. A background pass on iPhone gets
     /// about 30 seconds; the rest goes in the next pass.
-    static let writesPerPass = 40
+    public static let writesPerPass = 40
     /// A read this young counts as fresh: the pass that just made it may
     /// write on it without reading Google a second time.
     static let freshFor: TimeInterval = 5

@@ -16,14 +16,19 @@ extension AppModel {
         let web = WebSignIn {
             NSApp.keyWindow ?? NSApp.windows.first(where: \.isVisible) ?? ASPresentationAnchor()
         }
-        Task { await google.signIn(window: web.run(url:callbackScheme:)) }
+        Task {
+            await google.signIn(window: web.run(url:callbackScheme:))
+            await signInFinished()
+        }
     }
 }
 
 /// The first section of Settings. Hidden in a build without a Google client.
 struct AccountsSection: View {
-    let google: GoogleAccount
-    let signIn: () -> Void
+    let model: AppModel
+
+    private var google: GoogleAccount { model.google }
+    private func signIn() { model.signInToGoogle() }
 
     var body: some View {
         Section {
@@ -35,8 +40,10 @@ struct AccountsSection: View {
                     AccountLines(title: "Google", detail: account, isAddress: true, checked: true,
                                  warning: pathWarning)
                     Spacer()
-                    Button("Sign Out…") { google.signOut() }
+                    if model.isRemoving { ProgressView().controlSize(.small) }
+                    Button("Sign Out…") { model.requestSignOut() }
                         .buttonStyle(HoldsButtonStyle(fill: false, compact: true))
+                        .disabled(model.isRemoving)
                 }
                 .padding(.vertical, 6)
                 .padding(.horizontal, 10)
@@ -76,7 +83,7 @@ struct AccountsSection: View {
         } footer: {
             // Mockup S10eAccounts: the words under the group, not a row in it.
             VStack(alignment: .leading, spacing: 4) {
-                if let message = google.message {
+                if let message = google.message ?? model.signOutNote {
                     Text(message)
                         .foregroundStyle(.red)
                 }
@@ -99,7 +106,18 @@ struct AccountsSection: View {
         }
     }
 
+    /// Without a work calendar on this device nothing takes over from Google.
+    private var aloneNote: String {
+        guard google.signedInAddress != nil else { return WorkAccountText.aloneSignedOut }
+        switch google.blockPath {
+        case .notAnswering: return WorkAccountText.aloneNotAnswering
+        case .otherAccount: return WorkAccountText.aloneOtherAccount
+        case .device, .google: return WorkAccountText.aloneWorking
+        }
+    }
+
     private var note: String {
+        if model.worksOnlyInGoogle { return aloneNote }
         switch google.status {
         case .signedIn:
             // Which way blocks go right now.
@@ -119,6 +137,36 @@ struct AccountsSection: View {
         default:
             return "Each account needs its own sign-in."
         }
+    }
+}
+
+/// The only way to the work calendar is gone. Stays until it is back.
+struct WorkCutOffCard: View {
+    let signIn: () -> Void
+    let pick: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .foregroundStyle(HoldsPalette.amber)
+                    .accessibilityHidden(true)
+                Text(WorkAccountText.cutOffTitle)
+                    .font(.system(size: 12, weight: .semibold))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Text(WorkAccountText.cutOffText)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Button(action: signIn) { Text(WorkAccountText.signIn).frame(maxWidth: .infinity) }
+                .buttonStyle(HoldsButtonStyle(fill: false, compact: true))
+            Button(action: pick) { Text(WorkAccountText.pickCalendar(AppModel.deviceName)).frame(maxWidth: .infinity) }
+                .buttonStyle(HoldsButtonStyle(fill: false, compact: true))
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.06)))
     }
 }
 

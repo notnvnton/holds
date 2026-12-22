@@ -16,13 +16,11 @@ struct PhoneSettingsView: View {
     @State private var cloudInfo = false
 
     private var targetTitle: String {
-        model.targetCalendar?.title ?? "your work calendar"
+        model.workTitle
     }
 
     private var removeTitle: String {
-        let count = model.removeCount ?? 0
-        if count == 0 { return "No Holds blocks in \(targetTitle)" }
-        return "Remove \(count) block\(count == 1 ? "" : "s") from \(targetTitle)?"
+        WorkAccountText.removeQuestion(model.removeCount ?? 0, from: targetTitle)
     }
 
     var body: some View {
@@ -32,7 +30,7 @@ struct PhoneSettingsView: View {
                     // Build 10A.1, mockup S10Login3 (5): accounts first. A
                     // build without a Google client has no such card.
                     if model.google.isAvailable {
-                        AccountsCard(google: model.google) { model.signInToGoogle() }
+                        AccountsCard(model: model)
                     }
 
                     // Build 5D: first, so the steps skimmed in onboarding are
@@ -76,15 +74,34 @@ struct PhoneSettingsView: View {
 
                     GroupCard(
                         label: "Write blocks to",
-                        note: "Your work account's main calendar. It's the only one colleagues see."
+                        note: targetNote,
+                        noteColor: model.targetWarning == nil ? nil : HoldsPalette.amber
                     ) {
                         NavigationLink {
                             TargetPicker(model: model)
                         } label: {
-                            ValueRow(title: model.targetCalendar?.title ?? "Choose", value: model.targetCalendar?.account, chevron: true)
+                            ValueRow(title: model.hasWorkCalendar ? model.workTitle : "Choose",
+                                     value: model.targetCalendar?.account
+                                         ?? (model.worksOnlyInGoogle ? model.google.signedInAddress : nil), chevron: true)
                                 .padding(.horizontal, Space.card)
                         }
                         .buttonStyle(.plain)
+                        if model.blocksWait {
+                            RowDivider()
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(WorkAccountText.ready(model.previewNewCount))
+                                    .font(.system(size: 17))
+                                Text(WorkAccountText.colleaguesSee(model.blockTitle))
+                                    .font(.system(size: 13))
+                                    .foregroundStyle(.secondary)
+                            }
+                            .padding(.horizontal, Space.card)
+                            .padding(.vertical, Space.rowBand)
+                            RowDivider()
+                            SourceActionRow(title: WorkAccountText.addBlocks(model.previewNewCount), color: Tone.link) {
+                                model.allowBlocks()
+                            }
+                        }
                     }
 
                     GroupCard(label: "Read from", note: unlinkedNote) {
@@ -192,9 +209,9 @@ struct PhoneSettingsView: View {
                     }
 
                     GroupCard(
-                        note: model.writesBlocks
+                        note: model.removeMessage ?? (model.writesBlocks
                             ? "Removes every Holds block from \(targetTitle), including the ones Holds placed from your other devices. Your own events stay."
-                            : "Choose a work calendar first."
+                            : "Choose a work calendar first.")
                     ) {
                         Button {
                             model.prepareRemoveAll()
@@ -208,8 +225,8 @@ struct PhoneSettingsView: View {
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        .disabled(!model.writesBlocks)
-                        .opacity(model.writesBlocks ? 1 : 0.5)
+                        .disabled(!model.writesBlocks || model.isRemoving)
+                        .opacity(model.writesBlocks && !model.isRemoving ? 1 : 0.5)
                     }
 
                     // Release 1.0 (12), mockup SReleaseLinks: the same links
@@ -248,6 +265,13 @@ struct PhoneSettingsView: View {
                     .tint(Tone.link)
                 }
             }
+            .confirmationDialog(WorkAccountText.signOutTitle, isPresented: $model.asksToSignOut, titleVisibility: .visible) {
+                Button(WorkAccountText.removeAndSignOut, role: .destructive) { model.removeBlocksAndSignOut() }
+                Button(WorkAccountText.keepAndSignOut) { model.signOut() }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text(WorkAccountText.signOutText(PhoneModel.deviceName))
+            }
             .alert(removeTitle, isPresented: Binding(
                 get: { model.removeCount != nil },
                 set: { if !$0 { model.cancelRemoveAll() } }
@@ -268,6 +292,12 @@ struct PhoneSettingsView: View {
         .sheet(item: Binding(get: { model.sourceQuestion }, set: { _ in })) { question in
             SourceQuestionView(model: model, question: question)
         }
+    }
+
+    private var targetNote: String {
+        if model.isFindingWorkCalendar { return WorkAccountText.finding }
+        return model.targetWarning ?? model.workCalendarNote
+            ?? "Your work account's main calendar. It's the only one colleagues see."
     }
 
     /// One sentence per source with no calendar on this iPhone.
@@ -410,21 +440,25 @@ private struct WeekStartPicker: View {
 }
 
 /// The work calendar, chosen with the same card as onboarding step 1.
-private struct TargetPicker: View {
+struct TargetPicker: View {
     let model: PhoneModel
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         ScrollView {
-            GroupCard(note: "Pick the main calendar of your work account. Holds adds its blocks there and never touches anything else.") {
-                CalendarChecklist(
-                    calendars: model.targetChoices,
-                    isOn: { $0.id == model.targetID },
-                    toggle: {
-                        model.setTarget($0.id)
-                        dismiss()
-                    }
-                )
+            VStack(spacing: Space.section) {
+                if model.showsAccountChoice { WorkAccountCard(model: model) }
+                GroupCard(label: "On this iPhone", note: pickNote,
+                          noteColor: model.targetWarning == nil ? nil : HoldsPalette.amber) {
+                    CalendarChecklist(
+                        calendars: model.targetChoices,
+                        isOn: { $0.id == model.targetID },
+                        toggle: {
+                            model.setTarget($0.id)
+                            dismiss()
+                        }
+                    )
+                }
             }
             .padding(.horizontal, Space.screen)
             .padding(.vertical, 24)
@@ -433,6 +467,13 @@ private struct TargetPicker: View {
         .background(HoldsBackground())
         .navigationTitle("Write blocks to")
         .navigationBarTitleDisplayMode(.inline)
+        .animation(.easeInOut(duration: 0.28), value: model.showsAccountChoice)
+    }
+
+    private var pickNote: String {
+        if model.isFindingWorkCalendar { return WorkAccountText.finding }
+        return model.targetWarning ?? model.workCalendarNote
+            ?? "Pick the main calendar of your work account. Holds adds its blocks there and never touches anything else."
     }
 }
 
