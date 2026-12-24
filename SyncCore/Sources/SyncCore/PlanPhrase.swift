@@ -17,6 +17,10 @@ public enum PlanPhrase {
     /// Words that only lead into a time: "for today at 7 PM", "on Monday at 9".
     static let leadIns: Set<String> = ["for", "at", "on", "from", "by", "around", "about", "starting", "this", "next"]
 
+    /// Words that say nothing as a name of their own: "the 25th at 5 PM" and
+    /// "later today at 7 PM" hold a time and no name.
+    static let fillers: Set<String> = leadIns.union(["the", "in", "coming", "early", "late", "later"])
+
     /// A date alone ("Dinner on Monday") has no time, so it is no start: the
     /// name stays as said and Siri asks when it starts.
     static func hasTime(_ text: String) -> Bool {
@@ -43,10 +47,49 @@ public enum PlanPhrase {
         let sameDay = known.map { calendar.isDate($0, inSameDayAs: date) } ?? false
         guard timed || sameDay else { return Parts(title: said, start: nil) }
 
-        let before = dropLeadIns(String(said[..<range.lowerBound]))
+        let nameEnd = endOfName(in: said, range: range, date: date, timed: timed,
+                                detector: detector, calendar: calendar)
+        let before = dropLeadIns(String(said[..<nameEnd]))
         let after = clean(String(said[range.upperBound...]))
         let title = clean([before, after].filter { !$0.isEmpty }.joined(separator: " "))
         return Parts(title: title, start: timed ? date : nil)
+    }
+
+    /// Where the name ends and the date begins. The detector takes a meal right
+    /// before a date as part of it: "dinner tomorrow at 9 PM" came back whole,
+    /// the name was empty and Siri asked for it again and again. A word is
+    /// handed back to the name if the date stays the same without it, so there
+    /// is no list of meals to keep up with Apple's.
+    private static func endOfName(in said: String, range: Range<String.Index>, date: Date, timed: Bool,
+                                  detector: NSDataDetector, calendar: Calendar) -> String.Index {
+        var dateStart = range.lowerBound
+        var returned: [String] = []
+        while let space = said[dateStart..<range.upperBound].firstIndex(where: \.isWhitespace),
+              let next = said[space..<range.upperBound].firstIndex(where: { !$0.isWhitespace }) {
+            let word = clean(String(said[dateStart..<space]))
+            // "noon tomorrow" and "tomorrow" are the same moment to the
+            // detector, so a word that is a time never leaves the date.
+            guard !hasTime(word), found(in: word, by: detector) == nil,
+                  let rest = found(in: String(said[next..<range.upperBound]), by: detector), rest.toTheEnd
+            else { break }
+            // Without a time "dinner tomorrow" is 18:00 and "tomorrow" is
+            // 12:00: only the day can be compared.
+            let same = timed
+                ? hasTime(rest.text) && abs(rest.date.timeIntervalSince(date)) < 1
+                : calendar.isDate(rest.date, inSameDayAs: date)
+            guard same else { break }
+            returned.append(word.lowercased())
+            dateStart = next
+        }
+        return returned.contains { !fillers.contains($0) } ? dateStart : range.lowerBound
+    }
+
+    private static func found(in text: String, by detector: NSDataDetector)
+        -> (text: String, date: Date, toTheEnd: Bool)? {
+        guard let match = detector.firstMatch(in: text, options: [], range: NSRange(text.startIndex..., in: text)),
+              let date = match.date, let range = Range(match.range, in: text)
+        else { return nil }
+        return (String(text[range]), date, range.upperBound == text.endIndex)
     }
 
     /// Trims spaces and loose punctuation at both ends.

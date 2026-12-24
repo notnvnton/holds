@@ -65,6 +65,51 @@ final class PlanPhraseTests: XCTestCase {
         XCTAssertEqual(parts.title, "Coffee for tomorrow")
     }
 
+    func testMealBeforeTheDateIsTheName() {
+        let tomorrow = Calendar.current.date(byAdding: .day, value: 1, to: Date())!
+        for meal in ["dinner", "breakfast", "brunch", "lunch", "supper", "Team dinner"] {
+            let parts = PlanPhrase.split("\(meal) tomorrow at 1 PM")
+
+            XCTAssertEqual(parts.title, meal)
+            XCTAssertEqual(hour(parts.start), 13, meal)
+            XCTAssertTrue(parts.start.map { Calendar.current.isDate($0, inSameDayAs: tomorrow) } ?? false, meal)
+        }
+    }
+
+    func testLeadInAfterTheMealGoesWithTheTime() {
+        let parts = PlanPhrase.split("Brunch on Sunday at 11 AM")
+
+        XCTAssertEqual(parts.title, "Brunch")
+        XCTAssertEqual(hour(parts.start), 11)
+        XCTAssertEqual(parts.start.map { Calendar.current.component(.weekday, from: $0) }, 1)
+    }
+
+    func testMealWithADaySiriAlreadyTook() {
+        let calendar = Calendar.current
+        let tomorrow = calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: Date()))!
+        let nine = calendar.date(bySettingHour: 21, minute: 0, second: 0, of: tomorrow)!
+        let parts = PlanPhrase.split("dinner tomorrow", startingOn: nine)
+
+        XCTAssertEqual(parts.title, "dinner")
+        XCTAssertNil(parts.start)
+    }
+
+    func testMealWithADayAndNoStartStays() {
+        let parts = PlanPhrase.split("dinner tomorrow")
+
+        XCTAssertEqual(parts.title, "dinner tomorrow")
+        XCTAssertNil(parts.start)
+    }
+
+    func testWordsOfTheTimeAreNoName() {
+        for said in ["noon tomorrow", "next Friday at 5 PM", "this evening at 7", "tonight at 9"] {
+            let parts = PlanPhrase.split(said)
+
+            XCTAssertEqual(parts.title, "", said)
+            XCTAssertNotNil(parts.start, said)
+        }
+    }
+
     func testLeadInsGoOnlyAtTheEnd() {
         XCTAssertEqual(PlanPhrase.dropLeadIns("Call for help at"), "Call for help")
     }
