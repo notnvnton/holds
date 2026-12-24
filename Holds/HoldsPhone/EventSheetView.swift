@@ -17,6 +17,8 @@ import UIKit
 enum EventSheet: Equatable {
     case details(EventDetails)
     case editor(PlanDraft)
+    /// Asked before the editor of a new plan; the editor takes its place.
+    case newPlans(NewPlanQuestion, start: Date)
 }
 
 // `EventDetails` (everything the details screen shows) moved to HoldsUI in
@@ -65,6 +67,11 @@ struct EventSheetView: View {
                 EditorScreen(model: model, draft: draft)
                     // A fresh editor for every draft, so its fields start from it.
                     .id("\(draft.start.timeIntervalSinceReferenceDate)|\(draft.editing?.eventID ?? "new")")
+            case .newPlans(let question, let start):
+                NewPlanQuestionView(model: model, question: question,
+                                    pick: { id in withAnimation(.easeInOut(duration: 0.25)) { model.answerNewPlans(id, start: start) } },
+                                    cancel: { model.closeSheet() })
+                    .transition(.opacity)
             case nil:
                 Color.clear
             }

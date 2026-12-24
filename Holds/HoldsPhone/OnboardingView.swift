@@ -361,7 +361,7 @@ private struct PersonalCalendarsStep: View {
     let model: PhoneModel
 
     var body: some View {
-        OnboardingPage(button: "Continue", enabled: !model.activeSourceIDs.isEmpty, back: { model.goBack() }, action: {
+        OnboardingPage(button: "Continue", enabled: !model.activeSourceIDs.isEmpty && !model.asksForNewPlans, back: { model.goBack() }, action: {
             model.preparePreview()
             model.go(to: .reminders)
         }) {
@@ -377,8 +377,20 @@ private struct PersonalCalendarsStep: View {
                 CalendarChecklist(
                     calendars: model.sourceChoices,
                     isOn: { model.sourceIDs.contains($0.id) },
-                    toggle: { model.toggleSource($0.id) }
+                    toggle: { calendar in
+                        withAnimation(.easeInOut(duration: 0.28)) { model.toggleSource(calendar.id) }
+                    }
                 )
+            }
+            if model.showsNewPlans {
+                GroupCard(label: NewPlanText.row, note: NewPlanText.laterInSettings) {
+                    CalendarChecklist(
+                        calendars: model.planCalendars,
+                        isOn: { $0.id == model.newPlanCalendar?.id },
+                        toggle: { model.chooseNewPlans($0.id) }
+                    )
+                }
+                .transition(.opacity)
             }
             GroupCard(label: "Don't block time for") {
                 SkipRules(model: model)

@@ -114,6 +114,14 @@ final class PhoneModel {
     /// "Which “Home” do you mean?" or "Pick a calendar for …".
     private(set) var sourceQuestion: SourceQuestion?
     @ObservationIgnored private var dismissedQuestions: Set<String> = []
+    /// The calendar new plans go to.
+    private(set) var newPlans = NewPlanDefault()
+    /// The person unticked that calendar: asked in Settings for another one.
+    private(set) var turnOffQuestion: NewPlanQuestion?
+    @ObservationIgnored private var turnOffKey: String?
+    /// Calendars ticked since Holds started. While someone ticks their way
+    /// down the list, the first tick says nothing about where plans should go.
+    @ObservationIgnored private var freshTicks: Set<String> = []
     /// False until the book is read, or moved over from the old list of ids.
     @ObservationIgnored private var bookReady = false
     private(set) var blockTitle: String
@@ -230,6 +238,7 @@ final class PhoneModel {
         static let mainCalendar = "googleMainCalendarID"
         /// The work calendar here was picked by hand: no calendar here has the shared name.
         static let targetPicked = "targetPicked"
+        static let newPlans = "newPlanDefault"
     }
 
     init() {
@@ -241,6 +250,7 @@ final class PhoneModel {
         book = savedBook ?? SourceBook()
         bookReady = savedBook != nil
         targetID = defaults.string(forKey: Keys.target)
+        newPlans = defaults.data(forKey: Keys.newPlans).flatMap { try? JSONDecoder().decode(NewPlanDefault.self, from: $0) } ?? NewPlanDefault()
         blockTitle = title
         titleDraft = title
         skipAllDay = defaults.object(forKey: Keys.skipAllDay) as? Bool ?? true
@@ -262,6 +272,7 @@ final class PhoneModel {
         cloud.onChange = { [weak self] remote in
             self?.refreshCloudState()
             self?.syncSetup(remote)
+            self?.syncNewPlans()
         }
         cloud.start()
         refreshCloudState()
@@ -630,6 +641,9 @@ final class PhoneModel {
         } else {
             syncSetup()
         }
+        // A choice made on another device while Holds was not running comes
+        // with no notice: it is read here.
+        syncNewPlans()
     }
 
     /// The same-name question waits here until a screen shows it. A pick
@@ -675,6 +689,105 @@ final class PhoneModel {
     func removeSource(_ entry: SourceEntry) {
         book.remove(entry.key)
         commitSources()
+    }
+
+    // MARK: Where new plans go
+
+    var newPlanSources: NewPlanSources {
+        NewPlanSources(book: book, states: sourceStates, writable: planCalendars.map(\.id))
+    }
+
+    /// nil: not chosen yet, or nothing here can take a plan.
+    var newPlanCalendar: PhoneCalendar? {
+        guard case .calendar(let item) = newPlans.place(in: newPlanSources) else { return nil }
+        return calendars.first { $0.id == item.calendarID }
+    }
+
+    var asksForNewPlans: Bool { newPlans.place(in: newPlanSources) == .ask }
+
+    var showsNewPlans: Bool { newPlans.showsInSettings(newPlanSources) }
+
+    /// The calendar chosen for all devices, while this one doesn't have it.
+    var missingNewPlanTitle: String? {
+        guard let key = newPlans.missingKey(in: newPlanSources) else { return nil }
+        return book.entries.first { $0.key == key }?.displayTitle
+    }
+
+    var newPlanNote: String {
+        NewPlanText.note(chosen: newPlanCalendar?.title, missing: missingNewPlanTitle, on: Self.deviceName)
+    }
+
+    private var newPlanQuestion: NewPlanQuestion {
+        let reason: NewPlanQuestion.Reason
+        if let title = missingNewPlanTitle { reason = .missing(title) } else { reason = .first }
+        return NewPlanQuestion(reason: reason, items: newPlanSources.here)
+    }
+
+    func chooseNewPlans(_ calendarID: String) {
+        guard let key = sourceKeys[calendarID] else { return }
+        chooseNewPlans(key: key)
+    }
+
+    func chooseNewPlans(key: String) {
+        newPlans.choose(key, in: newPlanSources, device: Self.deviceName)
+        keepNewPlans()
+    }
+
+    /// True when unticking has to wait for an answer first.
+    private func asksBeforeTurningOff(_ key: String) -> Bool {
+        guard let items = newPlans.askBeforeRemoving(key, in: newPlanSources) else { return false }
+        turnOffKey = key
+        let title = book.entries.first { $0.key == key }?.displayTitle ?? ""
+        turnOffQuestion = NewPlanQuestion(reason: .turningOff(title), items: items)
+        return true
+    }
+
+    func answerTurnOff(_ calendarID: String) {
+        guard let key = turnOffKey else { return }
+        cancelTurnOff()
+        book.remove(key)
+        commitSources()
+        chooseNewPlans(calendarID)
+    }
+
+    func cancelTurnOff() {
+        turnOffKey = nil
+        turnOffQuestion = nil
+    }
+
+    /// A second calendar must not reopen the question for someone whose only
+    /// calendar has been taking the plans all along.
+    private func keepOnlyCalendar() {
+        let sources = newPlanSources
+        guard !sources.here.contains(where: { freshTicks.contains($0.calendarID) }),
+              newPlans.keepOnlyOne(in: sources, device: Self.deviceName) else { return }
+        keepNewPlans()
+    }
+
+    /// A plan was written while one calendar was all there was to choose
+    /// from: plans go there, also once a second one is ticked.
+    private func noteNewPlanWritten() {
+        guard newPlans.keepOnlyOne(in: newPlanSources, device: Self.deviceName) else { return }
+        keepNewPlans()
+    }
+
+    private func keepNewPlans() {
+        if let data = try? JSONEncoder().encode(newPlans) { defaults.set(data, forKey: Keys.newPlans) }
+        syncNewPlans()
+    }
+
+    /// Only once this device shares its setup: before that, the sources here
+    /// and in iCloud may not be the same ones.
+    private func syncNewPlans() {
+        guard defaults.bool(forKey: Keys.setupJoined), !applyingSetup else { return }
+        switch newPlans.sync(with: cloud.readNewPlans(), in: newPlanSources) {
+        case .nothing: break
+        case .publish: if let choice = newPlans.shared { cloud.writeNewPlans(choice) }
+        case .take(let choice):
+            guard choice != newPlans.shared else { return }
+            newPlans.shared = choice
+            if let data = try? JSONEncoder().encode(newPlans) { defaults.set(data, forKey: Keys.newPlans) }
+        }
     }
 
     /// Saves the book, finds the sources again and restarts the sync.
@@ -733,8 +846,12 @@ final class PhoneModel {
     /// unticking removes the source everywhere and clears its blocks.
     func toggleSource(_ id: String) {
         if let key = sourceKeys[id] {
+            // Onboarding shows the choice on the same screen instead.
+            if isOnboarded, asksBeforeTurningOff(key) { return }
             book.remove(key)
         } else if let calendar = calendars.first(where: { $0.id == id }) {
+            keepOnlyCalendar()
+            freshTicks.insert(id)
             book.add(LocalCalendar(id: calendar.id, title: calendar.title), states: sourceStates,
                      device: Self.deviceName)
         }
@@ -960,15 +1077,30 @@ final class PhoneModel {
     /// 2026-11-25). Nothing is saved until the person taps Add; the engine
     /// then blocks it.
     func createPlan(at start: Date) {
-        guard let calendar = planCalendars.first else {
-            message = "Choose a writable personal calendar in Settings to add plans."
+        let calendarID: String
+        switch newPlans.place(in: newPlanSources) {
+        case .noCalendar:
+            message = NewPlanText.noCalendar
             return
+        case .ask:
+            commitPendingChange()
+            message = nil
+            sheet = .newPlans(newPlanQuestion, start: start)
+            return
+        case .calendar(let item):
+            calendarID = item.calendarID
         }
         commitPendingChange()
         message = nil
         sheet = .editor(PlanDraft(editing: nil, item: nil, back: nil, title: "", start: start,
-                                  end: start.addingTimeInterval(3600), calendarID: calendar.id,
+                                  end: start.addingTimeInterval(3600), calendarID: calendarID,
                                   isRecurring: false))
+    }
+
+    /// The answer, then the plan that was waiting for it, in the same sheet.
+    func answerNewPlans(_ calendarID: String, start: Date) {
+        chooseNewPlans(calendarID)
+        createPlan(at: start)
     }
 
     /// Personal calendars a plan can live in: the chosen ones Holds may write to.
@@ -1008,6 +1140,7 @@ final class PhoneModel {
             do {
                 try bridge.createEvent(title: name, start: start, end: end, calendarID: calendarID)
                 message = nil
+                noteNewPlanWritten()
             } catch {
                 message = "Couldn't add the plan: \(error)"
             }
@@ -1395,26 +1528,62 @@ final class PhoneModel {
 
     // MARK: Add plan from Shortcuts and Siri (build 5C)
 
-    /// The "Add plan" action: a personal plan in the first chosen calendar
-    /// Holds may write to, as "+" does, then one pass, so its block follows
+    /// The calendars "Add plan" offers, in the order of the list.
+    func shortcutCalendars() -> [PlanCalendarEntity] {
+        newPlanSources.here.compactMap { item in
+            calendars.first { $0.id == item.calendarID }
+                .map { PlanCalendarEntity(id: item.key, title: $0.title, account: $0.account) }
+        }
+    }
+
+    /// The calendar a shortcut names, also when it can't take plans here any
+    /// more. Losing it would send the plan to the usual calendar without a
+    /// word; kept, the action says that it can't add the plan.
+    func shortcutCalendar(key: String) -> PlanCalendarEntity {
+        if let found = shortcutCalendars().first(where: { $0.id == key }) { return found }
+        let title = book.entries.first { $0.key == key }?.displayTitle ?? "Removed calendar"
+        return PlanCalendarEntity(id: key, title: title, account: "Not available on this \(Self.deviceName)")
+    }
+
+    /// The question comes only when Holds is set up: before that, the action
+    /// says so instead.
+    func shortcutHasToAsk() -> Bool {
+        refresh()
+        return isOnboarded && isConfigured && asksForNewPlans
+    }
+
+    /// The "Add plan" action: a personal plan in the calendar new plans go
+    /// to, as "+" does, then one pass, so its block follows
     /// at once and the widget shows it. Returns what Siri says back.
-    func addPlanFromShortcut(title: String, start: Date, minutes: Int) async -> String {
+    /// `calendarKey`: picked in the shortcut or as the answer to the question.
+    func addPlanFromShortcut(title: String, start: Date, minutes: Int, calendarKey: String? = nil) async -> String {
         refresh()
         let name = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard isOnboarded, isConfigured else {
             return "Holds isn't set up yet. Open Holds to finish setting it up."
         }
         guard !name.isEmpty else { return "The plan needs a name." }
-        guard let calendar = planCalendars.first else {
-            return "Choose a personal calendar Holds can write to in Holds Settings."
+        let calendarID: String
+        if let calendarKey {
+            guard let item = newPlanSources.here.first(where: { $0.key == calendarKey }) else {
+                return "Holds can't add plans to that calendar right now. Check it in Holds Settings."
+            }
+            calendarID = item.calendarID
+        } else {
+            switch newPlans.place(in: newPlanSources) {
+            case .noCalendar: return "Choose a personal calendar Holds can write to in Holds Settings."
+            case .ask: return NewPlanText.openToChoose
+            case .calendar(let item): calendarID = item.calendarID
+            }
         }
         let end = start.addingTimeInterval(Double(min(max(minutes, 5), 720)) * 60)
         do {
-            try bridge.createEvent(title: name, start: start, end: end, calendarID: calendar.id)
+            try bridge.createEvent(title: name, start: start, end: end, calendarID: calendarID)
         } catch {
             noteBackground("Add plan failed: \(error)")
             return "Couldn't add the plan: \(error.localizedDescription)"
         }
+        noteNewPlanWritten()
         noteBackground("Add plan: \(name), \(DayText.short(start)), \(ClockText.range(start, end))")
         _ = await syncFromShortcut()
 
@@ -1423,7 +1592,7 @@ final class PhoneModel {
         let day = Calendar.current.startOfDay(for: start)
         guard let dayEnd = Calendar.current.date(byAdding: .day, value: 1, to: day),
               let row = dayItems(from: day, to: dayEnd)?.first(where: {
-                  $0.interval == slot && $0.title == name && $0.ref?.calendarID == calendar.id
+                  $0.interval == slot && $0.title == name && $0.ref?.calendarID == calendarID
               })
         else { return added }
         switch row.kind {
@@ -1648,6 +1817,7 @@ final class PhoneModel {
         defaults.set(now, forKey: Keys.setupSynced)
         settingsSyncedAt = now
         refreshCloudState()
+        syncNewPlans()
     }
 
     /// Build D4 (mockup S6hCloudStatus): signed in to iCloud here, and when

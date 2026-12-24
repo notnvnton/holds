@@ -114,3 +114,76 @@ struct SourceQuestionView: View {
         }
     }
 }
+
+/// "Where should new plans go?": one tap on a calendar is the answer. Inside
+/// the sheet's own navigation stack.
+struct NewPlanQuestionView: View {
+    let model: PhoneModel
+    let question: NewPlanQuestion
+    let pick: (String) -> Void
+    let cancel: () -> Void
+
+    private var calendars: [PhoneCalendar] {
+        question.items.compactMap { item in model.calendars.first { $0.id == item.calendarID } }
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: Space.section) {
+                StepHeader(step: NewPlanQuestion.step, title: NewPlanQuestion.heading,
+                           text: question.body(on: PhoneModel.deviceName))
+                GroupCard {
+                    ForEach(Array(calendars.enumerated()), id: \.element.id) { index, calendar in
+                        if index > 0 { RowDivider() }
+                        CalendarPickRow(calendar: calendar) { pick(calendar.id) }
+                    }
+                }
+                Text(question.footnote)
+                    .font(.system(size: 14))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 6)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, Space.screen)
+            .padding(.vertical, 24)
+        }
+        .scrollIndicators(.hidden)
+        .background(HoldsBackground())
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) {
+                Button("Cancel", action: cancel).tint(Tone.link)
+            }
+        }
+    }
+}
+
+private struct CalendarPickRow: View {
+    let calendar: PhoneCalendar
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(calendar.title)
+                        .font(.system(size: 17))
+                        .foregroundStyle(.primary)
+                    Text(calendar.account)
+                        .font(.system(size: 13))
+                        .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 8)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.tertiary)
+            }
+            .frame(minHeight: Space.rowHeight - 2 * Space.rowBand)
+            .padding(.horizontal, Space.card)
+            .padding(.vertical, Space.rowBand)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+}

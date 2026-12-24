@@ -107,6 +107,12 @@ struct MenuContent: View {
         }
         .animation(.easeOut(duration: 0.15), value: model.reminderCard)
         .overlay {
+            if let ask = model.newPlanAsk, ask.surface == .menuBar {
+                NewPlanAskOverlay(model: model, ask: ask)
+            }
+        }
+        .animation(.easeOut(duration: 0.18), value: model.newPlanAsk)
+        .overlay {
             if model.quitPlace == .menu {
                 QuitOverlay(model: model)
             }
@@ -127,6 +133,7 @@ struct MenuContent: View {
         .onDisappear {
             model.isMenuOpen = false
             model.closeDetails(in: .menuBar)
+            model.cancelNewPlanAsk(in: .menuBar)
             stopSwipeMonitor()
         }
     }

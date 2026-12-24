@@ -55,6 +55,34 @@ nonisolated struct SyncAloudIntent: AppIntent {
     }
 }
 
+/// A personal calendar a plan can go to, for the "Add plan" action. The id is
+/// the key of the source: a calendar's own id can change after a full sync,
+/// and a shortcut has to keep finding it.
+nonisolated struct PlanCalendarEntity: AppEntity {
+    let id: String
+    let title: String
+    let account: String
+
+    static var typeDisplayRepresentation: TypeDisplayRepresentation { "Calendar" }
+    static var defaultQuery: PlanCalendarQuery { PlanCalendarQuery() }
+
+    var displayRepresentation: DisplayRepresentation {
+        DisplayRepresentation(title: "\(title)", subtitle: "\(account)")
+    }
+}
+
+nonisolated struct PlanCalendarQuery: EntityQuery {
+    @MainActor
+    func entities(for identifiers: [String]) async throws -> [PlanCalendarEntity] {
+        identifiers.map { PhoneModel.shared.shortcutCalendar(key: $0) }
+    }
+
+    @MainActor
+    func suggestedEntities() async throws -> [PlanCalendarEntity] {
+        PhoneModel.shared.shortcutCalendars()
+    }
+}
+
 /// Stage 5, build 5C: "Add plan" for Shortcuts and Siri (decision 4 of
 /// 2026-11-26). Writes a personal plan without opening Holds, then runs one
 /// pass so the block follows at once. Siri asks for the name; a time said
@@ -84,8 +112,15 @@ nonisolated struct AddPlanIntent: AppIntent {
     @Parameter(title: "Minutes", default: 60)
     var minutes: Int
 
+    /// Empty: the calendar new plans go to. Set in a shortcut: this one, for
+    /// that shortcut only.
+    @Parameter(title: "Calendar")
+    var calendar: PlanCalendarEntity?
+
     static var parameterSummary: some ParameterSummary {
-        Summary("Add \(\.$name) at \(\.$start) for \(\.$minutes) minutes")
+        Summary("Add \(\.$name) at \(\.$start) for \(\.$minutes) minutes") {
+            \.$calendar
+        }
     }
 
     @MainActor
@@ -98,7 +133,21 @@ nonisolated struct AddPlanIntent: AppIntent {
         guard let when = start ?? parts.start else {
             throw $start.needsValueError("When does it start?")
         }
-        let reply = await PhoneModel.shared.addPlanFromShortcut(title: parts.title, start: when, minutes: minutes)
+        let model = PhoneModel.shared
+        var key = calendar?.id
+        if key == nil, model.shortcutHasToAsk() {
+            do {
+                let picked = try await $calendar.requestDisambiguation(
+                    among: model.shortcutCalendars(), dialog: "Where should new plans go?")
+                model.chooseNewPlans(key: picked.id)
+                key = picked.id
+            } catch {
+                // Nobody there to answer, or cancelled: no plan in a guessed calendar.
+                model.noteBackground("Add plan: the question about the calendar got no answer")
+                return .result(dialog: "\(NewPlanText.openToChoose)")
+            }
+        }
+        let reply = await model.addPlanFromShortcut(title: parts.title, start: when, minutes: minutes, calendarKey: key)
         return .result(dialog: "\(reply)")
     }
 }

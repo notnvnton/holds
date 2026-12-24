@@ -293,19 +293,34 @@ struct DraftCard: View {
     let onMove: (Date) -> Void
     /// A new end typed in.
     let onEnd: (Date) -> Void
+    /// More than one: the plan can go to another of them. Empty while editing.
+    let calendars: [CalendarInfo]
+    let onCalendar: (String) -> Void
     /// Kept by the grid, so the name survives the card being hidden during a drag.
     @Binding var title: String
     @FocusState private var focused: Bool
     @Environment(\.colorScheme) private var scheme
 
     init(draft: DraftPlan, title: Binding<String>, onSave: @escaping (String) -> Void,
-         onCancel: @escaping () -> Void, onMove: @escaping (Date) -> Void, onEnd: @escaping (Date) -> Void) {
+         onCancel: @escaping () -> Void, onMove: @escaping (Date) -> Void, onEnd: @escaping (Date) -> Void,
+         calendars: [CalendarInfo], onCalendar: @escaping (String) -> Void) {
         self.draft = draft
         _title = title
         self.onSave = onSave
         self.onCancel = onCancel
         self.onMove = onMove
         self.onEnd = onEnd
+        self.calendars = calendars
+        self.onCalendar = onCalendar
+    }
+
+    /// The card's height with and without the row for the calendar.
+    static func height(choosesCalendar: Bool) -> CGFloat { choosesCalendar ? 134 : 104 }
+
+    /// Two calendars can share a name ("Calendar" in two accounts).
+    private func name(_ calendar: CalendarInfo) -> String {
+        let twins = calendars.filter { $0.title == calendar.title }.count
+        return twins > 1 ? "\(calendar.title) (\(calendar.account))" : calendar.title
     }
 
     var body: some View {
@@ -323,14 +338,31 @@ struct DraftCard: View {
                 DatePicker("Ends", selection: Binding(get: { draft.end }, set: { onEnd($0) }),
                            displayedComponents: .hourAndMinute)
                 Spacer(minLength: 4)
-                Text(draft.calendarTitle)
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                if calendars.count < 2 {
+                    Text(draft.calendarTitle)
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
             }
             .datePickerStyle(.field)
             .labelsHidden()
             .controlSize(.small)
+            if calendars.count > 1 {
+                HStack(spacing: 6) {
+                    Text("Calendar")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                    Spacer(minLength: 6)
+                    Picker("Calendar", selection: Binding(get: { draft.calendarID }, set: { onCalendar($0) })) {
+                        ForEach(calendars) { Text(name($0)).tag($0.id) }
+                    }
+                    .pickerStyle(.menu)
+                    .labelsHidden()
+                    .controlSize(.small)
+                    .frame(maxWidth: 190, alignment: .trailing)
+                }
+            }
             HStack(spacing: 6) {
                 Spacer()
                 Button("Cancel") { onCancel() }
@@ -356,6 +388,106 @@ struct DraftCard: View {
         )
         .shadow(color: .black.opacity(scheme == .dark ? 0.4 : 0.18), radius: 10, y: 4)
         .onAppear { focused = true }
+    }
+}
+
+/// "Where should new plans go?" over the grid the plan was started in, laid
+/// out like the other cards. One click on a calendar is the answer.
+struct NewPlanAskOverlay: View {
+    let model: AppModel
+    let ask: NewPlanAsk
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+        ZStack {
+            Color.black.opacity(scheme == .dark ? 0.45 : 0.25)
+            NewPlanChoices(model: model, question: ask.question,
+                           pick: { id in fade { model.answerNewPlans(id) } },
+                           cancel: { fade { model.cancelNewPlanAsk(in: ask.surface) } })
+                .padding(18)
+                .frame(width: 290)
+                .background(shape.fill(LinearGradient(
+                    colors: scheme == .dark
+                        ? [HoldsPalette.rgb(56, 57, 62), HoldsPalette.rgb(44, 45, 49)]
+                        : [HoldsPalette.rgb(252, 252, 253), HoldsPalette.rgb(243, 243, 246)],
+                    startPoint: .top, endPoint: .bottom)))
+                .overlay(shape.stroke(Color.black.opacity(scheme == .dark ? 0.5 : 0.12), lineWidth: 0.5))
+                .shadow(color: .black.opacity(scheme == .dark ? 0.45 : 0.22), radius: 20, y: 8)
+                .accessibilityElement(children: .contain)
+        }
+        .transition(.opacity)
+    }
+
+    private func fade(_ change: () -> Void) {
+        withAnimation(.easeOut(duration: 0.18), change)
+    }
+}
+
+/// The question itself, for the card over the grid and the sheet in Settings.
+struct NewPlanChoices: View {
+    let model: AppModel
+    let question: NewPlanQuestion
+    let pick: (String) -> Void
+    let cancel: () -> Void
+
+    private var calendars: [CalendarInfo] {
+        question.items.compactMap { item in model.calendars.first { $0.id == item.calendarID } }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(NewPlanQuestion.heading)
+                .font(.system(size: 15, weight: .semibold))
+            Text(question.body(on: AppModel.deviceName))
+                .font(.system(size: 12.5))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            // The menu bar panel has a fixed height: a long list scrolls.
+            if calendars.count > 5 {
+                ScrollView { list }.frame(height: 210)
+            } else {
+                list
+            }
+            Text(question.footnote)
+                .font(.system(size: 11.5))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack {
+                Spacer()
+                Button("Cancel", action: cancel)
+                    .buttonStyle(HoldsButtonStyle(fill: false))
+                    .keyboardShortcut(.cancelAction)
+            }
+        }
+    }
+
+    private var list: some View {
+        VStack(spacing: 0) {
+            ForEach(Array(calendars.enumerated()), id: \.element.id) { index, calendar in
+                if index > 0 { Divider().padding(.horizontal, 12) }
+                Button { pick(calendar.id) } label: {
+                    HStack(spacing: 10) {
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(calendar.title)
+                                .font(.system(size: 13))
+                            Text(calendar.account)
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(.tertiary)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.primary.opacity(0.06)))
     }
 }
 

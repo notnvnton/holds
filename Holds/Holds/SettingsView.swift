@@ -1,3 +1,6 @@
+import AppKit
+import Combine
+import Foundation
 import GoogleCalendar
 import HoldsUI
 import SwiftUI
@@ -15,6 +18,17 @@ struct SettingsView: View {
 
     private var removeTitle: String {
         WorkAccountText.removeQuestion(model.removeCount ?? 0, from: workTitle)
+    }
+
+    @State private var fold = CalendarFold()
+    @State private var hostWindow: NSWindow?
+
+    private var personalChoices: [CalendarInfo] {
+        model.calendars.filter { $0.id != model.targetID }
+    }
+
+    private var foldRows: CalendarFold.Rows {
+        fold.rows(personalChoices.map(\.id), ticked: model.sourceIDs)
     }
 
     /// The account in the list of work calendars: no calendar has this id.
@@ -92,10 +106,14 @@ struct SettingsView: View {
                 }
 
                 Section("Personal calendars") {
-                    ForEach(model.calendars.filter { $0.id != model.targetID }) { calendar in
+                    let rows = foldRows
+                    ForEach(rows.shown.compactMap { id in personalChoices.first { $0.id == id } }) { calendar in
                         Toggle(isOn: Binding(
                             get: { model.sourceIDs.contains(calendar.id) },
-                            set: { model.setSource(calendar.id, on: $0) }
+                            set: {
+                                fold.hold(personalChoices.map(\.id), ticked: model.sourceIDs)
+                                model.setSource(calendar.id, on: $0)
+                            }
                         )) {
                             VStack(alignment: .leading) {
                                 Text(calendar.title)
@@ -105,9 +123,43 @@ struct SettingsView: View {
                             }
                         }
                     }
+                    if rows.hasRow {
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.28)) { fold.toggle(ticked: model.sourceIDs) }
+                        } label: {
+                            HStack {
+                                Text(CalendarFold.title(hidden: rows.hidden))
+                                Spacer()
+                                Image(systemName: "chevron.down")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .rotationEffect(.degrees(fold.isOpen ? 180 : 0))
+                            }
+                            .foregroundStyle(HoldsPalette.rgb(111, 168, 153))
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
                     // Build 6V, mockup S6Mac: sources with no calendar here.
                     ForEach(model.unlinkedSources, id: \.key) { entry in
                         UnlinkedSourceRow(model: model, entry: entry)
+                    }
+                }
+
+                if model.showsNewPlans {
+                    Section(NewPlanText.section) {
+                        Picker(NewPlanText.row, selection: Binding(
+                            get: { model.newPlanCalendar?.id ?? "" },
+                            set: { if !$0.isEmpty { model.chooseNewPlans($0) } }
+                        )) {
+                            if model.newPlanCalendar == nil { Text("\(NewPlanText.choose)…").tag("") }
+                            ForEach(model.creatableCalendars) { calendar in
+                                Text("\(calendar.title) (\(calendar.account))").tag(calendar.id)
+                            }
+                        }
+                        Text(model.newPlanNote)
+                            .font(.caption)
+                            .foregroundStyle(model.missingNewPlanTitle == nil ? AnyShapeStyle(.secondary) : AnyShapeStyle(HoldsPalette.amber))
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
 
@@ -274,6 +326,11 @@ struct SettingsView: View {
         .frame(width: 480)
         .frame(minHeight: 560)
         .onAppear { titleDraft = model.blockTitle }
+        // The system may keep this view alive after the window closes.
+        .background(WindowReader { hostWindow = $0 })
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { note in
+            if let hostWindow, note.object as? NSWindow === hostWindow { fold = CalendarFold() }
+        }
         // A new name can come from the iPhone (build 6G).
         .onChange(of: model.blockTitle) { _, title in titleDraft = title }
         .alert(WorkAccountText.signOutTitle, isPresented: $model.asksToSignOut) {
@@ -301,6 +358,12 @@ struct SettingsView: View {
         // Closed only by its own buttons, so a new question is never lost.
         .sheet(item: Binding(get: { model.sourceQuestion }, set: { _ in })) { question in
             SourceQuestionSheet(model: model, question: question)
+        }
+        .sheet(item: Binding(get: { model.turnOffQuestion }, set: { if $0 == nil { model.cancelTurnOff() } })) { question in
+            NewPlanChoices(model: model, question: question,
+                           pick: { model.answerTurnOff($0) }, cancel: { model.cancelTurnOff() })
+                .padding(22)
+                .frame(width: 380)
         }
     }
 }

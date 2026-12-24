@@ -57,11 +57,18 @@ enum DraftSurface: Equatable {
 struct DraftPlan: Equatable {
     var start: Date
     var end: Date
-    let calendarID: String
-    let calendarTitle: String
+    var calendarID: String
+    var calendarTitle: String
     var title: String = ""
     /// Set when an existing plan is being edited.
     var editing: MoveInfo? = nil
+}
+
+/// "Where should new plans go?", with the plan that waits for the answer.
+struct NewPlanAsk: Equatable {
+    let question: NewPlanQuestion
+    let start: Date
+    let surface: DraftSurface
 }
 
 enum AccessState {
@@ -110,6 +117,14 @@ final class AppModel {
     /// "Which “Home” do you mean?" or "Pick a calendar for …".
     private(set) var sourceQuestion: SourceQuestion?
     @ObservationIgnored private var dismissedQuestions: Set<String> = []
+    /// The calendar new plans go to.
+    private(set) var newPlans = NewPlanDefault()
+    /// The person unticked that calendar: asked in Settings for another one.
+    private(set) var turnOffQuestion: NewPlanQuestion?
+    @ObservationIgnored private var turnOffKey: String?
+    /// Calendars ticked since Holds started. While someone ticks their way
+    /// down the list, the first tick says nothing about where plans should go.
+    @ObservationIgnored private var freshTicks: Set<String> = []
     /// False until the book is read, or moved over from the old list of ids.
     @ObservationIgnored private var bookReady = false
     private(set) var targetID: String?
@@ -146,6 +161,8 @@ final class AppModel {
     private(set) var seriesQuestion: SeriesQuestion?
     private(set) var moveMessage: String?
     private(set) var draft: DraftPlan?
+    /// Shown in the grid the plan was started in, before its editor.
+    private(set) var newPlanAsk: NewPlanAsk?
     /// The grid the new plan or the edit was started in. Only that grid shows
     /// it; the other one sees the plan once it is added.
     private(set) var draftSurface: DraftSurface = .menuBar
@@ -274,6 +291,7 @@ final class AppModel {
         static let paused = "paused"
         /// The work calendar here was picked by hand: no calendar here has the shared name.
         static let targetPicked = "targetPicked"
+        static let newPlans = "newPlanDefault"
     }
 
     init() {
@@ -282,6 +300,7 @@ final class AppModel {
         book = savedBook ?? SourceBook()
         bookReady = savedBook != nil
         targetID = defaults.string(forKey: Keys.target)
+        newPlans = defaults.data(forKey: Keys.newPlans).flatMap { try? JSONDecoder().decode(NewPlanDefault.self, from: $0) } ?? NewPlanDefault()
         blockTitle = defaults.string(forKey: Keys.title) ?? "Busy 🔒"
         let savedTimer = defaults.integer(forKey: Keys.timer)
         timerMinutes = Self.timerChoices.contains(savedTimer) ? savedTimer : 5
@@ -326,6 +345,7 @@ final class AppModel {
         cloud.onChange = { [weak self] remote in
             self?.refreshCloudState()
             self?.syncSetup(remote)
+            self?.syncNewPlans()
         }
         cloud.start()
         refreshCloudState()
@@ -445,6 +465,9 @@ final class AppModel {
         } else {
             syncSetup()
         }
+        // A choice made on another device while Holds was not running comes
+        // with no notice: it is read here.
+        syncNewPlans()
     }
 
     /// The same-name question waits here until a screen shows it. A pick
@@ -490,6 +513,101 @@ final class AppModel {
     func removeSource(_ entry: SourceEntry) {
         book.remove(entry.key)
         commitSources()
+    }
+
+    // MARK: Where new plans go
+
+    var newPlanSources: NewPlanSources {
+        NewPlanSources(book: book, states: sourceStates, writable: creatableCalendars.map(\.id))
+    }
+
+    /// nil: not chosen yet, or nothing here can take a plan.
+    var newPlanCalendar: CalendarInfo? {
+        guard case .calendar(let item) = newPlans.place(in: newPlanSources) else { return nil }
+        return calendars.first { $0.id == item.calendarID }
+    }
+
+    var asksForNewPlans: Bool { newPlans.place(in: newPlanSources) == .ask }
+
+    var showsNewPlans: Bool { newPlans.showsInSettings(newPlanSources) }
+
+    /// The calendar chosen for all devices, while this one doesn't have it.
+    var missingNewPlanTitle: String? {
+        guard let key = newPlans.missingKey(in: newPlanSources) else { return nil }
+        return book.entries.first { $0.key == key }?.displayTitle
+    }
+
+    var newPlanNote: String {
+        NewPlanText.note(chosen: newPlanCalendar?.title, missing: missingNewPlanTitle, on: Self.deviceName)
+    }
+
+    private var newPlanQuestion: NewPlanQuestion {
+        let reason: NewPlanQuestion.Reason
+        if let title = missingNewPlanTitle { reason = .missing(title) } else { reason = .first }
+        return NewPlanQuestion(reason: reason, items: newPlanSources.here)
+    }
+
+    func chooseNewPlans(_ calendarID: String) {
+        guard let key = sourceKeys[calendarID] else { return }
+        newPlans.choose(key, in: newPlanSources, device: Self.deviceName)
+        keepNewPlans()
+    }
+
+    /// True when unticking has to wait for an answer first.
+    private func asksBeforeTurningOff(_ key: String) -> Bool {
+        guard let items = newPlans.askBeforeRemoving(key, in: newPlanSources) else { return false }
+        turnOffKey = key
+        let title = book.entries.first { $0.key == key }?.displayTitle ?? ""
+        turnOffQuestion = NewPlanQuestion(reason: .turningOff(title), items: items)
+        return true
+    }
+
+    func answerTurnOff(_ calendarID: String) {
+        guard let key = turnOffKey else { return }
+        cancelTurnOff()
+        book.remove(key)
+        commitSources()
+        chooseNewPlans(calendarID)
+    }
+
+    func cancelTurnOff() {
+        turnOffKey = nil
+        turnOffQuestion = nil
+    }
+
+    /// A second calendar must not reopen the question for someone whose only
+    /// calendar has been taking the plans all along.
+    private func keepOnlyCalendar() {
+        let sources = newPlanSources
+        guard !sources.here.contains(where: { freshTicks.contains($0.calendarID) }),
+              newPlans.keepOnlyOne(in: sources, device: Self.deviceName) else { return }
+        keepNewPlans()
+    }
+
+    /// A plan was written while one calendar was all there was to choose
+    /// from: plans go there, also once a second one is ticked.
+    private func noteNewPlanWritten() {
+        guard newPlans.keepOnlyOne(in: newPlanSources, device: Self.deviceName) else { return }
+        keepNewPlans()
+    }
+
+    private func keepNewPlans() {
+        if let data = try? JSONEncoder().encode(newPlans) { defaults.set(data, forKey: Keys.newPlans) }
+        syncNewPlans()
+    }
+
+    /// Only once this device shares its setup: before that, the sources here
+    /// and in iCloud may not be the same ones.
+    private func syncNewPlans() {
+        guard defaults.bool(forKey: Keys.setupJoined), !applyingSetup else { return }
+        switch newPlans.sync(with: cloud.readNewPlans(), in: newPlanSources) {
+        case .nothing: break
+        case .publish: if let choice = newPlans.shared { cloud.writeNewPlans(choice) }
+        case .take(let choice):
+            guard choice != newPlans.shared else { return }
+            newPlans.shared = choice
+            if let data = try? JSONEncoder().encode(newPlans) { defaults.set(data, forKey: Keys.newPlans) }
+        }
     }
 
     /// Saves the book, finds the sources again and restarts the sync.
@@ -905,6 +1023,7 @@ final class AppModel {
 
     func windowDidClose() {
         isWindowOpen = false
+        cancelNewPlanAsk(in: .window)
         closeDetails(in: .window)
     }
 
@@ -1148,11 +1267,25 @@ final class AppModel {
     }
 
     func startDraft(at start: Date, calendarID: String? = nil, in surface: DraftSurface) {
-        guard let calendar = creatableCalendars.first(where: { $0.id == calendarID }) ?? creatableCalendars.first
-        else {
-            moveMessage = "Choose a writable personal calendar in Settings to add plans."
+        let choices = creatableCalendars
+        let picked: CalendarInfo?
+        if let calendarID, let named = choices.first(where: { $0.id == calendarID }) {
+            picked = named
+        } else if asksForNewPlans {
+            commitPendingMove()
+            closeDetails()
+            cancelDraft()
+            moveMessage = nil
+            newPlanAsk = NewPlanAsk(question: newPlanQuestion, start: start, surface: surface)
+            return
+        } else {
+            picked = newPlanCalendar
+        }
+        guard let calendar = picked else {
+            moveMessage = NewPlanText.noCalendar
             return
         }
+        newPlanAsk = nil
         commitPendingMove()
         closeDetails()
         moveMessage = nil
@@ -1162,6 +1295,27 @@ final class AppModel {
         draft = DraftPlan(
             start: start, end: start.addingTimeInterval(3600),
             calendarID: calendar.id, calendarTitle: calendar.title)
+    }
+
+    /// The answer, then the plan that was waiting for it.
+    func answerNewPlans(_ calendarID: String) {
+        guard let ask = newPlanAsk else { return }
+        newPlanAsk = nil
+        chooseNewPlans(calendarID)
+        startDraft(at: ask.start, in: ask.surface)
+    }
+
+    func cancelNewPlanAsk(in surface: DraftSurface) {
+        if newPlanAsk?.surface == surface { newPlanAsk = nil }
+    }
+
+    /// Another calendar for the new plan in the card, for this plan only.
+    func setDraftCalendar(_ id: String) {
+        guard var changed = draft, changed.editing == nil,
+              let calendar = creatableCalendars.first(where: { $0.id == id }) else { return }
+        changed.calendarID = calendar.id
+        changed.calendarTitle = calendar.title
+        draft = changed
     }
 
     func cancelDraft() {
@@ -1241,6 +1395,7 @@ final class AppModel {
         do {
             try bridge.createEvent(title: name, start: draft.start, end: draft.end, calendarID: draft.calendarID)
             moveMessage = nil
+            noteNewPlanWritten()
         } catch {
             moveMessage = "Couldn't add the plan: \(error)"
         }
@@ -1312,10 +1467,13 @@ final class AppModel {
     func setSource(_ id: String, on: Bool) {
         if on {
             if let calendar = calendars.first(where: { $0.id == id }) {
+                keepOnlyCalendar()
+                freshTicks.insert(id)
                 book.add(LocalCalendar(id: calendar.id, title: calendar.title), states: sourceStates,
                          device: Self.deviceName)
             }
         } else if let key = sourceKeys[id] {
+            if asksBeforeTurningOff(key) { return }
             book.remove(key)
         }
         commitSources()
@@ -1612,6 +1770,7 @@ final class AppModel {
         defaults.set(now, forKey: Keys.setupSynced)
         settingsSyncedAt = now
         refreshCloudState()
+        syncNewPlans()
     }
 
     /// Build D4 (mockup S6hCloudStatus): signed in to iCloud here, and when

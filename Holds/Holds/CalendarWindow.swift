@@ -85,8 +85,14 @@ struct CalendarWindow: View {
                         .transition(.opacity)
                     }
                 }
+                .overlay {
+                    if let ask = model.newPlanAsk, ask.surface == .window {
+                        NewPlanAskOverlay(model: model, ask: ask)
+                    }
+                }
                 .animation(.easeOut(duration: 0.18), value: model.pendingMove)
                 .animation(.easeOut(duration: 0.15), value: model.seriesQuestion)
+                .animation(.easeOut(duration: 0.18), value: model.newPlanAsk)
                 Divider()
                 footer
             } else if let offer = model.setupOffer {

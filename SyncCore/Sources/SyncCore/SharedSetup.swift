@@ -8,7 +8,7 @@ import Foundation
 /// `SourceBook`), pause, onboarding, the timer, the Dock, the logs, the widget
 /// and "Show reminders" (access to Reminders is given on each device).
 public struct SharedSetup: Codable, Equatable, Identifiable, Sendable {
-    /// The one key in iCloud key-value. A new format gets a new key.
+    /// The key of the setup in iCloud key-value. A new format gets a new key.
     public static let storeKey = "holds.setup.v1"
 
     public var sources: [SourceEntry]
@@ -208,8 +208,8 @@ public enum SetupSync {
 /// iCloud key-value for the shared setup. Needs the iCloud key-value
 /// capability in the app's entitlements.
 ///
-/// Limits: 1 MB in all, 1024 keys, 1 MB per value. Holds uses one key with
-/// about 1 KB (`SharedSetupTests.testTypicalSetupIsSmall`).
+/// Limits: 1 MB in all, 1024 keys, 1 MB per value. Holds uses two keys
+/// with about 1 KB together (`SharedSetupTests.testTypicalSetupIsSmall`).
 @MainActor
 public final class SetupCloud {
     private let store = NSUbiquitousKeyValueStore.default
@@ -254,6 +254,17 @@ public final class SetupCloud {
     public func write(_ setup: SharedSetup) {
         guard let data = setup.encoded() else { return }
         store.set(data, forKey: SharedSetup.storeKey)
+        store.synchronize()
+    }
+
+    /// A change to it from another device also comes through `onChange`.
+    public func readNewPlans() -> NewPlanChoice? {
+        store.data(forKey: NewPlanChoice.storeKey).flatMap(NewPlanChoice.decoded)
+    }
+
+    public func writeNewPlans(_ choice: NewPlanChoice) {
+        guard let data = choice.encoded() else { return }
+        store.set(data, forKey: NewPlanChoice.storeKey)
         store.synchronize()
     }
 }

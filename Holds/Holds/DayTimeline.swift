@@ -1000,7 +1000,8 @@ private struct DraftLayer: View {
             // ends too soon (stage 6: it used to check the whole day, and its
             // buttons went under the window's bottom edge). In a narrow week
             // column it is wider than the plan and kept on screen.
-            let cardHeight: CGFloat = 104
+            let choices = draft.editing == nil ? model.creatableCalendars : []
+            let cardHeight = DraftCard.height(choosesCalendar: choices.count > 1)
             let cardWidth = max(box.width, min(280, total - metrics.labelWidth - metrics.gap))
             let cardX = min(box.minX, total - cardWidth)
             let visibleTop = max(pointer.visibleTop, 0)
@@ -1015,7 +1016,9 @@ private struct DraftLayer: View {
                     onSave: { title in fade { model.saveDraft(title: title) } },
                     onCancel: { fade { model.cancelDraft() } },
                     onMove: { model.moveDraft(to: $0) },
-                    onEnd: { model.updateDraft(start: draft.start, end: $0) }
+                    onEnd: { model.updateDraft(start: draft.start, end: $0) },
+                    calendars: choices,
+                    onCalendar: { model.setDraftCalendar($0) }
                 )
                 .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: below ? .top : .bottom)))
                 .id(draft.editing.map { "\($0.eventID)\($0.occurrenceStart)" } ?? "new")

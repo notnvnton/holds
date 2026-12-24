@@ -14,6 +14,11 @@ struct PhoneSettingsView: View {
     @State private var removing: SourceEntry?
     /// Build D4: the bubble that says what "In sync" means.
     @State private var cloudInfo = false
+    @State private var fold = CalendarFold()
+
+    private var foldRows: CalendarFold.Rows {
+        fold.rows(model.sourceChoices.map(\.id), ticked: model.sourceIDs)
+    }
 
     private var targetTitle: String {
         model.workTitle
@@ -105,11 +110,23 @@ struct PhoneSettingsView: View {
                     }
 
                     GroupCard(label: "Read from", note: unlinkedNote) {
+                        let rows = foldRows
                         CalendarChecklist(
-                            calendars: model.sourceChoices,
+                            calendars: rows.shown.compactMap { id in model.sourceChoices.first { $0.id == id } },
                             isOn: { model.sourceIDs.contains($0.id) },
-                            toggle: { model.toggleSource($0.id) }
+                            toggle: { calendar in
+                                withAnimation(.easeInOut(duration: 0.28)) {
+                                    fold.hold(model.sourceChoices.map(\.id), ticked: model.sourceIDs)
+                                    model.toggleSource(calendar.id)
+                                }
+                            }
                         )
+                        if rows.hasRow {
+                            RowDivider()
+                            CalendarFoldRow(title: CalendarFold.title(hidden: rows.hidden), isOpen: fold.isOpen) {
+                                withAnimation(.easeInOut(duration: 0.28)) { fold.toggle(ticked: model.sourceIDs) }
+                            }
+                        }
                         // Build 6V, mockup S6iPhone: sources with no calendar here.
                         ForEach(model.unlinkedSources, id: \.key) { entry in
                             RowDivider()
@@ -127,6 +144,21 @@ struct PhoneSettingsView: View {
                                 removing = entry
                             }
                         }
+                    }
+
+                    if model.showsNewPlans {
+                        GroupCard(label: NewPlanText.section, note: model.newPlanNote,
+                                  noteColor: model.missingNewPlanTitle == nil ? nil : HoldsPalette.amber) {
+                            NavigationLink {
+                                NewPlansPicker(model: model)
+                            } label: {
+                                ValueRow(title: NewPlanText.row, value: model.newPlanCalendar?.title ?? NewPlanText.choose,
+                                         valueColor: model.newPlanCalendar == nil ? Tone.link : .secondary, chevron: true)
+                                    .padding(.horizontal, Space.card)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        .transition(.opacity)
                     }
 
                     // Build 6G, mockup S6iPhone: after the calendars, no switch.
@@ -292,6 +324,13 @@ struct PhoneSettingsView: View {
         .sheet(item: Binding(get: { model.sourceQuestion }, set: { _ in })) { question in
             SourceQuestionView(model: model, question: question)
         }
+        .sheet(item: Binding(get: { model.turnOffQuestion }, set: { if $0 == nil { model.cancelTurnOff() } })) { question in
+            NavigationStack {
+                NewPlanQuestionView(model: model, question: question,
+                                    pick: { id in withAnimation(.easeInOut(duration: 0.28)) { model.answerTurnOff(id) } },
+                                    cancel: { model.cancelTurnOff() })
+            }
+        }
     }
 
     private var targetNote: String {
@@ -313,6 +352,7 @@ struct PhoneSettingsView: View {
 private struct ValueRow: View {
     let title: String
     var value: String? = nil
+    var valueColor: Color = .secondary
     var chevron = false
 
     var body: some View {
@@ -324,7 +364,7 @@ private struct ValueRow: View {
             if let value {
                 Text(value)
                     .font(.system(size: 17))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(valueColor)
                     .lineLimit(1)
             }
             if chevron {
@@ -474,6 +514,59 @@ struct TargetPicker: View {
         if model.isFindingWorkCalendar { return WorkAccountText.finding }
         return model.targetWarning ?? model.workCalendarNote
             ?? "Pick the main calendar of your work account. Holds adds its blocks there and never touches anything else."
+    }
+}
+
+/// "5 more calendars", or "Show fewer".
+private struct CalendarFoldRow: View {
+    let title: String
+    let isOpen: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                Text(title)
+                    .font(.system(size: 17))
+                Spacer(minLength: 8)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 13, weight: .semibold))
+                    .rotationEffect(.degrees(isOpen ? 180 : 0))
+            }
+            .foregroundStyle(Tone.link)
+            .frame(height: Space.rowHeight)
+            .padding(.horizontal, Space.card)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+/// The calendar new plans go to, picked from the ticked ones.
+private struct NewPlansPicker: View {
+    let model: PhoneModel
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        ScrollView {
+            GroupCard(note: model.newPlanNote,
+                      noteColor: model.missingNewPlanTitle == nil ? nil : HoldsPalette.amber) {
+                CalendarChecklist(
+                    calendars: model.planCalendars,
+                    isOn: { $0.id == model.newPlanCalendar?.id },
+                    toggle: {
+                        model.chooseNewPlans($0.id)
+                        dismiss()
+                    }
+                )
+            }
+            .padding(.horizontal, Space.screen)
+            .padding(.vertical, 24)
+        }
+        .scrollIndicators(.hidden)
+        .background(HoldsBackground())
+        .navigationTitle(NewPlanText.row)
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
 
