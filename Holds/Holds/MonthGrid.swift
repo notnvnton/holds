@@ -363,7 +363,7 @@ private struct MonthPill: View {
         case .personal(.blocked): return ("lock.fill", nil)
         case .personal(.pending): return ("clock", HoldsPalette.amber)
         case .personal(.notBlocked): return ("minus.circle", nil)
-        case .work: return nil
+        case .personal(.plain), .work: return nil
         }
     }
 

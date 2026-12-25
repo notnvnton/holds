@@ -29,7 +29,14 @@ struct CalendarWindow: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if model.isConfigured {
+            if let offer = model.setupOffer, !model.offersOverOwnSetup {
+                // A new Mac while the iPhone's setup is in iCloud.
+                Spacer()
+                SetupOfferCard(model: model, setup: offer)
+                    .frame(maxWidth: .infinity)
+                Spacer()
+            } else if model.showsDay {
+                gapCard
                 ZStack {
                     Group {
                         if model.windowSpan == .month {
@@ -95,20 +102,20 @@ struct CalendarWindow: View {
                 .animation(.easeOut(duration: 0.18), value: model.newPlanAsk)
                 Divider()
                 footer
-            } else if let offer = model.setupOffer {
-                // Build 6G: a new Mac while the iPhone's setup is in iCloud.
-                Spacer()
-                SetupOfferCard(model: model, setup: offer)
-                    .frame(maxWidth: .infinity)
-                Spacer()
             } else {
+                gapCard
                 Spacer()
-                Text("Choose a work calendar and at least one personal calendar in Settings.")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                Spacer()
+                if model.access == .denied {
+                    Text("Holds needs access to your calendars.")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                    Button("Open Privacy Settings") { model.openPrivacySettings() }
+                        .padding(.top, 8)
+                    Spacer()
+                }
             }
         }
+        .animation(.easeInOut(duration: 0.28), value: model.dayGap)
         // Build 6G: "Use your iPhone setup?" on a Mac set up before 6G.
         .sheet(item: Binding(get: { model.offersOverOwnSetup ? model.setupOffer : nil }, set: { _ in })) { offer in
             SetupOfferCard(model: model, setup: offer)
@@ -133,7 +140,7 @@ struct CalendarWindow: View {
         // The system's own right panel, like Calendar's: only in Day, where
         // there is room. 3 Days and Week need the full width.
         .inspector(isPresented: Binding(
-            get: { model.windowSpan == .day && showsPanel && model.isConfigured },
+            get: { model.windowSpan == .day && showsPanel && model.showsDay },
             set: { showsPanel = $0 }
         )) {
             DayPanel(model: model, item: currentSelection) { day in
@@ -345,13 +352,28 @@ struct CalendarWindow: View {
         .allDayChipFrame(item, on: .window, in: model.allDayFrames)
     }
 
+    @ViewBuilder private var gapCard: some View {
+        if let gap = model.dayGap {
+            DayGapCard(model: model, gap: gap, wide: true) {
+                NSApp.activate()
+                openSettings()
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+            .transition(.opacity)
+        }
+    }
+
     // MARK: Footer
 
     private var footer: some View {
         HStack(spacing: 14) {
-            legendItem(HoldsPalette.hold(scheme), dashed: false, "Personal, blocked at work")
-            legendItem(HoldsPalette.work(scheme), dashed: false, "Work")
-            legendItem(HoldsPalette.hold(scheme), dashed: true, "Not blocked yet")
+            // Without a work calendar there is one kind of plan on screen.
+            if model.hasWorkCalendar {
+                legendItem(HoldsPalette.hold(scheme), dashed: false, "Personal, blocked at work")
+                legendItem(HoldsPalette.work(scheme), dashed: false, "Work")
+                legendItem(HoldsPalette.hold(scheme), dashed: true, "Not blocked yet")
+            }
             // Build 10A.2: only while an invitation on screen waits for an answer.
             if hasOpenInvite { legendItem(HoldsPalette.work(scheme), dashed: true, "Not answered") }
             if hasDeclinedInvite { legendItem(HoldsPalette.work(scheme), dashed: false, faint: true, "Not going") }
@@ -389,9 +411,13 @@ struct CalendarWindow: View {
         let pending = items.filter { $0.waitsForBlock() }.count
         let meetings = items.filter { $0.kind == .work && !$0.isAllDay }.count
         var parts: [String] = []
+        let plain = items.filter { $0.kind == .personal(.plain) }.count
+        if plain > 0 { parts.append(DayGap.plans(plain)) }
         if blocked > 0 { parts.append("\(blocked) \(blocked == 1 ? "plan" : "plans") blocked") }
         if pending > 0 { parts.append("\(pending) not blocked yet") }
         if meetings > 0 { parts.append("\(meetings) \(meetings == 1 ? "meeting" : "meetings")") }
+        // Without a personal calendar Holds can't know that nothing is planned.
+        if parts.isEmpty, model.dayGap == .noPersonalCalendar { return "" }
         return parts.isEmpty ? "Nothing planned" : parts.joined(separator: " · ")
     }
 
@@ -446,7 +472,7 @@ struct CalendarWindow: View {
     }
 
     private func handleScroll(_ event: NSEvent) {
-        guard model.isConfigured, let hostWindow, event.window === hostWindow else { return }
+        guard model.showsDay, let hostWindow, event.window === hostWindow else { return }
         guard event.momentumPhase.isEmpty else { return }
         switch event.phase {
         case .began:
@@ -534,7 +560,7 @@ private struct DayPanel: View {
                         .id(item.title + "\(item.interval.start)")
                         .transition(.opacity)
                 } else {
-                    Text(daySummary + "\nClick a plan to see what Holds did with it.")
+                    Text(daySummary + (model.hasWorkCalendar ? "\nClick a plan to see what Holds did with it." : "\nClick a plan for details."))
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
                         .lineSpacing(3)
@@ -553,9 +579,12 @@ private struct DayPanel: View {
         let pending = items.filter { $0.waitsForBlock() }.count
         let meetings = items.filter { $0.kind == .work && !$0.isAllDay }.count
         var parts: [String] = []
+        let plain = items.filter { $0.kind == .personal(.plain) }.count
+        if plain > 0 { parts.append(DayGap.plans(plain)) }
         if blocked > 0 { parts.append("\(blocked) \(blocked == 1 ? "plan" : "plans") blocked at work") }
         if pending > 0 { parts.append("\(pending) not blocked yet") }
         if meetings > 0 { parts.append("\(meetings) \(meetings == 1 ? "meeting" : "meetings")") }
+        if parts.isEmpty, model.dayGap == .noPersonalCalendar { return model.dayGap?.title ?? "" }
         return parts.isEmpty ? "Nothing planned." : parts.joined(separator: ", ") + "."
     }
 }
@@ -579,6 +608,7 @@ private struct PanelEventCard: View {
                 ? ("Past: Holds blocks only upcoming plans", nil)
                 : ("Not blocked yet", "clock")
         case .personal(.notBlocked): return ("Not blocked, by a rule in Settings", "minus.circle")
+        case .personal(.plain): return ("No work calendar picked", nil)
         }
     }
 

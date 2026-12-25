@@ -14,6 +14,8 @@ public struct WidgetSnapshot: Codable, Equatable, Sendable {
         case pending
         /// A personal plan left unblocked on purpose by a skip rule.
         case notBlocked
+        /// A personal plan on a device without a work calendar.
+        case plan
         /// A work meeting.
         case work
         /// A reminder with a time (build 5E): a moment, never blocked.
@@ -66,6 +68,8 @@ public struct WidgetSnapshot: Codable, Equatable, Sendable {
         public let blocked: Int
         public let pending: Int
         public let meetings: Int
+        /// Plans without a state: this device has no work calendar.
+        public var plans = 0
     }
 
     public let madeAt: Date
@@ -117,6 +121,7 @@ public struct WidgetSnapshot: Codable, Equatable, Sendable {
             case .personal(.blocked): status = .blocked
             case .personal(.pending): status = .pending
             case .personal(.notBlocked): status = .notBlocked
+            case .personal(.plain): status = .plan
             }
             return Item(title: row.title, start: row.interval.start, end: row.interval.end,
                         isAllDay: row.isAllDay, status: status, ref: row.ref)
@@ -321,7 +326,8 @@ public struct WidgetSnapshot: Codable, Equatable, Sendable {
         return Summary(
             blocked: rows.filter { $0.status == .blocked }.count,
             pending: rows.filter { $0.status == .pending && !$0.isPast(at: now) }.count,
-            meetings: rows.filter { $0.status == .work && !$0.isAllDay }.count
+            meetings: rows.filter { $0.status == .work && !$0.isAllDay }.count,
+            plans: rows.filter { $0.status == .plan }.count
         )
     }
 
@@ -365,8 +371,13 @@ public struct WidgetSetup: Codable, Equatable, Sendable {
     /// The keys of `sourceIDs`: whose blocks count as this person's.
     public var visibleKeys: [String]
     /// nil: this device has the work calendar only through the sign-in, and
-    /// the widget knows its meetings from what the app leaves.
+    /// the widget knows its meetings from what the app leaves; or it has none
+    /// at all (`hasWorkCalendar`).
     public var targetID: String?
+    /// Missing in a setup an older Holds left: it wrote one only with a work
+    /// calendar.
+    private var noWorkCalendar: Bool?
+    public var hasWorkCalendar: Bool { noWorkCalendar != true }
     public var blockTitle: String
     public var skipAllDay: Bool
     public var skipFree: Bool
@@ -374,11 +385,12 @@ public struct WidgetSetup: Codable, Equatable, Sendable {
     public var showReminders: Bool
 
     public init(sourceIDs: [String], keys: [String: String], visibleKeys: [String], targetID: String?,
-                blockTitle: String, skipAllDay: Bool, skipFree: Bool, skipDeclined: Bool, showReminders: Bool) {
+                hasWorkCalendar: Bool = true, blockTitle: String, skipAllDay: Bool, skipFree: Bool, skipDeclined: Bool, showReminders: Bool) {
         self.sourceIDs = sourceIDs
         self.keys = keys
         self.visibleKeys = visibleKeys
         self.targetID = targetID
+        self.noWorkCalendar = hasWorkCalendar ? nil : true
         self.blockTitle = blockTitle
         self.skipAllDay = skipAllDay
         self.skipFree = skipFree

@@ -632,6 +632,18 @@ final class AppModel {
         access == .granted && hasWorkCalendar && !activeSourceIDs.isEmpty
     }
 
+    /// There is a day to show, also without a work calendar: hiding the
+    /// person's own plans then would look as if they were gone.
+    var showsDay: Bool {
+        access == .granted && (hasWorkCalendar || !activeSourceIDs.isEmpty)
+    }
+
+    /// The card over the day. The one about an ended sign-in comes first.
+    var dayGap: DayGap? {
+        guard access == .granted, !isCutOff else { return nil }
+        return DayGap.of(hasPersonal: !activeSourceIDs.isEmpty, hasWork: hasWorkCalendar)
+    }
+
     /// Build 6V.1: the sync also runs with no personal calendar left, while
     /// the blocks of a removed one may still sit in the work calendar.
     var needsEngine: Bool {
@@ -691,6 +703,7 @@ final class AppModel {
         }
         reloadCalendars()
         restartEngine()
+        isStarted = true
         reloadDay()
         reloadReminders()
     }
@@ -870,7 +883,7 @@ final class AppModel {
         if blocksWait { countPlansToBlock() }
         let fresh = google.meetings?.freshPlaces() ?? []
         if fresh != places { places = fresh }
-        guard access == .granted, hasWorkCalendar else {
+        guard showsDay else {
             dayItems = []
             return
         }
@@ -892,7 +905,8 @@ final class AppModel {
             answerOverrides.prune(target: target)
             dayItems = DayModel.items(
                 sources: snapshot.sources, target: target, settings: settings, from: start, to: end,
-                answers: answerOverrides.answers(for: target), extraBlocks: googleBlocks)
+                answers: answerOverrides.answers(for: target), extraBlocks: googleBlocks,
+                hasWorkCalendar: hasWorkCalendar)
             dayError = nil
         } catch {
             dayItems = []
@@ -974,7 +988,7 @@ final class AppModel {
 
     /// Days around the side panel's month that have personal plans.
     func reloadMonthMarks() {
-        guard isWindowOpen, windowSpan == .day, access == .granted, hasWorkCalendar else {
+        guard isWindowOpen, windowSpan == .day, showsDay else {
             monthMarks = []
             return
         }
@@ -1087,7 +1101,7 @@ final class AppModel {
         guard isWindowOpen else { return }
         let calendar = Calendar.current
         let days = windowDays
-        guard access == .granted, hasWorkCalendar,
+        guard showsDay,
               let first = days.first, let last = days.last,
               let end = calendar.date(byAdding: .day, value: 1, to: last)
         else {
@@ -1114,7 +1128,7 @@ final class AppModel {
                 let next = calendar.date(byAdding: .day, value: 1, to: day) ?? day.addingTimeInterval(86_400)
                 result[day] = DayModel.items(
                     sources: snapshot.sources, target: target, settings: settings, from: day, to: next,
-                    answers: answers, extraBlocks: googleBlocks)
+                    answers: answers, extraBlocks: googleBlocks, hasWorkCalendar: hasWorkCalendar)
             }
             windowItems = result
             windowError = nil
@@ -2141,16 +2155,30 @@ final class AppModel {
     /// The work calendar came to this Mac or left it: the engine must not go
     /// on with the other way.
     private func followWorkCalendar() {
-        if targetCameBack || (engine != nil && engineOnlyInGoogle != worksOnlyInGoogle) { restartEngine() }
+        let isBack = DeviceReturn.cameBack(chosenID: targetID, isHere: targetCalendar != nil,
+                                           anyCalendars: !calendars.isEmpty, defaults: defaults)
+        // Stopped for want of a calendar: the Mac runs for weeks, so waiting
+        // for the next launch would leave the person unblocked all that time.
+        let canStart = isStarted && engine == nil && needsEngine
+        if targetCameBack || isBack || canStart || (engine != nil && engineOnlyInGoogle != worksOnlyInGoogle) {
+            restartEngine()
+        }
         targetCameBack = false
     }
+
+    /// The first engine was built, or tried: before that the launch does it.
+    @ObservationIgnored private var isStarted = false
 
     private func restartEngine() {
         stopEngine()
         engineOnlyInGoogle = worksOnlyInGoogle
         DeviceReturn.note(onlyThroughAccount: worksOnlyInGoogle, targetID: readTargetID, defaults: defaults)
         guard needsEngine, let engineTarget = readTargetID ?? (worksOnlyInGoogle ? Self.googleTargetID : nil)
-        else { return }
+        else {
+            // No engine, and still a new choice of calendars to draw.
+            reloadDay()
+            return
+        }
 
         let config = EngineConfig(
             sourceIDs: activeSourceIDs,

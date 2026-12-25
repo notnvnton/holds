@@ -61,7 +61,7 @@ struct HomeView: View {
 
             ViewSwitch(span: state.span) { state.setSpan($0) }
 
-            if state.span != .month {
+            if state.span != .month, let summary {
                 Text(summary)
                     .font(.system(size: 13))
                     .foregroundStyle(Ink.secondary)
@@ -75,6 +75,11 @@ struct HomeView: View {
             // Build 10A.1, mockup S10Login3 (8): until Sign In Again or Later.
             if model.isCutOff {
                 WorkCutOffCard(signIn: { model.signInToGoogle() }, pick: { picksCalendar = true })
+            } else if let gap = model.dayGap {
+                DayGapCard(model: model, gap: gap, compact: state.span == .month) {
+                    if gap == .noWorkCalendar { picksCalendar = true } else { showsSettings = true }
+                }
+                .transition(.opacity)
             } else if model.google.showsSignedOutCard {
                 GoogleSignedOutCard(signIn: { model.signInToGoogle() }, later: { model.google.dismissCard() })
             }
@@ -91,8 +96,11 @@ struct HomeView: View {
                     .frame(maxHeight: .infinity)
             }
 
-            Legend(showsReminders: model.showReminders)
-                .frame(maxWidth: .infinity)
+            // Without a work calendar there is one kind of plan on screen.
+            if model.hasWorkCalendar {
+                Legend(showsReminders: model.showReminders)
+                    .frame(maxWidth: .infinity)
+            }
         }
         .padding(.horizontal, 20)
         .overlay(alignment: .bottom) {
@@ -105,6 +113,7 @@ struct HomeView: View {
             }
         }
         .animation(.easeInOut(duration: 0.28), value: model.showsOfflineNote)
+        .animation(.easeInOut(duration: 0.28), value: model.dayGap)
         .confirmationDialog(
             model.seriesQuestion.map { RepeatText.title($0.title, $0.repeats) } ?? "",
             // Closing the dialog may come before the tapped button's action;
@@ -222,15 +231,19 @@ struct HomeView: View {
     private static func month(_ date: Date) -> String { date.formatted(.dateTime.month(.abbreviated)) }
 
     /// "2 plans blocked at work · 1 not blocked yet · 3 meetings"
-    private var summary: String {
+    /// nil without a personal calendar: Holds can't know that nothing is planned.
+    private var summary: String? {
         let items = state.days.flatMap { model.dayStore.box(for: $0).items }
         let blocked = items.filter { $0.kind == .personal(.blocked) }.count
         let pending = items.filter { $0.waitsForBlock() }.count
         let meetings = items.filter { $0.kind == .work && !$0.isAllDay }.count
         var parts: [String] = []
+        let plain = items.filter { $0.kind == .personal(.plain) }.count
+        if plain > 0 { parts.append(DayGap.plans(plain)) }
         if blocked > 0 { parts.append("\(blocked) \(blocked == 1 ? "plan" : "plans") blocked at work") }
         if pending > 0 { parts.append("\(pending) not blocked yet") }
         if meetings > 0 { parts.append("\(meetings) \(meetings == 1 ? "meeting" : "meetings")") }
+        if parts.isEmpty, model.dayGap == .noPersonalCalendar { return nil }
         return parts.isEmpty ? "Nothing planned" : parts.joined(separator: " · ")
     }
 }

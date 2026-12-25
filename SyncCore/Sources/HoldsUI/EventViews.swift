@@ -189,7 +189,7 @@ public struct EventBox: View {
         case .personal(.blocked): return ("lock.fill", nil)
         case .personal(.pending): return ("clock", HoldsPalette.amber)
         case .personal(.notBlocked): return ("minus.circle", nil)
-        case .work: return nil
+        case .personal(.plain), .work: return nil
         }
     }
 
@@ -199,6 +199,7 @@ public struct EventBox: View {
         case .personal(.blocked): return "Blocked at work"
         case .personal(.pending): return "Not blocked yet"
         case .personal(.notBlocked): return "Not blocked by a rule"
+        case .personal(.plain): return "Personal plan"
         }
     }
 

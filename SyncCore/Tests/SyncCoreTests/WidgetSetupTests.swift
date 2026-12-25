@@ -45,6 +45,25 @@ final class WidgetSetupTests: XCTestCase {
         XCTAssertNil(try JSONDecoder().decode(WidgetSetup.self, from: data).targetID)
     }
 
+    /// No calendar on the device is two things: work through the account, or
+    /// no work calendar at all. An older setup always had one.
+    func testTellsNoWorkCalendarFromAnAccount() throws {
+        XCTAssertTrue(setup.hasWorkCalendar)
+        let none = WidgetSetup(sourceIDs: ["a"], keys: ["a": "k"], visibleKeys: ["k"], targetID: nil, hasWorkCalendar: false,
+                               blockTitle: "Busy", skipAllDay: true, skipFree: true, skipDeclined: true, showReminders: false)
+        XCTAssertFalse(try JSONDecoder().decode(WidgetSetup.self, from: JSONEncoder().encode(none)).hasWorkCalendar)
+        let old = #"{"sourceIDs":["a"],"keys":{"a":"k"},"visibleKeys":["k"],"blockTitle":"Busy","skipAllDay":true,"skipFree":true,"skipDeclined":true,"showReminders":false}"#
+        XCTAssertTrue(try JSONDecoder().decode(WidgetSetup.self, from: Data(old.utf8)).hasWorkCalendar)
+    }
+
+    func testPlainPlansAreCountedWithoutAState() {
+        let start = Date(timeIntervalSinceReferenceDate: 800_000_000)
+        let plan = DayItem(kind: .personal(.plain), title: "Sport",
+                           interval: Interval(start: start, end: start.addingTimeInterval(3_600)), isAllDay: false)
+        let summary = WidgetSnapshot(madeAt: start, dayItems: [plan]).summary(on: start, now: start)
+        XCTAssertEqual(summary, WidgetSnapshot.Summary(blocked: 0, pending: 0, meetings: 0, plans: 1))
+    }
+
     func testSurvivesTheAppGroupRoundTrip() throws {
         let data = try JSONEncoder().encode(setup)
         XCTAssertEqual(try JSONDecoder().decode(WidgetSetup.self, from: data), setup)

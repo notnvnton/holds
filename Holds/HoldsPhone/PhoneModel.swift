@@ -813,6 +813,18 @@ final class PhoneModel {
         access == .full && hasWorkCalendar && !activeSourceIDs.isEmpty
     }
 
+    /// There is a day to show, also without a work calendar: hiding the
+    /// person's own plans then would look as if they were gone.
+    var showsDay: Bool {
+        access == .full && (hasWorkCalendar || !activeSourceIDs.isEmpty)
+    }
+
+    /// The card over the day. The one about an ended sign-in comes first.
+    var dayGap: DayGap? {
+        guard access == .full, !isCutOff else { return nil }
+        return DayGap.of(hasPersonal: !activeSourceIDs.isEmpty, hasWork: hasWorkCalendar)
+    }
+
     /// Build 6V.1: the sync also runs with no personal calendar left, while
     /// the blocks of a removed one may still sit in the work calendar.
     var needsEngine: Bool {
@@ -1025,14 +1037,15 @@ final class PhoneModel {
     /// One stretch of My day, merged as on the Mac: each personal plan once,
     /// with its block as a status. nil when the calendars could not be read.
     func dayItems(from start: Date, to end: Date) -> [DayItem]? {
-        guard access == .full, hasWorkCalendar else { return [] }
+        guard showsDay else { return [] }
         do {
             let snapshot = try bridge.snapshot(sourceIDs: activeSourceIDs, keys: sourceKeys, targetID: readTargetID, from: start, to: end)
             let target = WorkMeetings.merge(device: snapshot.target, google: google.meetings, maxAge: meetingsMaxAge)
             answerOverrides.prune(target: target)
             return DayModel.items(sources: snapshot.sources, target: target,
                                   settings: settings(from: start, to: end), from: start, to: end,
-                                  answers: answerOverrides.answers(for: target), extraBlocks: googleBlocks)
+                                  answers: answerOverrides.answers(for: target), extraBlocks: googleBlocks,
+                                  hasWorkCalendar: hasWorkCalendar)
         } catch {
             return nil
         }
@@ -1545,11 +1558,16 @@ final class PhoneModel {
         return PlanCalendarEntity(id: key, title: title, account: "Not available on this \(Self.deviceName)")
     }
 
+    /// A plan needs only a personal calendar, as with "+" in My day.
+    private var takesPlans: Bool {
+        access == .full && !activeSourceIDs.isEmpty
+    }
+
     /// The question comes only when Holds is set up: before that, the action
     /// says so instead.
     func shortcutHasToAsk() -> Bool {
         refresh()
-        return isOnboarded && isConfigured && asksForNewPlans
+        return isOnboarded && takesPlans && asksForNewPlans
     }
 
     /// The "Add plan" action: a personal plan in the calendar new plans go
@@ -1559,7 +1577,7 @@ final class PhoneModel {
     func addPlanFromShortcut(title: String, start: Date, minutes: Int, calendarKey: String? = nil) async -> String {
         refresh()
         let name = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard isOnboarded, isConfigured else {
+        guard isOnboarded, takesPlans else {
             return "Holds isn't set up yet. Open Holds to finish setting it up."
         }
         guard !name.isEmpty else { return "The plan needs a name." }
@@ -1606,10 +1624,13 @@ final class PhoneModel {
 
     /// Today and tomorrow for the My day widget, from the same rows My day shows.
     func publishWidget() {
-        guard isOnboarded, isConfigured else { return }
-        // Build 6K: the widget reads the day itself, by the same setup.
+        // Personal calendars that are chosen and not here right now may only be
+        // loading: the widget keeps its day then.
+        guard isOnboarded, access == .full, bookReady, !activeSourceIDs.isEmpty || book.entries.isEmpty else { return }
+        // The widget reads the day itself, by the same setup.
         WidgetSnapshotStore.saveSetup(WidgetSetup(
             sourceIDs: activeSourceIDs, keys: sourceKeys, visibleKeys: activeKeys, targetID: readTargetID,
+            hasWorkCalendar: hasWorkCalendar,
             blockTitle: blockTitle, skipAllDay: skipAllDay, skipFree: skipFree, skipDeclined: skipDeclined,
             showReminders: showReminders))
         let calendar = Calendar.current
@@ -2181,9 +2202,17 @@ final class PhoneModel {
     /// The work calendar came to this iPhone or left it: the engine must not
     /// go on with the other way.
     private func followWorkCalendar() {
-        // Without an engine one starts when Holds comes onto the screen: a
-        // background launch must not begin a normal pass.
-        if engine != nil, targetCameBack || engineOnlyInGoogle != worksOnlyInGoogle { restartEngine() }
+        // A locked iPhone may show only some of its calendars: what is
+        // missing then says nothing, or every unlock would start the wait.
+        let readable = !calendars.isEmpty && UIApplication.shared.isProtectedDataAvailable
+        let isBack = DeviceReturn.cameBack(chosenID: targetID, isHere: targetCalendar != nil,
+                                           anyCalendars: readable, defaults: defaults)
+        if engine != nil {
+            if targetCameBack || isBack || engineOnlyInGoogle != worksOnlyInGoogle { restartEngine() }
+        } else if isLaunched, engineEnabled, needsEngine, UIApplication.shared.applicationState == .active {
+            // Only on screen: a background launch must not begin a normal pass.
+            restartEngine()
+        }
         targetCameBack = false
     }
 

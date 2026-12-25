@@ -23,8 +23,10 @@ struct MenuContent: View {
             header
                 .zIndex(1)
             notice
-            if model.isConfigured {
+            if !model.showsDay { gapCard }
+            if model.showsDay {
                 dayBar
+                gapCard
                 ZStack {
                     VStack(alignment: .leading, spacing: 10) {
                         summary
@@ -66,7 +68,8 @@ struct MenuContent: View {
                     .transition(.push(from: forward ? .trailing : .leading))
                 }
                 .clipped()
-                legend
+                // Without a work calendar there is one kind of plan on screen.
+                if model.hasWorkCalendar { legend }
             }
             // Build 10A.1, mockup S10Login3 (12): above the bottom row.
             if model.isCutOff {
@@ -87,6 +90,7 @@ struct MenuContent: View {
             footer
         }
         .animation(.easeInOut(duration: 0.28), value: model.showsOfflineNote)
+        .animation(.easeInOut(duration: 0.28), value: model.dayGap)
         .padding(14)
         .frame(width: 340)
         // Stage 6, first build: the details card opens inside the panel, over
@@ -173,7 +177,7 @@ struct MenuContent: View {
 
     private func handleScroll(_ event: NSEvent) {
         // Only swipes over this window; the big window handles its own.
-        guard model.isConfigured, let hostWindow, event.window === hostWindow else { return }
+        guard model.showsDay, let hostWindow, event.window === hostWindow else { return }
         // Ignore the glide after the fingers leave the trackpad: one swipe, one day.
         guard event.momentumPhase.isEmpty else { return }
         switch event.phase {
@@ -236,12 +240,6 @@ struct MenuContent: View {
                 Button("Open Privacy Settings") { model.openPrivacySettings() }
             }
         case .granted:
-            if model.engine == nil {
-                Text("Choose a work calendar and at least one personal calendar in Settings.")
-                    .font(.callout)
-                    .fixedSize(horizontal: false, vertical: true)
-            } else if let engine = model.engine {
-            }
             if let message = model.moveMessage {
                 Text(message).font(.caption).foregroundStyle(.red)
                     .fixedSize(horizontal: false, vertical: true)
@@ -249,6 +247,17 @@ struct MenuContent: View {
             if let error = model.dayError {
                 Text("Couldn't read the day: \(error)").font(.caption).foregroundStyle(.red)
             }
+        }
+    }
+
+    @ViewBuilder private var gapCard: some View {
+        if let gap = model.dayGap {
+            DayGapCard(model: model, gap: gap) {
+                NSApp.activate()
+                openSettings()
+                dismiss()
+            }
+            .transition(.opacity)
         }
     }
 
@@ -279,11 +288,15 @@ struct MenuContent: View {
         let pending = items.filter { $0.waitsForBlock() }.count
         let meetings = items.filter { $0.kind == .work && !$0.isAllDay }.count
         var parts: [String] = []
+        let plain = items.filter { $0.kind == .personal(.plain) }.count
+        if plain > 0 { parts.append(DayGap.plans(plain)) }
         if blocked > 0 { parts.append(Self.count(blocked, "plan", "plans") + " blocked at work") }
         if pending > 0 { parts.append(Self.count(pending, "plan", "plans") + " not blocked yet") }
         if meetings > 0 { parts.append(Self.count(meetings, "meeting", "meetings")) }
+        // Without a personal calendar Holds can't know that nothing is planned.
+        let unknown = parts.isEmpty && model.dayGap == .noPersonalCalendar
         let text = parts.isEmpty ? "Nothing planned" : parts.joined(separator: " · ")
-        return Text(text)
+        return Text(unknown ? " " : text)
             .font(.caption)
             .foregroundStyle(.secondary)
     }

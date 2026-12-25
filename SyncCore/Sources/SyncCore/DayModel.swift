@@ -7,6 +7,9 @@ public enum BlockStatus: Equatable, Sendable {
     case pending
     /// Left unblocked on purpose by a skip rule (all-day, free, declined).
     case notBlocked
+    /// This device has no work calendar: a plan like any other, with nothing
+    /// to say about its block.
+    case plain
 }
 
 /// One row of the "My day" list.
@@ -58,7 +61,8 @@ public enum DayModel {
         from: Date,
         to: Date,
         answers: [String: MyAnswer] = [:],
-        extraBlocks: Set<Interval> = []
+        extraBlocks: Set<Interval> = [],
+        hasWorkCalendar: Bool = true
     ) -> [DayItem] {
 
         let personal = sources.filter {
@@ -74,7 +78,7 @@ public enum DayModel {
         var meetingIntervals = Set<Interval>()
         var rows: [DayItem] = []
 
-        for event in target {
+        for event in hasWorkCalendar ? target : [] {
             guard event.interval.overlaps(start: from, end: to) else { continue }
             if Marker(notes: event.notes) != nil {
                 blockIntervals.insert(event.interval)
@@ -97,7 +101,9 @@ public enum DayModel {
 
         for event in personal {
             let status: BlockStatus
-            if blockIntervals.contains(event.interval) || meetingIntervals.contains(event.interval) {
+            if !hasWorkCalendar {
+                status = .plain
+            } else if blockIntervals.contains(event.interval) || meetingIntervals.contains(event.interval) {
                 status = .blocked
             } else if SyncPlanner.passesRules(event, settings) {
                 status = .pending

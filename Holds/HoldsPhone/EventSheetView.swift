@@ -275,6 +275,8 @@ private struct TitleBlock: View {
             Text("Not blocked")
                 .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(DetailsInk.secondary)
+        case .personal(.plain):
+            EmptyView()
         }
     }
 }

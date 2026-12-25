@@ -39,6 +39,21 @@ final class DayModelTests: XCTestCase {
         XCTAssertEqual(items.first?.kind, .personal(.pending))
     }
 
+    /// Without a work calendar no plan waits for a block, and leftovers of an
+    /// old read of work are not shown.
+    func testWithoutAWorkCalendarPlansAreJustPlans() {
+        let items = DayModel.items(
+            sources: [personal("Holiday", "2026-11-19 00:00", "2026-11-20 00:00", allDay: true),
+                      personal("Dentist", "2026-11-19 15:00", "2026-11-19 16:00")],
+            target: [meeting("m1", "Weekly sync", "2026-11-19 10:30", "2026-11-19 11:00"),
+                     block("b1", "2026-11-19 15:00", "2026-11-19 16:00")],
+            settings: makeSettings(), from: at("2026-11-19 00:00"), to: at("2026-11-20 00:00"),
+            extraBlocks: [slot("2026-11-19 15:00", "2026-11-19 16:00")], hasWorkCalendar: false)
+
+        XCTAssertEqual(items.map(\.title), ["Holiday", "Dentist"])
+        XCTAssertEqual(items.map(\.kind), [.personal(.plain), .personal(.plain)])
+    }
+
     func testSkippedPlanIsMarkedNotBlocked() {
         let items = day([personal("Holiday", "2026-11-19 00:00", "2026-11-20 00:00", allDay: true)], [])
 

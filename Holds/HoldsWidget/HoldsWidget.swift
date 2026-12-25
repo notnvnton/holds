@@ -141,7 +141,7 @@ nonisolated struct MyDayProvider: TimelineProvider {
 /// answers whether the widget may read reminders on its own.
 enum WidgetReader {
     nonisolated static func read(now: Date, kept: WidgetSnapshot?) async -> WidgetSnapshot? {
-        guard let setup = WidgetSnapshotStore.loadSetup(), !setup.sourceIDs.isEmpty else {
+        guard let setup = WidgetSnapshotStore.loadSetup(), !setup.sourceIDs.isEmpty || setup.targetID != nil else {
             WidgetSnapshotStore.noteFromWidget("Widget read skipped: no setup from the app yet", at: now)
             return nil
         }
@@ -166,7 +166,8 @@ enum WidgetReader {
         let withGoogle = google.map { now.timeIntervalSince($0.readAt) <= WorkMeetings.maxAge } ?? false
         let items = DayModel.items(sources: read.sources, target: target,
                                    settings: setup.settings(from: today, to: end), from: today, to: end,
-                                   extraBlocks: setup.targetID == nil ? WorkMeetings.blockIntervals(google, now: now) : [])
+                                   extraBlocks: setup.targetID == nil ? WorkMeetings.blockIntervals(google, now: now) : [],
+                                   hasWorkCalendar: setup.hasWorkCalendar)
         // An empty answer is not "no events": the system can lose calendars
         // for a moment. The app's day stays while it still has rows to come.
         if items.isEmpty, let kept, kept.items.contains(where: { $0.status != .reminder && $0.end > now }) {
@@ -262,6 +263,7 @@ private enum WidgetText {
     /// Large: the line My day shows, at the foot, with the reminders (build 6B).
     static func long(_ summary: WidgetSnapshot.Summary, reminders: Int = 0) -> String {
         var parts: [String] = []
+        if summary.plans > 0 { parts.append(DayGap.plans(summary.plans)) }
         if summary.blocked > 0 { parts.append("\(summary.blocked) \(summary.blocked == 1 ? "plan" : "plans") blocked at work") }
         if summary.pending > 0 { parts.append("\(summary.pending) not blocked yet") }
         if summary.meetings > 0 { parts.append("\(summary.meetings) \(summary.meetings == 1 ? "meeting" : "meetings")") }
@@ -1143,7 +1145,7 @@ private struct StatusIcon: View {
             Image(systemName: "clock")
                 .font(.system(size: size, weight: .bold))
                 .foregroundStyle(HoldsPalette.amber)
-        case .notBlocked, .work, .reminder:
+        case .notBlocked, .plan, .work, .reminder:
             EmptyView()
         }
     }
@@ -1160,7 +1162,7 @@ private struct StatusBar: View {
             RoundedRectangle(cornerRadius: 2)
                 .strokeBorder(Ink.pendingBar, style: StrokeStyle(lineWidth: 1, dash: [2, 2]))
                 .frame(width: width)
-        case .blocked:
+        case .blocked, .plan:
             RoundedRectangle(cornerRadius: 2).fill(Ink.blockedBar).frame(width: width)
         case .work:
             RoundedRectangle(cornerRadius: 2).fill(Ink.workBar).frame(width: width)

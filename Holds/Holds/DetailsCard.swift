@@ -394,7 +394,7 @@ struct DetailsCard: View {
     /// The block's state in the words of the side panel and the mockup.
     private var blockLine: BlockLine? {
         switch item.kind {
-        case .work:
+        case .work, .personal(.plain):
             return nil
         case .personal(.blocked):
             return BlockLine(text: "Blocked. Colleagues see only “\(model.blockTitle)”", symbol: "lock.fill")
