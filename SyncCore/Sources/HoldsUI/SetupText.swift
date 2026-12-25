@@ -69,13 +69,12 @@ public enum SetupText {
 
     // MARK: iCloud in Settings
 
-    public static let cloudLabel = "iCloud"
-    /// Build D4 (mockup S6hCloudStatus, Anton 2026-11-28 18:39): a status
-    /// instead of a bare time, which read like "nothing happened since 16:17".
-    public static let cloudRow = "Settings"
+    /// Markdown: the place stands out in the row.
+    public static let cloudRow = "Keep settings in **iCloud**"
+    public static let cloudRowNote = "Same on all your Apple devices"
     public static let cloudInSync = "In sync"
     public static let cloudOff = "Not syncing"
-    public static let cloudNote = "Only your Holds settings sync. Your events stay in your calendars."
+    public static let cloudNote = "Settings are the calendars you picked, the block name and the rules. Your events never go there."
 
     /// What "In sync" means, on Mac as the tooltip, on iPhone as the bubble:
     /// what is checked and when, and on which device, settings last changed.

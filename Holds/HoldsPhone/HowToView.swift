@@ -4,7 +4,7 @@ import UIKit
 
 /// Stage 5, build 5D: the two how-to screens from the mockup "iPhone v2 ·
 /// Shortcut, Siri and widget how-to", approved 2026-11-27. They open from
-/// the Done step of onboarding and from Settings › Quick access, so the
+/// the Done step of onboarding and from Settings › Shortcuts, so the
 /// steps can be found again after onboarding was skimmed (Anton, 22:13).
 enum HowTo: String, Identifiable {
     case shortcut

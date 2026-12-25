@@ -24,7 +24,7 @@ extension PhoneModel {
     }
 }
 
-/// The first card of Settings. Hidden in a build without a Google client.
+/// The first card of Settings, under "Calendars". Hidden in a build without a Google client.
 struct AccountsCard: View {
     let model: PhoneModel
 
@@ -33,10 +33,10 @@ struct AccountsCard: View {
     private func signIn() { model.signInToGoogle() }
 
     var body: some View {
-        GroupCard(label: "Accounts", note: problem ?? note, noteColor: problem == nil ? nil : .red) {
+        SettingsCard(note: problem ?? note, noteColor: problem == nil ? nil : .red,
+                     look: google.signedInAddress == nil ? .glass : .connected) {
             switch google.status {
             case .signedIn(let account):
-                // Mockup S10eAccounts: a matte sage card inside the group.
                 HStack(spacing: 12) {
                     AccountBadge(size: 32, ringed: true)
                     AccountLines(title: "Google", detail: account, isAddress: true, checked: true,
@@ -49,10 +49,8 @@ struct AccountsCard: View {
                         .buttonStyle(.plain)
                         .disabled(model.isRemoving)
                 }
-                .padding(.horizontal, Space.card - 6)
+                .padding(.horizontal, Space.card)
                 .padding(.vertical, Space.rowBand)
-                .background(ConnectedCard(radius: 16))
-                .padding(6)
                 .transition(.opacity)
             case .expired:
                 HStack(spacing: 12) {
@@ -116,7 +114,7 @@ struct AccountsCard: View {
         switch google.blockPath {
         case .notAnswering: return WorkAccountText.aloneNotAnswering
         case .otherAccount: return WorkAccountText.aloneOtherAccount
-        case .device, .google: return WorkAccountText.aloneWorking
+        case .device, .google: return model.blocksWait ? WorkAccountText.waiting : WorkAccountText.aloneWorking
         }
     }
 
@@ -127,19 +125,18 @@ struct AccountsCard: View {
             // Which way blocks go right now.
             switch google.blockPath {
             case .google:
-                return "Holds puts your blocks straight into Google. Calendars on this iPhone always work."
+                return model.blocksWait ? WorkAccountText.waiting : WorkAccountText.throughGoogle(PhoneModel.deviceName)
             case .notAnswering:
-                return "Holds blocks through this iPhone for now and goes back to Google when it answers."
+                return WorkAccountText.notAnswering(PhoneModel.deviceName)
             case .otherAccount:
-                return "This isn’t the Google account of your work calendar, so Holds blocks through this iPhone. "
-                    + "Sign out, then sign in with your work account."
+                return WorkAccountText.otherAccount(PhoneModel.deviceName)
             case .device:
-                return "Calendars on this iPhone always work. Accounts let you move meetings and answer invitations."
+                return model.blocksWait ? WorkAccountText.waiting : WorkAccountText.throughDevice(PhoneModel.deviceName)
             }
         case .expired:
-            return "Blocks keep working through this iPhone. Until you sign in again, meetings open in Calendar."
+            return WorkAccountText.expired(PhoneModel.deviceName)
         default:
-            return "Each account needs its own sign-in."
+            return WorkAccountText.signedOut
         }
     }
 }

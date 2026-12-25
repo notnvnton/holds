@@ -217,7 +217,7 @@ final class NewPlanDefaultTests: XCTestCase {
 
     func testSettingsNoteForEachState() {
         XCTAssertTrue(NewPlanText.note(chosen: nil, missing: nil, on: "iPhone").contains("asks once"))
-        XCTAssertTrue(NewPlanText.note(chosen: "Home", missing: nil, on: "iPhone").contains("Every new plan"))
+        XCTAssertTrue(NewPlanText.note(chosen: "Home", missing: nil, on: "iPhone").contains("another calendar in any plan"))
         let away = NewPlanText.note(chosen: "Travel", missing: "Home", on: "iPhone")
         XCTAssertTrue(away.contains("Home isn’t on this iPhone") && away.contains("Travel"))
         XCTAssertTrue(NewPlanText.note(chosen: nil, missing: "Home", on: "Mac").contains("Choose a calendar"))

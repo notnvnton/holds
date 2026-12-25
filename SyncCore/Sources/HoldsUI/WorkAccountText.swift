@@ -70,7 +70,34 @@ public enum WorkAccountText {
         return count == 1 ? "Remove 1 block from \(place)?" : "Remove \(count) blocks from \(place), including past ones?"
     }
 
-    // MARK: Under Accounts, without a work calendar on the device
+    // MARK: Under the account
+
+    /// Holds picked the calendar and waits for the yes: nothing is written yet.
+    public static let waiting = "Holds shows your work meetings. Blocks start when you press the button below."
+    public static let signedOut = "Each account needs its own sign-in."
+
+    public static func throughGoogle(_ device: String) -> String {
+        "Holds puts your blocks straight into Google. Calendars on this \(device) always work."
+    }
+
+    public static func notAnswering(_ device: String) -> String {
+        "Holds blocks through this \(device) for now and goes back to Google when it answers."
+    }
+
+    public static func otherAccount(_ device: String) -> String {
+        "This isn’t the Google account of your work calendar, so Holds blocks through this \(device). "
+            + "Sign out, then sign in with your work account."
+    }
+
+    public static func throughDevice(_ device: String) -> String {
+        "Calendars on this \(device) always work. Accounts let you move meetings and answer invitations."
+    }
+
+    public static func expired(_ device: String) -> String {
+        "Blocks keep working through this \(device). Until you sign in again, meetings open in Calendar."
+    }
+
+    // MARK: Under the account, without a work calendar on the device
 
     public static let aloneWorking = "Holds shows your work meetings and adds your blocks through Google."
     public static let aloneNotAnswering = "Google isn’t answering. Holds adds blocks again when it does."

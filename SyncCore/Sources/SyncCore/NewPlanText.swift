@@ -46,7 +46,6 @@ public struct NewPlanQuestion: Identifiable, Equatable, Sendable {
 }
 
 public enum NewPlanText {
-    public static let section = "New plans"
     public static let row = "New plans go to"
     public static let choose = "Choose"
     public static let laterInSettings = "You can change this later in Settings."
@@ -63,7 +62,7 @@ public enum NewPlanText {
         case (nil, let missing?):
             return "\(missing) isn’t on this \(device). Choose a calendar for the plans you add here."
         case (_?, nil):
-            return "Every new plan starts in this calendar. You can pick another one in the plan."
+            return "You can pick another calendar in any plan."
         case (nil, nil):
             return "Holds asks once, when you add your next plan. Or choose now."
         }

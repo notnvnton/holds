@@ -8,11 +8,11 @@ public enum HoldsLinks {
     public static let privacy = URL(string: "https://ahodge.de/holds-privacy")!
     public static let support = URL(string: "mailto:holds@ahodge.de?subject=Holds")!
 
-    /// "Holds 1.0 (12)", the line people quote when they write to support.
-    public static func versionLine(bundle: Bundle = .main) -> String {
+    /// "1.0 (12)", what people quote when they write to support.
+    public static func version(bundle: Bundle = .main) -> String {
         let info = bundle.infoDictionary
         let version = info?["CFBundleShortVersionString"] as? String ?? "?"
         let build = info?["CFBundleVersion"] as? String ?? "?"
-        return "Holds \(version) (\(build))"
+        return "\(version) (\(build))"
     }
 }

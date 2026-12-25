@@ -23,7 +23,7 @@ extension AppModel {
     }
 }
 
-/// The first section of Settings. Hidden in a build without a Google client.
+/// The first group of Settings, under "Calendars". Hidden in a build without a Google client.
 struct AccountsSection: View {
     let model: AppModel
 
@@ -79,7 +79,7 @@ struct AccountsSection: View {
                 }
             }
         } header: {
-            Text("Accounts")
+            SettingsTitle(SettingsText.calendars)
         } footer: {
             // Mockup S10eAccounts: the words under the group, not a row in it.
             VStack(alignment: .leading, spacing: 4) {
@@ -92,6 +92,7 @@ struct AccountsSection: View {
             }
             .font(.caption)
             .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
         .animation(.easeInOut(duration: 0.28), value: google.status)
         .animation(.easeInOut(duration: 0.28), value: google.blockPath)
@@ -112,7 +113,7 @@ struct AccountsSection: View {
         switch google.blockPath {
         case .notAnswering: return WorkAccountText.aloneNotAnswering
         case .otherAccount: return WorkAccountText.aloneOtherAccount
-        case .device, .google: return WorkAccountText.aloneWorking
+        case .device, .google: return model.blocksWait ? WorkAccountText.waiting : WorkAccountText.aloneWorking
         }
     }
 
@@ -123,19 +124,18 @@ struct AccountsSection: View {
             // Which way blocks go right now.
             switch google.blockPath {
             case .google:
-                return "Holds puts your blocks straight into Google. Calendars on this Mac always work."
+                return model.blocksWait ? WorkAccountText.waiting : WorkAccountText.throughGoogle(AppModel.deviceName)
             case .notAnswering:
-                return "Holds blocks through this Mac for now and goes back to Google when it answers."
+                return WorkAccountText.notAnswering(AppModel.deviceName)
             case .otherAccount:
-                return "This isn’t the Google account of your work calendar, so Holds blocks through this Mac. "
-                    + "Sign out, then sign in with your work account."
+                return WorkAccountText.otherAccount(AppModel.deviceName)
             case .device:
-                return "Calendars on this Mac always work. Accounts let you move meetings and answer invitations."
+                return model.blocksWait ? WorkAccountText.waiting : WorkAccountText.throughDevice(AppModel.deviceName)
             }
         case .expired:
-            return "Blocks keep working through this Mac. Until you sign in again, meetings open in Calendar."
+            return WorkAccountText.expired(AppModel.deviceName)
         default:
-            return "Each account needs its own sign-in."
+            return WorkAccountText.signedOut
         }
     }
 }

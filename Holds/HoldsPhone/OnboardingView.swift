@@ -392,26 +392,26 @@ private struct PersonalCalendarsStep: View {
                 }
                 .transition(.opacity)
             }
-            GroupCard(label: "Don't block time for") {
+            GroupCard(label: SettingsText.dontBlock) {
                 SkipRules(model: model)
             }
         }
     }
 }
 
-/// The three skip rules, used in onboarding and in Settings, inside a GroupCard.
+/// The three skip rules, used in onboarding and in Settings, inside a card.
 struct SkipRules: View {
     let model: PhoneModel
 
     var body: some View {
         Group {
-            Toggle("All-day events", isOn: Binding(get: { model.skipAllDay }, set: { model.setSkip(allDay: $0) }))
+            Toggle(SettingsText.allDay, isOn: Binding(get: { model.skipAllDay }, set: { model.setSkip(allDay: $0) }))
                 .padding(.horizontal, Space.card).frame(height: Space.rowHeight)
             RowDivider()
-            Toggle("Events marked as free", isOn: Binding(get: { model.skipFree }, set: { model.setSkip(free: $0) }))
+            Toggle(SettingsText.free, isOn: Binding(get: { model.skipFree }, set: { model.setSkip(free: $0) }))
                 .padding(.horizontal, Space.card).frame(height: Space.rowHeight)
             RowDivider()
-            Toggle("Invitations I declined", isOn: Binding(get: { model.skipDeclined }, set: { model.setSkip(declined: $0) }))
+            Toggle(SettingsText.declined, isOn: Binding(get: { model.skipDeclined }, set: { model.setSkip(declined: $0) }))
                 .padding(.horizontal, Space.card).frame(height: Space.rowHeight)
         }
         .font(.system(size: 17))

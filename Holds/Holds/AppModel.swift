@@ -195,8 +195,7 @@ final class AppModel {
     /// and week numbers in Month. Same keys as on iPhone (`WeekPrefs`).
     private(set) var weekStart: WeekStart = WeekPrefs.start()
     private(set) var showWeekNumbers = WeekPrefs.showsNumbers()
-    /// Build 6G: what gets no block, as on iPhone. Shared through iCloud.
-    /// The Mac had no switches for it and used these defaults before.
+    /// What gets no block, as on iPhone. Shared through iCloud.
     private(set) var skipAllDay: Bool
     private(set) var skipFree: Bool
     private(set) var skipDeclined: Bool
@@ -1484,6 +1483,19 @@ final class AppModel {
         guard !trimmed.isEmpty, trimmed != blockTitle else { return }
         blockTitle = trimmed
         save()
+        restartEngine()
+        syncSetup()
+    }
+
+    /// A rule turned off puts new blocks into the work calendar right away,
+    /// a rule turned on takes them out, here and on the other devices.
+    func setSkip(allDay: Bool? = nil, free: Bool? = nil, declined: Bool? = nil) {
+        if let allDay { skipAllDay = allDay }
+        if let free { skipFree = free }
+        if let declined { skipDeclined = declined }
+        defaults.set(skipAllDay, forKey: Keys.skipAllDay)
+        defaults.set(skipFree, forKey: Keys.skipFree)
+        defaults.set(skipDeclined, forKey: Keys.skipDeclined)
         restartEngine()
         syncSetup()
     }
