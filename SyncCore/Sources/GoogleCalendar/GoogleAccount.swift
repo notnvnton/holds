@@ -22,7 +22,7 @@ public enum GoogleBlockWrites {
     public static let enabled = true
     /// The same switch for a device that has the work calendar only in
     /// Google. Off: such a device plans and logs, and writes nothing.
-    public static let enabledWithoutDevice = false
+    public static let enabledWithoutDevice = true
 }
 
 /// What Remove all blocks did at Google.
