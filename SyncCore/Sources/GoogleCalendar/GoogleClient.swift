@@ -243,6 +243,7 @@ public actor GoogleClient {
     public func windowEvents(accessToken: String, from: Date, to: Date) async throws -> WindowRead {
         var events: [WindowEvent] = []
         var bytes = 0
+        var defaultMinutes: [Int]?
         var pageToken: String?
         for _ in 0..<WorkWindow.pageLimit {
             var query: [(String, String)] = [
@@ -262,7 +263,10 @@ public actor GoogleClient {
             let page = try WorkWindow.page(from: data)
             events += page.events
             bytes += data.count
-            guard let next = page.nextPageToken else { return WindowRead(events: events, bytes: bytes) }
+            defaultMinutes = defaultMinutes ?? page.defaultMinutes
+            guard let next = page.nextPageToken else {
+                return WindowRead(events: events, bytes: bytes, defaultMinutes: defaultMinutes ?? [])
+            }
             pageToken = next
         }
         throw GoogleError.tooManyEvents

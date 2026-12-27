@@ -116,6 +116,7 @@ struct CalendarWindow: View {
             }
         }
         .animation(.easeInOut(duration: 0.28), value: model.dayGap)
+        .animation(.easeInOut(duration: 0.28), value: model.setupStep)
         // Build 6G: "Use your iPhone setup?" on a Mac set up before 6G.
         .sheet(item: Binding(get: { model.offersOverOwnSetup ? model.setupOffer : nil }, set: { _ in })) { offer in
             SetupOfferCard(model: model, setup: offer)
@@ -200,7 +201,7 @@ struct CalendarWindow: View {
             // neighbours and shows its own tooltip. A click syncs now; the
             // orange gear opens Settings, as on the iPhone (6V.1).
             Button {
-                if model.statusKind == .setUp {
+                if model.statusKind.isSetUp {
                     NSApp.activate()
                     openSettings()
                 } else {
@@ -216,7 +217,7 @@ struct CalendarWindow: View {
                 }
             }
             .help(StatusIcon.text(for: model.statusKind)
-                  + (model.statusKind == .setUp ? ". Click to open Settings." : " Click to sync now."))
+                  + (model.statusKind.isSetUp ? "" : " Click to sync now."))
             .accessibilityLabel(StatusIcon.text(for: model.statusKind))
             if model.windowSpan == .day {
                 Button { withAnimation { showsPanel.toggle() } } label: {
@@ -361,6 +362,11 @@ struct CalendarWindow: View {
             .padding(.horizontal, 16)
             .padding(.vertical, 10)
             .transition(.opacity)
+        } else if let step = model.setupStep {
+            SetupStepCard(model: model, step: step, wide: true)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+                .transition(.opacity)
         }
     }
 

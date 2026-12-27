@@ -91,6 +91,7 @@ struct MenuContent: View {
         }
         .animation(.easeInOut(duration: 0.28), value: model.showsOfflineNote)
         .animation(.easeInOut(duration: 0.28), value: model.dayGap)
+        .animation(.easeInOut(duration: 0.28), value: model.setupStep)
         .padding(14)
         .frame(width: 340)
         // Stage 6, first build: the details card opens inside the panel, over
@@ -258,6 +259,9 @@ struct MenuContent: View {
                 dismiss()
             }
             .transition(.opacity)
+        } else if let step = model.setupStep {
+            SetupStepCard(model: model, step: step)
+                .transition(.opacity)
         }
     }
 

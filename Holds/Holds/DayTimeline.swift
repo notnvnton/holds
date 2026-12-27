@@ -80,10 +80,7 @@ struct DayTimeline: View {
         // Build M: each day laid out once per redraw, with the ids shared
         // with iPhone (`GridEntry`), for the events and for the clicks alike.
         // Build 6P: events keep room for the reminders that meet them.
-        let entries = days.map { day in
-            metrics.share(entries: GridEntry.entries(for: items(on: day)), reminderDues: reminders(on: day).map(\.due),
-                          rowHeight: MacReminderLook.rowHeight, dayStart: day).entries
-        }
+        let entries = dayEntries()
 
         VStack(alignment: .leading, spacing: 6) {
             if !allDay.isEmpty || !places.isEmpty {
@@ -263,6 +260,7 @@ struct DayTimeline: View {
                     withTransaction(instant) { proxy.scrollTo(firstHour, anchor: .top) }
                     positioned = true
                 }
+                .task(id: model.meetingToShow) { await showMeeting(proxy) }
                 .onAppear { startRightClickMonitor() }
                 .onDisappear { stopRightClickMonitor() }
                 .onChange(of: days) {
@@ -585,6 +583,37 @@ struct DayTimeline: View {
                     fade { model.startDraft(at: begin, in: surface) }
                 }
             }
+    }
+
+    private func dayEntries() -> [[GridEntry]] {
+        days.map { day in
+            metrics.share(entries: GridEntry.entries(for: items(on: day)), reminderDues: reminders(on: day).map(\.due),
+                          rowHeight: MacReminderLook.rowHeight, dayStart: day).entries
+        }
+    }
+
+    /// A meeting opened from its notification: no click says where it is, so
+    /// the grid finds it, brings it on screen and opens its card there.
+    private func showMeeting(_ proxy: ScrollViewProxy) async {
+        guard surface == .window, let item = model.meetingToShow else { return }
+        // A grid just made has no width and has not scrolled to its hour yet.
+        for _ in 0..<40 where !positioned || gridWidth == 0 {
+            try? await Task.sleep(nanoseconds: 25_000_000)
+        }
+        // Not here: the grid sliding away while another day comes in.
+        guard !Task.isCancelled,
+              let region = regions(dayEntries(), columnWidth: dayWidth(total: gridWidth)).first(where: { $0.item == item })
+        else { return }
+        if region.rect.minY < pointer.visibleTop || region.rect.maxY > pointer.visibleTop + pointer.visibleHeight {
+            let hour = Calendar.current.component(.hour, from: item.interval.start)
+            proxy.scrollTo(max(hour - 1, 0), anchor: .top)
+            // The card is placed by what is on screen after the scroll.
+            try? await Task.sleep(nanoseconds: 60_000_000)
+            guard !Task.isCancelled else { return }
+        }
+        selectedKey = region.key
+        openDetails(region)
+        model.meetingShown()
     }
 
     /// The events' frames, in the order they are drawn.

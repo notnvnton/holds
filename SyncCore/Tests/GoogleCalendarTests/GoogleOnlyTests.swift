@@ -143,6 +143,69 @@ final class GoogleOnlyTests: XCTestCase {
         XCTAssertNotNil(google.meetings)
     }
 
+    /// The page as Google sends it, with the calendar's own reminders on top.
+    private func remindersPage() -> String {
+        var usual = item("usual", hour: 1, title: "Team sync", guests: true, organizerSelf: false)
+        usual["reminders"] = ["useDefault": true]
+        var own = item("own", hour: 2, title: "Review", guests: true, organizerSelf: false)
+        own["reminders"] = ["useDefault": false, "overrides": [["method": "popup", "minutes": 3], ["method": "email", "minutes": 60]]]
+        let silent = item("silent", hour: 3, title: "Quiet", guests: true, organizerSelf: false)
+        var declined = usual
+        declined["id"] = "declined"
+        declined["attendees"] = [["self": true, "responseStatus": "declined"]]
+        var allDay = usual
+        allDay["id"] = "allday"
+        allDay["start"] = ["date": "2027-01-16"]
+        allDay["end"] = ["date": "2027-01-17"]
+        var place = usual
+        place["id"] = "place"
+        place["eventType"] = "workingLocation"
+        var block = item("block1", hour: 5, nonce: "abc")
+        block["reminders"] = ["useDefault": true]
+        let body: [String: Any] = ["defaultReminders": [["method": "popup", "minutes": 10], ["method": "email", "minutes": 30]],
+                                   "items": [usual, own, silent, declined, allDay, place, block]]
+        return String(data: (try? JSONSerialization.data(withJSONObject: body)) ?? Data(), encoding: .utf8) ?? ""
+    }
+
+    func testReminderTimesComeFromGoogle() async throws {
+        let body = remindersPage()
+        let transport = stub { (200, body) }
+        let google = account(transport)
+        var calls = 0
+        google.onAlertMeetings = { calls += 1 }
+        _ = await read(google)
+        let meetings = try XCTUnwrap(google.alertMeetings)
+        XCTAssertEqual(meetings.map(\.eventID), ["usual", "own", "silent", "declined"])
+        XCTAssertEqual(meetings.map(\.minutes), [[10], [3], [], [10]], "emails are Google's own")
+        XCTAssertEqual(meetings.map(\.isDeclined), [false, false, false, true])
+        XCTAssertEqual(Set(meetings.map(\.id)).subtracting((google.meetings?.events ?? []).map(\.id)), [])
+        _ = await read(google)
+        XCTAssertEqual(calls, 1, "a read kept from a moment ago is not a new one")
+        let asked = transport.sent.filter { $0.url.contains("defaultReminders") }
+        XCTAssertEqual(asked.count, 1, "no request of its own")
+    }
+
+    func testAFailedReadKeepsTheMeetingsAndASignOutDropsThem() async {
+        let body = remindersPage()
+        var failing = false
+        let clock = Clock(start)
+        let google = account(stub { failing ? (500, "") : (200, body) }, clock: clock)
+        var calls = 0
+        google.onAlertMeetings = { calls += 1 }
+        _ = await read(google)
+        failing = true
+        clock.date = start.addingTimeInterval(300)
+        _ = await read(google)
+        XCTAssertEqual(calls, 1)
+        XCTAssertEqual(google.alertMeetings?.count, 4)
+        google.noteNotifications(scheduled: 2, added: 2, removed: 0, failed: 0)
+        google.signOut()
+        XCTAssertNil(google.alertMeetings)
+        let log = google.log.map(\.text).joined(separator: "\n")
+        XCTAssertTrue(log.contains("notifications: 2 set, 2 new, 0 removed"), log)
+        for secret in ["Team sync", "Review", "Quiet", "usual", "declined"] { XCTAssertFalse(log.contains(secret), secret) }
+    }
+
     func testWithoutTheChoiceNothingChanges() async {
         let body = smallWindow()
         let google = account(stub { (200, body) }, chosen: false)

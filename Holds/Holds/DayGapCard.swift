@@ -23,6 +23,53 @@ struct DayGapCard: View {
     }
 
     var body: some View {
+        DayCard(title: gap.title, text: gap.text, note: note, wide: wide) {
+            Button(gap.button, action: pick)
+                .buttonStyle(HoldsButtonStyle(prominent: true))
+                .disabled(model.isFindingWorkCalendar)
+            if offersSignIn {
+                Button(WorkAccountText.signIn) { model.signInToGoogle() }
+                    .buttonStyle(HoldsButtonStyle())
+                    .disabled(model.google.status == .signingIn)
+            }
+        }
+    }
+}
+
+/// Over the day once the calendars are picked: add the blocks, then
+/// notifications.
+struct SetupStepCard: View {
+    let model: AppModel
+    let step: SetupStep
+    var wide = false
+
+    var body: some View {
+        DayCard(title: step.title(plans: model.plansToBlock),
+                text: step.text(plans: model.plansToBlock, on: AppModel.deviceName), wide: wide) {
+            Button(step.button(plans: model.plansToBlock)) {
+                switch step {
+                case .addBlocks: model.allowBlocks()
+                case .notifications: Task { await model.setNotifiesMeetings(true) }
+                }
+            }
+            .buttonStyle(HoldsButtonStyle(prominent: true))
+            if step == .notifications {
+                Button(SetupStep.notNow) { model.closeNotificationsOffer() }
+                    .buttonStyle(HoldsButtonStyle())
+            }
+        }
+    }
+}
+
+/// Words and one or two buttons of one size on the faint sage surface.
+private struct DayCard<Buttons: View>: View {
+    let title: String
+    let text: String
+    var note: String? = nil
+    let wide: Bool
+    @ViewBuilder let buttons: () -> Buttons
+
+    var body: some View {
         Group {
             if wide {
                 // Two lines at most, and never at its full height by force: the
@@ -31,13 +78,13 @@ struct DayGapCard: View {
                 HStack(spacing: 18) {
                     words
                         .lineLimit(2)
-                    HStack(spacing: 8) { Group { buttons }.frame(width: 172) }
+                    HStack(spacing: 8) { Group { buttons() }.frame(width: 172) }
                 }
             } else {
                 VStack(alignment: .leading, spacing: 10) {
                     words
                         .fixedSize(horizontal: false, vertical: true)
-                    VStack(spacing: 6) { buttons }
+                    VStack(spacing: 6) { buttons() }
                 }
             }
         }
@@ -47,9 +94,9 @@ struct DayGapCard: View {
 
     private var words: some View {
         VStack(alignment: .leading, spacing: 3) {
-            Text(gap.title)
+            Text(title)
                 .font(.system(size: 13, weight: .semibold))
-            Text(gap.text)
+            Text(text)
                 .font(.system(size: 12))
                 .foregroundStyle(.secondary)
             if let note {
@@ -59,16 +106,5 @@ struct DayGapCard: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    @ViewBuilder private var buttons: some View {
-        Button(gap.button, action: pick)
-            .buttonStyle(HoldsButtonStyle(prominent: true))
-            .disabled(model.isFindingWorkCalendar)
-        if offersSignIn {
-            Button(WorkAccountText.signIn) { model.signInToGoogle() }
-                .buttonStyle(HoldsButtonStyle())
-                .disabled(model.google.status == .signingIn)
-        }
     }
 }

@@ -20,6 +20,12 @@ final class SettingsTextTests: XCTestCase {
         XCTAssertTrue(SettingsText.remindersNote(blocked: true, on: "iPhone").contains("Full Access"))
     }
 
+    func testNotifyNotePromisesLessOnIPhone() {
+        XCTAssertEqual(SettingsText.notifyNote(refused: false, on: "Mac"), "At the times set in your Google Calendar.")
+        XCTAssertTrue(SettingsText.notifyNote(refused: false, on: "iPhone").contains("can arrive late"))
+        XCTAssertTrue(SettingsText.notifyNote(refused: true, on: "Mac").contains("on this Mac"))
+    }
+
     /// Before the yes nothing is written, and the words must not claim it is.
     func testNoClaimAboutBlocksBeforeTheYes() {
         XCTAssertFalse(WorkAccountText.waiting.contains("adds your blocks"))

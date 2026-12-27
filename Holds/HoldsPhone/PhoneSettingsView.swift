@@ -255,6 +255,7 @@ private extension PhoneSettingsView {
 
     var notifications: some View {
         SettingsSection(title: SettingsText.notifications) {
+            if model.worksOnlyInGoogle { meetingNotifications }
             SettingsCard(note: SettingsText.remindersNote(blocked: model.remindersBlocked, on: PhoneModel.deviceName),
                          noteColor: model.remindersBlocked ? HoldsPalette.amber : nil) {
                 Toggle(SettingsText.showReminders, isOn: Binding(
@@ -269,6 +270,25 @@ private extension PhoneSettingsView {
                     RowDivider()
                     SourceActionRow(title: "Open Settings", color: Tone.link) { model.openSettingsApp() }
                 }
+            }
+        }
+    }
+
+    private var meetingNotifications: some View {
+        let refused = model.notifiesMeetings && model.notificationsRefused
+        return SettingsCard(note: SettingsText.notifyNote(refused: refused, on: PhoneModel.deviceName),
+                            noteColor: refused ? HoldsPalette.amber : nil) {
+            Toggle(SettingsText.notifyMeetings, isOn: Binding(
+                get: { model.notifiesMeetings },
+                set: { on in Task { await model.setNotifiesMeetings(on) } }
+            ))
+            .font(.system(size: 17))
+            .tint(Tone.toggle)
+            .padding(.horizontal, Space.card)
+            .frame(minHeight: Space.rowHeight)
+            if refused {
+                RowDivider()
+                SourceActionRow(title: "Open Settings", color: Tone.link) { model.openNotificationSettings() }
             }
         }
     }

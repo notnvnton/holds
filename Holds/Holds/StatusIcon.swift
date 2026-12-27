@@ -1,6 +1,7 @@
 import CalendarBridge
 import HoldsUI
 import SwiftUI
+import SyncCore
 
 /// The small icon in the window's top right corner. Its meaning is spelled
 /// out on hover.
@@ -10,8 +11,14 @@ struct StatusIcon: View {
         case updating
         case problem(String)
         case paused
-        case setUp
+        /// With what is left to do.
+        case setUp(String)
         case offline
+
+        var isSetUp: Bool {
+            if case .setUp = self { return true }
+            return false
+        }
     }
 
     let state: Kind
@@ -75,7 +82,7 @@ struct StatusIcon: View {
         case .updating: return "Updating…"
         case .problem(let message): return message
         case .paused: return "Paused"
-        case .setUp: return "Set up in Settings"
+        case .setUp(let hint): return hint
         case .offline: return OfflineText.line
         }
     }
@@ -164,7 +171,7 @@ private struct Tooltip: View {
             .font(.system(size: 11))
             .foregroundStyle(scheme == .dark ? Color(white: 0.92) : Color(white: 0.12))
             .multilineTextAlignment(.leading)
-            .frame(maxWidth: 230, alignment: .leading)
+            .frame(maxWidth: 290, alignment: .leading)
             .fixedSize(horizontal: false, vertical: true)
             .padding(.horizontal, 7)
             .padding(.vertical, 4)
@@ -186,8 +193,10 @@ extension AppModel {
     var statusKind: StatusIcon.Kind {
         guard access == .granted else { return .problem("No access to calendars") }
         // Still "set up" while the sync only clears a removed calendar (6V.1).
-        guard isConfigured, let engine else { return .setUp }
-        if blocksWait { return .setUp }
+        guard isConfigured, let engine else { return .setUp("Finish setup in Settings") }
+        if blocksWait {
+            return .setUp(setupStep == .addBlocks ? SetupStep.waitingHint(plans: plansToBlock) : "Finish setup in Settings")
+        }
         if engine.isPaused { return .paused }
         if isCutOff { return .problem(WorkAccountText.cutOffTitle) }
         if connection.isOffline { return .offline }

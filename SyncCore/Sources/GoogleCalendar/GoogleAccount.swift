@@ -771,7 +771,7 @@ public final class GoogleAccount {
 
     /// The last read of the work calendar. Passes close together use it
     /// instead of reading Google again; any write of Holds drops it.
-    @ObservationIgnored private var lastWindow: (events: [WindowEvent], at: Date, from: Date)?
+    @ObservationIgnored private var lastWindow: (events: [WindowEvent], at: Date, from: Date, defaultMinutes: [Int])?
     @ObservationIgnored private var readFailures = 0
     /// The last read was for a device without its own work calendar.
     @ObservationIgnored private var windowIsOnly = false
@@ -790,6 +790,13 @@ public final class GoogleAccount {
     @ObservationIgnored public private(set) var meetings: WorkMeetings.Read?
     /// Called when `meetings` changes, to draw the day again.
     @ObservationIgnored public var onMeetings: (() -> Void)?
+    /// The meetings of the last read with their reminders, for a device that
+    /// has the work calendar only here. nil until Google was read; a read
+    /// that failed leaves the last ones.
+    @ObservationIgnored public private(set) var alertMeetings: [MeetingAlerts.Meeting]?
+    /// Called after every new read, also when nothing changed in it.
+    @ObservationIgnored public var onAlertMeetings: (() -> Void)?
+    @ObservationIgnored private var alertsReadAt: Date?
     @ObservationIgnored var showsMeetings = GoogleMeetingsInGrid.enabled
     @ObservationIgnored private var meetingsShown: (events: [WindowEvent], from: Date, to: Date)?
 
@@ -831,11 +838,13 @@ public final class GoogleAccount {
         let events: [WindowEvent]
         let windowFrom: Date
         let readAt: Date
+        let defaultMinutes: [Int]
         let keepFor = fresh ? Self.freshFor : Self.windowCheckEvery
         if let cached = lastWindow, now().timeIntervalSince(cached.at) < keepFor, cached.from <= readFrom {
             events = cached.events
             windowFrom = cached.from
             readAt = cached.at
+            defaultMinutes = cached.defaultMinutes
         } else {
             let started = generation
             do {
@@ -846,7 +855,8 @@ public final class GoogleAccount {
                 events = read.events
                 windowFrom = readFrom
                 readAt = now()
-                lastWindow = (read.events, readAt, readFrom)
+                defaultMinutes = read.defaultMinutes
+                lastWindow = (read.events, readAt, readFrom, defaultMinutes)
                 readFailures = 0
                 lastReadFailure = nil
             } catch GoogleError.signedOut {
@@ -889,7 +899,14 @@ public final class GoogleAccount {
         if only {
             setPath(willWrite ? .google : .device, only: true)
             await readPastPlaces(client: client, today: windowFrom)
+            // Signed out while the past was read: nothing of it may come back.
+            guard isWorkAccountSignedIn else { return .skip(reason: "signed in or out meanwhile") }
             showMeetings(events, from: windowFrom, to: to, at: readAt)
+            if alertsReadAt != readAt {
+                alertsReadAt = readAt
+                alertMeetings = WorkWindow.alertMeetings(events, defaultMinutes: defaultMinutes)
+                onAlertMeetings?()
+            }
             return .target(targets)
         }
         switch same {
@@ -1166,7 +1183,14 @@ public final class GoogleAccount {
         silenced = []
         lastReadLine = nil
         blockPath = .device
+        alertMeetings = nil
+        alertsReadAt = nil
         showMeetings(nil)
+    }
+
+    /// What became of the notifications, in the log: numbers only.
+    public func noteNotifications(scheduled: Int, added: Int, removed: Int, failed: Int) {
+        note("notifications: \(scheduled) set, \(added) new, \(removed) removed" + (failed > 0 ? ", \(failed) failed" : ""))
     }
 
     // MARK: Private

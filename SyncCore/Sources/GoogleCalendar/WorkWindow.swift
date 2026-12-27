@@ -21,6 +21,8 @@ public struct WindowEvent: Equatable, Sendable {
     public var etag: String? = nil
     /// The calendar's default reminder applies (reminders.useDefault).
     public var defaultReminders = false
+    /// The event's own reminders on screen, in minutes before the start.
+    public var popupMinutes: [Int] = []
     /// Google's kind of event: "default", "workingLocation", "outOfOffice"...
     public var eventType = "default"
     /// The series this occurrence belongs to (recurringEventId).
@@ -36,6 +38,8 @@ public struct WindowEvent: Equatable, Sendable {
 public struct WindowRead: Equatable, Sendable {
     public let events: [WindowEvent]
     public let bytes: Int
+    /// The calendar's default reminders on screen, in minutes before the start.
+    public var defaultMinutes: [Int] = []
 }
 
 /// Whether the device's work calendar and the Google sign-in show the same
@@ -68,7 +72,7 @@ public enum WorkCalendarSearch: Equatable, Sendable {
 
 public enum WorkWindow {
     static let pageLimit = 4
-    static let fields = "nextPageToken,items(id,etag,eventType,iCalUID,status,summary,description,start,end,recurringEventId,organizer(self),attendees(self,responseStatus),attendeesOmitted,reminders(useDefault),workingLocationProperties(type,officeLocation(label),customLocation(label)))"
+    static let fields = "nextPageToken,defaultReminders(method,minutes),items(id,etag,eventType,iCalUID,status,summary,description,start,end,recurringEventId,organizer(self),attendees(self,responseStatus),attendeesOmitted,reminders(useDefault,overrides(method,minutes)),workingLocationProperties(type,officeLocation(label),customLocation(label)))"
     static let workingLocation = "workingLocation"
     /// The past read asks for working locations only: no titles of meetings.
     static let placeFields = "items(id,eventType,status,summary,start,end,workingLocationProperties(type,officeLocation(label),customLocation(label)))"
@@ -79,6 +83,8 @@ public enum WorkWindow {
     struct Page {
         let events: [WindowEvent]
         let nextPageToken: String?
+        /// nil when the answer does not say.
+        var defaultMinutes: [Int]? = nil
     }
 
     private struct When: Decodable {
@@ -99,6 +105,11 @@ public enum WorkWindow {
     }
     private struct Reminders: Decodable {
         let useDefault: Bool?
+        let overrides: [Reminder]?
+    }
+    private struct Reminder: Decodable {
+        let method: String?
+        let minutes: Int?
     }
     private struct Label: Decodable {
         let label: String?
@@ -130,6 +141,7 @@ public enum WorkWindow {
     private struct Answer: Decodable {
         let items: [Item]?
         let nextPageToken: String?
+        let defaultReminders: [Reminder]?
     }
 
     /// One page of events.list. An answer Holds can't read fails the read.
@@ -162,6 +174,7 @@ public enum WorkWindow {
                 declinedByMe: me?.responseStatus == "declined",
                 etag: item.etag,
                 defaultReminders: item.reminders?.useDefault == true,
+                popupMinutes: popups(item.reminders?.overrides),
                 eventType: item.eventType ?? "default",
                 seriesID: item.recurringEventId,
                 myResponse: me?.responseStatus,
@@ -169,7 +182,13 @@ public enum WorkWindow {
                 placeName: spot?.name
             ))
         }
-        return Page(events: events, nextPageToken: answer.nextPageToken)
+        return Page(events: events, nextPageToken: answer.nextPageToken,
+                    defaultMinutes: answer.defaultReminders.map(popups))
+    }
+
+    /// Google sends the emails itself; only the ones on screen are for Holds.
+    private static func popups(_ reminders: [Reminder]?) -> [Int] {
+        (reminders ?? []).filter { $0.method == "popup" }.compactMap(\.minutes)
     }
 
     /// Google names the kind in `type`; the details sit under the field of
@@ -262,6 +281,22 @@ public enum WorkWindow {
                 myAnswer: invited ? event.myResponse.flatMap { MyAnswer(google: $0) } : nil,
                 externalID: event.iCalUID
             )
+        }
+    }
+
+    /// The meetings to notify about, with the times set in Google. All-day
+    /// events, working locations and Holds' own blocks are none; a declined
+    /// one is marked, so an answer changed in Holds can bring it back.
+    static func alertMeetings(_ events: [WindowEvent], defaultMinutes: [Int]) -> [MeetingAlerts.Meeting] {
+        events.compactMap { event in
+            guard !event.isAllDay, event.eventType != workingLocation else { return nil }
+            let isBlock = event.organizerIsSelf
+                && Marker.ofBlock(notes: event.notes, hasAttendees: event.hasAttendees, isRecurring: event.isRecurring) != nil
+            guard !isBlock else { return nil }
+            return MeetingAlerts.Meeting(id: meetingID(event), eventID: event.id, title: event.title,
+                                         start: event.start, end: event.end,
+                                         minutes: event.defaultReminders ? defaultMinutes : event.popupMinutes,
+                                         isDeclined: event.declinedByMe)
         }
     }
 

@@ -33,6 +33,20 @@ public enum SettingsText {
 
     // MARK: Notifications
 
+    /// Only where the work calendar is nowhere but in Google: elsewhere
+    /// Calendar notifies already.
+    public static let notifyMeetings = "Notify me before work meetings"
+
+    public static func notifyNote(refused: Bool, on device: String) -> String {
+        if refused { return "Notifications are off for Holds on this \(device). Allow them and Holds can notify you." }
+        let when = "At the times set in your Google Calendar."
+        // iOS decides when Holds may look in the background.
+        return device == "Mac" ? when : when + " A last-minute change can arrive late."
+    }
+
+    /// After a tap on a notification whose meeting is gone.
+    public static let meetingGone = "This meeting is no longer in your calendar."
+
     public static let showReminders = "Show reminders"
 
     public static func remindersNote(blocked: Bool, on device: String) -> String {

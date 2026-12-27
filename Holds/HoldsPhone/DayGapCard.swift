@@ -23,14 +23,61 @@ struct DayGapCard: View {
     }
 
     var body: some View {
+        DayCard(title: gap.title, text: gap.text, note: note, compact: compact) {
+            Button(gap.button, action: pick)
+                .buttonStyle(GapButtonStyle(prominent: true, compact: compact))
+                .disabled(model.isFindingWorkCalendar)
+            if offersSignIn {
+                Button(WorkAccountText.signIn) { model.signInToGoogle() }
+                    .buttonStyle(GapButtonStyle(prominent: false, compact: compact))
+                    .disabled(model.google.status == .signingIn)
+            }
+        }
+    }
+}
+
+/// Over the day once the calendars are picked: add the blocks, then
+/// notifications.
+struct SetupStepCard: View {
+    let model: PhoneModel
+    let step: SetupStep
+    var compact = false
+
+    var body: some View {
+        DayCard(title: step.title(plans: model.previewNewCount),
+                text: step.text(plans: model.previewNewCount, on: PhoneModel.deviceName), compact: compact) {
+            Button(step.button(plans: model.previewNewCount)) {
+                switch step {
+                case .addBlocks: model.allowBlocks()
+                case .notifications: Task { await model.setNotifiesMeetings(true) }
+                }
+            }
+            .buttonStyle(GapButtonStyle(prominent: true, compact: compact))
+            if step == .notifications {
+                Button(SetupStep.notNow) { model.closeNotificationsOffer() }
+                    .buttonStyle(GapButtonStyle(prominent: false, compact: compact))
+            }
+        }
+    }
+}
+
+/// Words and one or two buttons of one size on the faint sage surface.
+private struct DayCard<Buttons: View>: View {
+    let title: String
+    let text: String
+    var note: String? = nil
+    let compact: Bool
+    @ViewBuilder let buttons: () -> Buttons
+
+    var body: some View {
         let row = compact ? AnyLayout(HStackLayout(spacing: 8)) : AnyLayout(VStackLayout(spacing: 8))
         VStack(alignment: .leading, spacing: compact ? 10 : 12) {
             VStack(alignment: .leading, spacing: 3) {
-                Text(gap.title)
+                Text(title)
                     .font(.system(size: compact ? 16 : 17, weight: .semibold))
                     .foregroundStyle(Ink.primary)
                 if !compact {
-                    Text(gap.text)
+                    Text(text)
                         .font(.system(size: 15))
                         .foregroundStyle(Ink.secondary)
                 }
@@ -41,16 +88,7 @@ struct DayGapCard: View {
                 }
             }
             .fixedSize(horizontal: false, vertical: true)
-            row {
-                Button(gap.button, action: pick)
-                    .buttonStyle(GapButtonStyle(prominent: true, compact: compact))
-                    .disabled(model.isFindingWorkCalendar)
-                if offersSignIn {
-                    Button(WorkAccountText.signIn) { model.signInToGoogle() }
-                        .buttonStyle(GapButtonStyle(prominent: false, compact: compact))
-                        .disabled(model.google.status == .signingIn)
-                }
-            }
+            row { buttons() }
         }
         .padding(.horizontal, compact ? 16 : 18)
         .padding(.vertical, compact ? 14 : 18)

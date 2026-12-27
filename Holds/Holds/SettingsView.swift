@@ -285,7 +285,24 @@ private extension SettingsView {
 
     // MARK: Notifications
 
-    var notifications: some View {
+    @ViewBuilder var notifications: some View {
+        if model.worksOnlyInGoogle {
+            let refused = model.notifiesMeetings && model.notificationsRefused
+            Section {
+                Toggle(SettingsText.notifyMeetings, isOn: Binding(
+                    get: { model.notifiesMeetings },
+                    set: { on in Task { await model.setNotifiesMeetings(on) } }
+                ))
+                if refused {
+                    Button("Open System Settings…") { model.openNotificationSettings() }
+                }
+            } header: {
+                SettingsTitle(SettingsText.notifications)
+            } footer: {
+                SettingsNote(SettingsText.notifyNote(refused: refused, on: AppModel.deviceName),
+                             color: refused ? HoldsPalette.amber : nil)
+            }
+        }
         Section {
             Toggle(SettingsText.showReminders, isOn: Binding(
                 get: { model.showReminders },
@@ -295,7 +312,7 @@ private extension SettingsView {
                 Button("Open System Settings…") { model.openRemindersPrivacy() }
             }
         } header: {
-            SettingsTitle(SettingsText.notifications)
+            if !model.worksOnlyInGoogle { SettingsTitle(SettingsText.notifications) }
         } footer: {
             SettingsNote(SettingsText.remindersNote(blocked: model.remindersBlocked, on: AppModel.deviceName),
                          color: model.remindersBlocked ? HoldsPalette.amber : nil)

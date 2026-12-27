@@ -133,6 +133,19 @@ final class PhoneModel {
     /// Reminders with a time in My day and the widget (build 5E). Off until
     /// the person turns it on in Settings, which asks for access then.
     private(set) var showReminders: Bool
+    /// Holds notifies before work meetings. Off until the person turns it on,
+    /// which asks for permission then; kept on this iPhone only, as permission is.
+    private(set) var notifiesMeetings: Bool
+    /// The system does not let Holds notify: Settings says so.
+    private(set) var notificationsRefused = false
+    /// The card that offers it was answered, or the switch was used.
+    private(set) var notificationsOffered: Bool
+    /// Google was read since the yes became due: only then is the number of
+    /// blocks to add right.
+    private(set) var isGoogleCounted = false
+    @ObservationIgnored private let notifier = MeetingNotifier()
+    /// A tapped notification waiting for Google's read to find its meeting.
+    @ObservationIgnored private var meetingToOpen: (eventID: String, start: Date, until: Date)?
     /// Build M: week numbers in Month and the first day of the week, kept
     /// under the same keys as on the Mac (`WeekPrefs`), for stage 6.
     private(set) var showWeekNumbers: Bool
@@ -225,6 +238,8 @@ final class PhoneModel {
         static let backgroundLog = "backgroundLog"
         static let lastBackground = "lastBackgroundRun"
         static let showReminders = "showReminders"
+        static let notifiesMeetings = "notifiesWorkMeetings"
+        static let notificationsOffered = "workNotificationsOffered"
         /// Build 6G, the same keys as on the Mac.
         static let sharedTarget = "sharedTargetTitle"
         static let setupJoined = "setupJoined"
@@ -259,6 +274,8 @@ final class PhoneModel {
         isOnboarded = onboarded
         isPaused = defaults.bool(forKey: Keys.paused)
         showReminders = defaults.bool(forKey: Keys.showReminders)
+        notifiesMeetings = defaults.bool(forKey: Keys.notifiesMeetings)
+        notificationsOffered = defaults.bool(forKey: Keys.notificationsOffered)
         showWeekNumbers = WeekPrefs.showsNumbers(in: defaults)
         weekStart = WeekPrefs.start(in: defaults)
         sharedTarget = defaults.string(forKey: Keys.sharedTarget)
@@ -292,6 +309,7 @@ final class PhoneModel {
         }
         isLaunched = true
         startConnection()
+        startNotifications()
     }
 
     // MARK: Access
@@ -311,6 +329,7 @@ final class PhoneModel {
         // run (build G): the screen's own start must not begin a normal pass
         // then, with its 20-second wait. That run is `backgroundRefresh`.
         guard UIApplication.shared.applicationState != .background else { return }
+        Task { await refreshNotificationAccess() }
         // A read older than a day takes its places away, as on the Mac.
         dayStore.places.set(google.meetings?.freshPlaces() ?? [])
         refresh()
@@ -390,6 +409,8 @@ final class PhoneModel {
         }
         updateSources()
         followWorkCalendar()
+        // The card over the day names the number of blocks still to add.
+        if isLaunched, blocksWait { preparePreview() }
         // The widget follows every change while Holds is on screen: those
         // redraws cost the widget nothing (build 5B). In the background it
         // gets one snapshot after the pass instead.
@@ -825,6 +846,15 @@ final class PhoneModel {
         return DayGap.of(hasPersonal: !activeSourceIDs.isEmpty, hasWork: hasWorkCalendar)
     }
 
+    /// The next card, once no calendar is missing.
+    var setupStep: SetupStep? {
+        guard access == .full, !isCutOff, dayGap == nil else { return nil }
+        return SetupStep.next(blocksWait: blocksWait, isCounted: !worksOnlyInGoogle || isGoogleCounted,
+                              isBlocking: engine?.lastPassAt != nil && google.isWorkAccountSignedIn,
+                              worksOnlyInGoogle: worksOnlyInGoogle, notifies: notifiesMeetings,
+                              wasOffered: notificationsOffered)
+    }
+
     /// Build 6V.1: the sync also runs with no personal calendar left, while
     /// the blocks of a removed one may still sit in the work calendar.
     var needsEngine: Bool {
@@ -1031,6 +1061,7 @@ final class PhoneModel {
             answerOverrides.setSeries(rest, for: id, from: Date(), onlyNotAnswered: onlyNotAnswered)
         }
         answerOverrides.set(answer, for: id)
+        updateMeetingAlerts()
         dayStore.reloadAll()
     }
 
@@ -1405,6 +1436,7 @@ final class PhoneModel {
         // Build G1: what this run can see, read separately just before the pass.
         noteBackground("Background run. \(readout())")
         await engine.runOnce(.background, deferDeletes: true)
+        await notifier.settle()
         defaults.set(Array(engine.waitingDeleteNonces), forKey: Keys.waitingDeletes)
         publishWidget()
         if UIApplication.shared.applicationState != .active {
@@ -1482,6 +1514,7 @@ final class PhoneModel {
             publishWidget()
         } else {
             await engine.runOnce(.background, deferDeletes: true)
+            await notifier.settle()
             defaults.set(Array(engine.waitingDeleteNonces), forKey: Keys.waitingDeletes)
             publishWidget()
         }
@@ -1686,6 +1719,94 @@ final class PhoneModel {
             perform(.showDetails, on: item)
         case .myDay?, nil:
             break
+        }
+    }
+
+    // MARK: Notifications before work meetings
+
+    /// The system's question shows the first time only. After a no the switch
+    /// stays on, and Settings says what is missing.
+    func setNotifiesMeetings(_ on: Bool) async {
+        notifiesMeetings = on
+        defaults.set(on, forKey: Keys.notifiesMeetings)
+        closeNotificationsOffer()
+        guard on else {
+            updateMeetingAlerts()
+            return
+        }
+        await notifier.ask()
+        await refreshNotificationAccess()
+        if google.alertMeetings == nil { engine?.syncNow() }
+    }
+
+    /// "Not Now" too: the switch in Settings stays the way to it.
+    func closeNotificationsOffer() {
+        guard !notificationsOffered else { return }
+        notificationsOffered = true
+        defaults.set(true, forKey: Keys.notificationsOffered)
+    }
+
+    /// Permission can change in the system's settings at any time.
+    func refreshNotificationAccess() async {
+        guard notifiesMeetings, worksOnlyInGoogle else { return }
+        let refused = await notifier.access() == .refused
+        if refused != notificationsRefused { notificationsRefused = refused }
+        updateMeetingAlerts()
+    }
+
+    private func startNotifications() {
+        notifier.onResult = { [weak self] result in
+            self?.google.noteNotifications(scheduled: result.scheduled, added: result.added, removed: result.removed,
+                                           failed: result.failed)
+        }
+        notifier.onOpen = { [weak self] eventID, start in self?.openMeeting(eventID: eventID, start: start) }
+        google.onAlertMeetings = { [weak self] in
+            if self?.isGoogleCounted == false { self?.isGoogleCounted = true }
+            self?.updateMeetingAlerts()
+            self?.openWaitingMeeting()
+        }
+    }
+
+    /// Without a read of Google in this launch the ones already set stay:
+    /// late news is better than a missed meeting.
+    private func updateMeetingAlerts() {
+        let isOtherAccount = google.signedInAddress != nil && !google.isWorkAccountSignedIn
+        guard notifiesMeetings, worksOnlyInGoogle, !isOtherAccount else {
+            notifier.clear()
+            return
+        }
+        guard let meetings = google.alertMeetings else { return }
+        let answers = answerOverrides.answers(for: google.meetings?.events ?? [])
+        notifier.show(MeetingAlerts.plan(meetings, answers: answers) { ClockText.range($0, $1) })
+    }
+
+    /// Opens the meeting from the last read, or once the first read of this
+    /// launch is in. Google is asked again either way.
+    private func openMeeting(eventID: String, start: Date) {
+        guard isOnboarded, access == .full else { return }
+        meetingToOpen = (eventID, start, Date().addingTimeInterval(60))
+        if google.alertMeetings != nil { openWaitingMeeting() }
+        engine?.syncNow()
+    }
+
+    private func openWaitingMeeting() {
+        guard let waiting = meetingToOpen else { return }
+        meetingToOpen = nil
+        guard Date() < waiting.until else { return }
+        let found = google.alertMeetings?.first { $0.eventID == waiting.eventID }
+        let day = Calendar.current.startOfDay(for: found?.start ?? waiting.start)
+        guard let found, let end = Calendar.current.date(byAdding: .day, value: 1, to: day),
+              let item = dayItems(from: day, to: end)?.first(where: { $0.eventID == found.id })
+        else {
+            message = SettingsText.meetingGone
+            return
+        }
+        perform(.showDetails, on: item)
+    }
+
+    func openNotificationSettings() {
+        if let url = URL(string: UIApplication.openNotificationSettingsURLString) {
+            UIApplication.shared.open(url)
         }
     }
 
@@ -1995,6 +2116,7 @@ final class PhoneModel {
     func signInFinished() async {
         guard google.signedInAddress != nil else { return }
         signOutNote = nil
+        updateMeetingAlerts()
         if targetCalendar == nil, !google.hasWorkAccount {
             await findWorkCalendar(byHand: false)
         } else {
@@ -2078,6 +2200,7 @@ final class PhoneModel {
     }
 
     private func setBlocksWait(_ waits: Bool) {
+        if waits { isGoogleCounted = false }
         blocksWaitFor = waits ? (worksOnlyInGoogle ? Self.googleTargetID : targetCalendar?.id) : nil
         defaults.set(blocksWaitFor, forKey: Keys.blocksWait)
         if blocksWait { preparePreview() }
@@ -2103,6 +2226,7 @@ final class PhoneModel {
         let wasOnly = worksOnlyInGoogle
         google.signOut()
         guard google.signedInAddress == nil else { return }
+        notifier.clear()
         workCalendarNote = nil
         setFound(nil)
         google.stopUsingAsWorkCalendar()
@@ -2221,6 +2345,7 @@ final class PhoneModel {
         dayStore.reloadAll()
         stopEngine()
         engineOnlyInGoogle = worksOnlyInGoogle
+        updateMeetingAlerts()
         DeviceReturn.note(onlyThroughAccount: worksOnlyInGoogle, targetID: readTargetID, defaults: defaults)
         guard engineEnabled, needsEngine,
               let engineTarget = readTargetID ?? (worksOnlyInGoogle ? Self.googleTargetID : nil)

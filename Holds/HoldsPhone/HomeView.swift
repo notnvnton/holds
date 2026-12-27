@@ -37,9 +37,21 @@ struct HomeView: View {
                             .accessibilityHidden(true)
                             .transition(.opacity)
                     }
+                    if needsSetup {
+                        Button(SetupStep.finish) { showsSettings = true }
+                            .buttonStyle(.plain)
+                            .font(.system(size: 14))
+                            .foregroundStyle(HoldsPalette.amber)
+                            .frame(height: 44)
+                            .contentShape(Rectangle())
+                            // The gear beside it says the same.
+                            .accessibilityHidden(true)
+                            .transition(.opacity)
+                    }
                     StatusButton(model: model) { showsSettings = true }
                 }
                 .animation(.easeInOut(duration: 0.28), value: showsOffline)
+                .animation(.easeInOut(duration: 0.28), value: needsSetup)
             }
             .padding(.horizontal, -8)
 
@@ -82,6 +94,9 @@ struct HomeView: View {
                 .transition(.opacity)
             } else if model.google.showsSignedOutCard {
                 GoogleSignedOutCard(signIn: { model.signInToGoogle() }, later: { model.google.dismissCard() })
+            } else if let step = model.setupStep {
+                SetupStepCard(model: model, step: step, compact: state.span == .month)
+                    .transition(.opacity)
             }
 
             if state.span == .month {
@@ -114,6 +129,7 @@ struct HomeView: View {
         }
         .animation(.easeInOut(duration: 0.28), value: model.showsOfflineNote)
         .animation(.easeInOut(duration: 0.28), value: model.dayGap)
+        .animation(.easeInOut(duration: 0.28), value: model.setupStep)
         .confirmationDialog(
             model.seriesQuestion.map { RepeatText.title($0.title, $0.repeats) } ?? "",
             // Closing the dialog may come before the tapped button's action;
@@ -185,6 +201,9 @@ struct HomeView: View {
             .interactiveDismissDisabled()
         }
     }
+
+    /// The yellow gear alone does not say what it wants.
+    private var needsSetup: Bool { !model.isConfigured || model.blocksWait }
 
     /// Not while paused or before the setup: those come first, as in the icon.
     private var showsOffline: Bool {
